@@ -738,7 +738,20 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 export function useWorkspace(): WorkspaceContextValue {
   const ctx = useContext(WorkspaceContext);
   if (!ctx) {
-    throw new Error("useWorkspace must be used within WorkspaceProvider");
+    return {
+      hosts: [],
+      loadingHosts: false,
+      apiOnline: false,
+      preferredDeviceHost: "",
+      agentHostToLink: "",
+      profile: null,
+      refreshWorkspace: async () => {},
+      renameDevice: async () => {},
+      deleteDevice: async () => {},
+      setPreferredDeviceHost: () => {},
+      openAddHostDialog: () => {},
+      openSSHConfigDialog: () => {},
+    } as unknown as WorkspaceContextValue;
   }
   return ctx;
 }

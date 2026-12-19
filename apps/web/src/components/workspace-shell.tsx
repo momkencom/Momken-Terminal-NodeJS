@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
   Activity,
+  BellRing,
   Boxes,
   ChevronDown,
   Cloud,
@@ -14,20 +15,25 @@ import {
   Globe,
   Globe2,
   KeyRound,
+  LayoutGrid,
   Moon,
+  Network,
   Rocket,
   Server,
   ServerCog,
   Settings,
+  ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
   Sun,
+  Terminal,
   TerminalSquare,
   Variable,
 } from "lucide-react";
 import { useTheme } from "next-themes";
 import type { ReactNode } from "react";
 import { WorkspacePageHeader } from "@/components/workspace-components";
+import { WorkspaceCommandPalette } from "@/components/workspace-command-palette";
 import { useWorkspace } from "@/components/workspace-context";
 import { type Locale, useLocale } from "@/lib/preferences";
 import { getProfileDisplayName, getProfileInitials } from "@/lib/profile";
@@ -97,14 +103,19 @@ const shellCopy: Record<
     adminLabel: string;
     accountMenu: string;
     primaryNav: string;
+    mobileNav: Record<"hosts" | "connect" | "terminal" | "files" | "settings", string>;
   }
 > = {
   en: {
     titles: {
       connect: "Connect Agent",
       hosts: "Devices",
+      terminal: "Terminal",
       files: "Files Manager",
       agents: "MCP access",
+      gateway: "MCP Gateway",
+      fleet: "Fleet overview",
+      alerts: "Alerts center",
       device: "Device overview",
       control: "Device control",
       docker: "Docker",
@@ -116,20 +127,29 @@ const shellCopy: Record<
       jobs: "Jobs & Alerts",
       secrets: "Secrets Vault",
       environment: "Environment Variables",
+      audit: "Audit Log",
       settings: "Settings",
     },
     descriptions: {
       connect:
         "Enroll a device with Connector Agent and track registration and connectivity in one place.",
-      hosts: "Devices with SSH, Agent, or both connection channels.",
+      hosts: "Devices connected and managed via Connector Agent.",
+      terminal:
+        "Interactive multi-tab shell over outbound Connector Agent with session history and tunnels.",
       files:
-        "Browse, edit, upload, download, and manage remote files over SSH or outbound Agent.",
+        "Browse, edit, upload, download, and manage remote files over outbound Connector Agent.",
       agents:
         "Manage MCP access, local integrations and the tool permissions available to agents.",
+      gateway:
+        "Single control layer routing AI agent calls across upstream MCP servers with encrypted auth, access policies, and unified audit logs.",
+      fleet:
+        "Real-time CPU, memory, disk, Agent health, and active alerts across all devices.",
+      alerts:
+        "Filter, acknowledge, resolve, and export fleet resource and offline Agent alerts.",
       device:
         "Real-time CPU and memory utilization, host identity and active resource alerts.",
       control:
-        "Manage host identity, SSH key trust, diagnostics, privileged policy and guarded power actions.",
+        "Manage host identity, Connector Agent status, alert thresholds, privileged policy and guarded power actions.",
       docker:
         "Inspect containers and images, view live logs and perform authorized lifecycle actions.",
       processes:
@@ -137,7 +157,7 @@ const shellCopy: Record<
       systemctl:
         "Monitor systemd service units, inspect unit properties, read journalctl logs and control services.",
       nginx:
-        "Inspect Nginx virtual hosts, run configuration syntax checks, review error logs and reload safely.",
+        "Inspect Nginx virtual hosts, discover listening services, run syntax checks and reload safely.",
       coolify:
         "Monitor Coolify core stack, Traefik proxy and managed application containers.",
       databases:
@@ -148,8 +168,10 @@ const shellCopy: Record<
         "Manage secrets centrally while keeping stored values write-only in the interface.",
       environment:
         "Organize environment variables and bind them to their authorized scope.",
+      audit:
+        "Search and export host operations, alerts, webhook deliveries, and Proxy Hub deploys.",
       settings:
-        "Manage account, email delivery, workspace preferences and connected applications.",
+        "Manage account, alert thresholds, webhook alerts, email delivery, workspace preferences and connected applications.",
     },
     groups: {
       WORKSPACE: "Workspace",
@@ -169,13 +191,24 @@ const shellCopy: Record<
     adminLabel: "Account",
     accountMenu: "Account menu",
     primaryNav: "Primary navigation",
+    mobileNav: {
+      hosts: "Devices",
+      connect: "Connect",
+      terminal: "Terminal",
+      files: "Files",
+      settings: "Settings",
+    },
   },
   ar: {
     titles: {
       connect: "ربط Agent",
       hosts: "الأجهزة",
+      terminal: "الطرفية",
       files: "مدير الملفات",
       agents: "وصول MCP",
+      gateway: "بوابة MCP الموحدة",
+      fleet: "نظرة عامة على الأسطول",
+      alerts: "مركز التنبيهات",
       device: "نظرة عامة على الجهاز",
       control: "التحكم وإدارة الجهاز",
       docker: "حاويات Docker",
@@ -187,25 +220,34 @@ const shellCopy: Record<
       jobs: "المهام والتنبيهات",
       secrets: "خزنة الأسرار",
       environment: "متغيرات البيئة",
+      audit: "سجل التدقيق",
       settings: "الإعدادات",
     },
     descriptions: {
       connect:
         "اربط جهازاً عبر Connector Agent، وتابع حالة التسجيل والاتصال من مكان واحد.",
-      hosts: "الأجهزة المرتبطة عبر SSH أو Agent أو كليهما.",
+      hosts: "الأجهزة المرتبطة والمدارة عبر Connector Agent.",
+      terminal:
+        "طرفية تفاعلية متعددة التبويبات عبر Connector Agent مع سجل الجلسات وتحويل المنافذ.",
       files:
-        "تصفح وتحرير ورفع وتنزيل وإدارة الملفات البعيدة عبر SSH أو Agent.",
+        "تصفح وتحرير ورفع وتنزيل وإدارة الملفات البعيدة عبر Connector Agent.",
       agents:
         "إدارة وصول MCP والتكاملات المحلية وصلاحيات الأدوات المتاحة للوكلاء.",
+      gateway:
+        "نقطة تحكم موحدة لتوجيه استدعاءات وكلاء الذكاء الاصطناعي عبر خوادم MCP مع حقن الاعتمادات، وسياسات الوصول، وسجل تدقيق موحد.",
+      fleet:
+        "استهلاك المعالج والذاكرة والقرص وحالة Connector Agent والتنبيهات النشطة لجميع الأجهزة.",
+      alerts:
+        "تصفية تنبيهات الموارد وانقطاع اتصال Agent والإقرار بها وحلها وتصديرها بصيغة CSV.",
       device: "استهلاك المعالج والذاكرة في الوقت الفعلي وهوية الجهاز والتنبيهات النشطة.",
       control:
-        "إدارة هوية الجهاز وبصمة SSH والفحص والتشخيص والسياسات المميزة وإجراءات الطاقة المحمية.",
+        "إدارة هوية الجهاز وحالة Connector Agent وحدود التنبيهات والسياسات المميزة وإجراءات الطاقة المحمية.",
       docker: "استعراض الحاويات والصور والسجلات وتنفيذ إجراءات التشغيل المصرّح بها.",
       processes: "مراقبة عمليات النظام حسب استهلاك المعالج والذاكرة مع إمكانية إرسال إشارات آمنة.",
       systemctl:
         "مراقبة وحدات systemd وعرض خصائصها وسجلات journalctl وإدارة حالتها.",
       nginx:
-        "استعراض مواقع Nginx وفحص صحة الإعدادات ومراجعة سجل الأخطاء وإعادة التحميل بأمان.",
+        "استعراض مواقع Nginx واكتشاف الخدمات المستمعة وفحص الإعدادات وإعادة التحميل بأمان.",
       coolify:
         "مراقبة حزمة Coolify الأساسية وخادم Traefik وحاويات التطبيقات المدارة.",
       databases:
@@ -215,8 +257,10 @@ const shellCopy: Record<
       secrets:
         "إدارة الأسرار مركزياً مع إظهار البيانات الوصفية دون كشف القيم المخزنة.",
       environment: "تنظيم متغيرات البيئة وربطها بنطاق الاستخدام المصرّح به.",
+      audit:
+        "البحث والتصدير في عمليات الأجهزة والتنبيهات وتسليمات Webhook ونشر Proxy Hub.",
       settings:
-        "إعدادات الحساب وتفضيلات اللغة والمظهر والبريد والتطبيقات المتصلة.",
+        "إعدادات الحساب وحدود التنبيهات وتنبيهات Webhook وتفضيلات اللغة والمظهر والبريد والتطبيقات المتصلة.",
     },
     groups: {
       WORKSPACE: "مساحة العمل",
@@ -236,6 +280,13 @@ const shellCopy: Record<
     adminLabel: "الحساب",
     accountMenu: "قائمة الحساب",
     primaryNav: "التنقل الرئيسي",
+    mobileNav: {
+      hosts: "الأجهزة",
+      connect: "ربط",
+      terminal: "الطرفية",
+      files: "الملفات",
+      settings: "الإعدادات",
+    },
   },
 };
 
@@ -248,13 +299,17 @@ const navGroups: {
     items: [
       { id: "connect", icon: Cloud },
       { id: "hosts", icon: Server },
+      { id: "terminal", icon: Terminal },
       { id: "files", icon: Folder },
       { id: "agents", icon: Command },
+      { id: "gateway", icon: Network },
     ],
   },
   {
     label: "OPERATIONS",
     items: [
+      { id: "fleet", icon: LayoutGrid },
+      { id: "alerts", icon: BellRing },
       { id: "device", icon: Activity },
       { id: "control", icon: SlidersHorizontal },
       { id: "docker", icon: Boxes },
@@ -271,6 +326,7 @@ const navGroups: {
     items: [
       { id: "secrets", icon: KeyRound },
       { id: "environment", icon: Variable },
+      { id: "audit", icon: ShieldAlert },
     ],
   },
   {
@@ -398,9 +454,9 @@ export function WorkspaceShell({
         </Sidebar>
 
         <SidebarInset className="min-h-svh min-w-0 bg-background">
-          <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-4 border-b border-border bg-card/95 px-4 backdrop-blur supports-[backdrop-filter]:bg-card/85 sm:px-6 lg:px-8">
-            <div className="flex min-w-0 flex-1 items-center gap-3">
-              <SidebarTrigger className="size-9 shrink-0 rounded-md" />
+          <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-3 border-b border-border/80 bg-card/90 px-3 backdrop-blur-md supports-[backdrop-filter]:bg-card/80 sm:px-6 lg:px-8">
+            <div className="flex min-w-0 flex-1 items-center gap-2.5 sm:gap-3">
+              <SidebarTrigger className="size-10 shrink-0 rounded-lg sm:size-9" />
               <Separator
                 orientation="vertical"
                 className="hidden h-5 sm:block"
@@ -431,13 +487,14 @@ export function WorkspaceShell({
             </div>
 
             <div className="flex shrink-0 items-center gap-1.5">
+              <WorkspaceCommandPalette />
               <Tooltip>
                 <TooltipTrigger
                   render={
                     <Button
                       variant="ghost"
                       size="icon"
-                      className="size-9 rounded-md"
+                      className="size-10 rounded-lg sm:size-9"
                       aria-label={t.appearance}
                       onClick={() =>
                         setTheme(resolvedTheme === "dark" ? "light" : "dark")
@@ -460,7 +517,7 @@ export function WorkspaceShell({
                     <Button
                       variant="ghost"
                       size="icon"
-                      className="size-9 rounded-md sm:hidden"
+                      className="size-10 rounded-lg sm:hidden"
                       aria-label={t.language}
                       onClick={toggleLocale}
                     />
@@ -474,7 +531,7 @@ export function WorkspaceShell({
                 variant="outline"
                 size="sm"
                 onClick={toggleLocale}
-                className="hidden h-9 gap-1.5 whitespace-nowrap rounded-md px-3 text-xs font-medium sm:inline-flex"
+                className="hidden h-9 gap-1.5 whitespace-nowrap rounded-lg px-3 text-xs font-medium sm:inline-flex"
               >
                 <Globe2 className="size-3.5" />
                 <span>{t.language}</span>
@@ -486,7 +543,7 @@ export function WorkspaceShell({
                     <Button
                       variant="ghost"
                       size="icon"
-                      className="size-9 rounded-md sm:w-auto sm:gap-2 sm:px-2.5"
+                      className="size-10 rounded-lg sm:size-9 sm:w-auto sm:gap-2 sm:px-2.5"
                       aria-label={t.accountMenu}
                     />
                   }
@@ -527,7 +584,7 @@ export function WorkspaceShell({
             </div>
           </header>
 
-          <main className="mx-auto flex w-full max-w-[1600px] flex-1 flex-col gap-6 px-4 py-6 pb-24 sm:px-6 md:pb-8 lg:px-8">
+          <main className="mx-auto flex w-full max-w-[1600px] flex-1 flex-col gap-5 px-3.5 py-5 pb-24 sm:gap-6 sm:px-6 md:pb-8 lg:px-8">
             <WorkspacePageHeader
               eyebrow={t.workspace}
               title={currentTitle}
@@ -538,14 +595,20 @@ export function WorkspaceShell({
 
             {children}
 
-            <footer className="mt-auto flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4 text-xs text-muted-foreground">
+            <footer className="mt-auto flex flex-wrap items-center justify-between gap-3 border-t border-border/80 pt-4 text-xs text-muted-foreground">
               <span>© 2026 Momken Terminal</span>
-              <div className="flex items-center gap-4">
+              <div className="flex flex-wrap items-center gap-4">
                 <Link
                   href={workspaceRouteBySection.hosts}
                   className="hover:text-foreground"
                 >
                   {t.titles.hosts}
+                </Link>
+                <Link
+                  href={workspaceRouteBySection.fleet}
+                  className="hover:text-foreground"
+                >
+                  {t.titles.fleet}
                 </Link>
                 <Link
                   href={workspaceRouteBySection.agents}
@@ -566,13 +629,13 @@ export function WorkspaceShell({
 
         <nav
           aria-label={t.primaryNav}
-          className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-5 gap-1 border-t border-border bg-card/95 px-2 pt-1.5 pb-[calc(env(safe-area-inset-bottom)+0.35rem)] backdrop-blur-xl md:hidden"
+          className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-5 gap-1 border-t border-border/90 bg-card/95 px-1.5 pt-1.5 pb-[calc(env(safe-area-inset-bottom)+0.35rem)] backdrop-blur-xl md:hidden"
         >
           {([
-            { id: "connect" as const, icon: Cloud },
             { id: "hosts" as const, icon: Server },
-            { id: "docker" as const, icon: Boxes },
-            { id: "processes" as const, icon: Activity },
+            { id: "connect" as const, icon: Cloud },
+            { id: "terminal" as const, icon: Terminal },
+            { id: "files" as const, icon: Folder },
             { id: "settings" as const, icon: Settings },
           ]).map((item) => {
             const Icon = item.icon;
@@ -582,14 +645,14 @@ export function WorkspaceShell({
                 key={item.id}
                 href={workspaceRouteBySection[item.id]}
                 aria-current={active ? "page" : undefined}
-                className={`flex min-h-12 flex-col items-center justify-center gap-1 rounded-md text-[10px] font-medium transition-colors ${
+                className={`flex min-h-11 flex-col items-center justify-center gap-0.5 rounded-lg px-1 text-[10px] font-medium transition-colors ${
                   active
-                    ? "bg-primary/10 text-primary"
+                    ? "bg-primary/12 font-semibold text-primary"
                     : "text-muted-foreground hover:bg-muted"
                 }`}
               >
                 <Icon className="size-4.5" strokeWidth={active ? 2.25 : 1.75} />
-                <span className="truncate">{t.titles[item.id]}</span>
+                <span className="max-w-full truncate">{t.mobileNav[item.id]}</span>
               </Link>
             );
           })}

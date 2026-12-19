@@ -1,15 +1,17 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Boxes, Eye, FileText, Play, RotateCcw, Search, Square } from "lucide-react";
+import { Boxes, Eye, FileText, Folder, Play, RotateCcw, Search, Square, Terminal } from "lucide-react";
 import { toast } from "sonner";
 import { ConfirmActionDialog } from "@/components/confirm-action-dialog";
+import { LiveLogDialog } from "@/components/operations/live-log-dialog";
 import {
   OperationDeviceBar,
   OperationErrorState,
   OperationNoHostState,
 } from "@/components/operations/operation-device-bar";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import {
   Dialog,
@@ -72,7 +74,7 @@ export function DockerView() {
   const [pendingAction, setPendingAction] = useState<PendingAction>(null);
   const [actionBusy, setActionBusy] = useState(false);
   const [inspectDialog, setInspectDialog] = useState<{ name: string; content: string } | null>(null);
-  const [logsDialog, setLogsDialog] = useState<{ name: string; content: string } | null>(null);
+  const [logsDialog, setLogsDialog] = useState<{ id: string; name: string } | null>(null);
   const [modalLoading, setModalLoading] = useState(false);
 
   const refresh = useCallback(async () => {
@@ -120,22 +122,9 @@ export function DockerView() {
     }
   }
 
-  async function openLogs(container: Container) {
+  function openLogs(container: Container) {
     if (!hostID) return;
-    setModalLoading(true);
-    try {
-      const response = await fetch(
-        `/api/v1/hosts/${encodeURIComponent(hostID)}/docker/${encodeURIComponent(container.id)}/logs?tail=120`,
-        { cache: "no-store" },
-      );
-      const body = (await response.json().catch(() => ({}))) as { logs?: string; error?: string };
-      if (!response.ok) throw new Error(body.error || "Could not load container logs");
-      setLogsDialog({ name: container.name, content: body.logs ?? "" });
-    } catch (reason) {
-      toast.error(reason instanceof Error ? reason.message : "Could not load logs");
-    } finally {
-      setModalLoading(false);
-    }
+    setLogsDialog({ id: container.id, name: container.name });
   }
 
   async function confirmAction() {
@@ -288,6 +277,20 @@ export function DockerView() {
                     className="h-9 ps-8 text-xs"
                   />
                 </div>
+                <Link
+                  href={`/terminal?host=${encodeURIComponent(hostID)}`}
+                  className={buttonVariants({ variant: "outline", size: "sm", className: "h-9 gap-1.5 text-xs" })}
+                >
+                  <Terminal className="size-3.5" />
+                  {ar ? "الطرفية" : "Terminal"}
+                </Link>
+                <Link
+                  href={`/files?host=${encodeURIComponent(hostID)}`}
+                  className={buttonVariants({ variant: "outline", size: "sm", className: "h-9 gap-1.5 text-xs" })}
+                >
+                  <Folder className="size-3.5" />
+                  {ar ? "الملفات" : "Files"}
+                </Link>
               </div>
             </CardHeader>
             <CardContent className="p-0">
@@ -461,27 +464,30 @@ export function DockerView() {
         </DialogContent>
       </Dialog>
 
-      <Dialog open={logsDialog !== null} onOpenChange={(open) => !open && setLogsDialog(null)}>
-        <DialogContent className="max-h-[85dvh] overflow-hidden sm:max-w-3xl">
-          <DialogHeader>
-            <DialogTitle>
-              {ar ? "سجلات الحاوية" : "Container logs"} · {logsDialog?.name}
-            </DialogTitle>
-            <DialogDescription>{ar ? "آخر 120 سطراً" : "Latest 120 lines"}</DialogDescription>
-          </DialogHeader>
-          <pre
-            className="max-h-[60dvh] overflow-auto rounded-lg bg-muted p-3 font-mono text-xs leading-5"
-            dir="ltr"
-          >
-            {logsDialog?.content || "—"}
-          </pre>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setLogsDialog(null)}>
-              {ar ? "إغلاق" : "Close"}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      {logsDialog && hostID && (
+        <LiveLogDialog
+          key={`${hostID}:${logsDialog.id}`}
+          open={true}
+          onOpenChange={(open) => {
+            if (!open) setLogsDialog(null);
+          }}
+          title={`${ar ? "سجلات الحاوية" : "Container logs"} · ${logsDialog.name}`}
+          downloadName={`docker-${logsDialog.name}`}
+          locale={locale}
+          fetchLogs={async (tail) => {
+            const response = await fetch(
+              `/api/v1/hosts/${encodeURIComponent(hostID)}/docker/${encodeURIComponent(logsDialog.id)}/logs?tail=${tail}`,
+              { cache: "no-store" },
+            );
+            const body = (await response.json().catch(() => ({}))) as {
+              logs?: string;
+              error?: string;
+            };
+            if (!response.ok) throw new Error(body.error || "Could not load container logs");
+            return body.logs ?? "";
+          }}
+        />
+      )}
     </div>
   );
 }

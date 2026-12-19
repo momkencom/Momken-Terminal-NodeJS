@@ -1,7 +1,8 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { AlertTriangle, CheckCircle2, Globe, Play, RotateCw, ShieldCheck, Square } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Folder, Globe, Play, RotateCw, ShieldCheck, Square, Terminal } from "lucide-react";
 import { toast } from "sonner";
 import { ConfirmActionDialog } from "@/components/confirm-action-dialog";
 import {
@@ -9,7 +10,8 @@ import {
   OperationErrorState,
   OperationNoHostState,
 } from "@/components/operations/operation-device-bar";
-import { Button } from "@/components/ui/button";
+import { ProxyHubPanel } from "@/components/operations/proxy-hub-panel";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
@@ -361,6 +363,13 @@ export function NginxView() {
                     {ar ? "إيقاف" : "Stop"}
                   </Button>
                 )}
+                <Link
+                  href={`/terminal?host=${encodeURIComponent(hostID)}`}
+                  className={buttonVariants({ variant: "outline", size: "sm", className: "gap-1.5" })}
+                >
+                  <Terminal className="size-3.5" />
+                  {ar ? "الطرفية" : "Terminal"}
+                </Link>
               </div>
             </CardHeader>
             <CardContent className="p-0">
@@ -380,10 +389,15 @@ export function NginxView() {
                         <TableHead>{ar ? "النطاقات" : "Server names"}</TableHead>
                         <TableHead>{ar ? "المنافذ" : "Listen"}</TableHead>
                         <TableHead className="pe-4">{ar ? "الوجهات (proxy_pass)" : "Upstreams"}</TableHead>
+                        <TableHead className="pe-4 text-end">{ar ? "الملفات" : "Files"}</TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody>
-                      {data.sites.map((site) => (
+                      {data.sites.map((site) => {
+                        const parentDir = site.path.includes("/")
+                          ? site.path.slice(0, site.path.lastIndexOf("/")) || "/"
+                          : "/etc/nginx/sites-available";
+                        return (
                         <TableRow key={site.path}>
                           <TableCell className="ps-4" dir="ltr">
                             <p className="font-mono text-xs font-medium">{site.name}</p>
@@ -415,8 +429,18 @@ export function NginxView() {
                           <TableCell className="max-w-56 truncate pe-4 font-mono text-xs text-muted-foreground" dir="ltr">
                             {site.upstreams.length ? site.upstreams.join(", ") : "—"}
                           </TableCell>
+                          <TableCell className="pe-4 text-end">
+                            <Link
+                              href={`/files?host=${encodeURIComponent(hostID)}&path=${encodeURIComponent(parentDir)}`}
+                              className={buttonVariants({ variant: "ghost", size: "sm", className: "h-7 gap-1.5 text-xs" })}
+                            >
+                              <Folder className="size-3.5" />
+                              {ar ? "فتح المجلد" : "Open folder"}
+                            </Link>
+                          </TableCell>
                         </TableRow>
-                      ))}
+                        );
+                      })}
                     </TableBody>
                   </Table>
                 </div>
@@ -459,6 +483,8 @@ export function NginxView() {
           </div>
         </div>
       ) : null}
+
+      {hostID ? <ProxyHubPanel key={hostID} hostID={hostID} locale={locale} /> : null}
 
       <ConfirmActionDialog
         open={pendingAction !== null}

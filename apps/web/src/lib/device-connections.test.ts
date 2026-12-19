@@ -37,3 +37,14 @@ test("Agent enrollment requires an explicitly selected existing SSH device", asy
   assert.equal(getAgentEnrollmentPayload("   "), null);
   assert.deepEqual(getAgentEnrollmentPayload("ssh-1"), { host_id: "ssh-1" });
 });
+
+test("standalone Agent enrollment requires a valid device name without SSH host", async () => {
+  const { getStandaloneAgentEnrollmentPayload } = await import("./device-connections.ts");
+  assert.equal(getStandaloneAgentEnrollmentPayload(""), null);
+  assert.equal(getStandaloneAgentEnrollmentPayload("   "), null);
+  assert.equal(getStandaloneAgentEnrollmentPayload("a".repeat(81)), null);
+  assert.deepEqual(getStandaloneAgentEnrollmentPayload("  edge-node-01  "), {
+    name: "edge-node-01",
+  });
+});
+

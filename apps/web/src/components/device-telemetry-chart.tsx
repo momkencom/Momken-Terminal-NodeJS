@@ -158,7 +158,7 @@ export function DeviceTelemetryChart({
               <span
                 className={
                   live && !paused && !isStale
-                    ? "size-1.5 rounded-full bg-emerald-400 animate-pulse"
+                    ? "size-1.5 rounded-full bg-emerald-500"
                     : isStale
                       ? "size-1.5 rounded-full bg-amber-500"
                       : "size-1.5 rounded-full bg-muted-foreground"

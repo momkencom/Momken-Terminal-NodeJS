@@ -37,7 +37,6 @@ import {
   mcpTokens,
   remoteJobs,
   resourceAlertEvents,
-  sshKeys,
   terminalSessions,
   agentTerminalIo,
 } from "../db/schema";
@@ -65,7 +64,7 @@ import {
   validateOwnedJumpChain,
   type RuntimeHostConfig,
 } from "../terminal-engine/host-loader";
-import { generateEd25519Keypair, sshPublicKeyFingerprint } from "../terminal-engine/keyvault";
+import { sshPublicKeyFingerprint } from "../terminal-engine/keyvault";
 import { parseSSHConfig, renderSSHConfig, type SSHConfigEntry } from "../terminal-engine/ssh-config";
 import { getSshManager, type TunnelConfigInput } from "../terminal-engine/ssh-manager";
 import { AgentsService, shouldFallbackToSSH } from "./agents.service";
@@ -2207,81 +2206,7 @@ export class McpController {
         },
       ),
 
-      // SSH Keys & Host Keys & Config
-      tool(
-        "ssh_keys_list",
-        "List saved SSH public keys",
-        "List saved SSH key names, public keys, and fingerprints.",
-        "read",
-        { properties: {} },
-        async (rt) => {
-          rt.requireScope("read");
-          const { db } = getDatabase();
-          const keys = db
-            .select({ id: sshKeys.id, name: sshKeys.name, key_type: sshKeys.keyType, public_key: sshKeys.publicKey, fingerprint: sshKeys.fingerprint, created_at: sshKeys.createdAt })
-            .from(sshKeys)
-            .where(eq(sshKeys.userId, rt.auth.userId))
-            .orderBy(desc(sshKeys.createdAt))
-            .all();
-          rt.audit("ssh_keys_list", null, { key_count: keys.length });
-          return keys;
-        },
-      ),
-      tool(
-        "ssh_keys_create",
-        "Generate and save SSH key",
-        "Generate an Ed25519 keypair and store the private key encrypted in the vault.",
-        "write",
-        { properties: { name: { type: "string" } }, required: ["name"] },
-        async (rt, args) => {
-          rt.requireScope("write");
-          const name = strArg(args, "name").trim();
-          const gen = generateEd25519Keypair(name);
-          const id = crypto.randomUUID();
-          const now = new Date().toISOString();
-          const { db } = getDatabase();
-          db.insert(sshKeys).values({ id, userId: rt.auth.userId, name: gen.name, keyType: gen.keyType, publicKey: gen.publicKey, fingerprint: gen.fingerprint, privateKeyCiphertext: encryptSecret(getEncryptionKey(), gen.privateKey), createdAt: now }).run();
-          rt.audit("ssh_keys_create", null, { key_id: id, fingerprint: gen.fingerprint });
-          return { id, name: gen.name, key_type: gen.keyType, public_key: gen.publicKey, fingerprint: gen.fingerprint, created_at: now };
-        },
-      ),
-      tool(
-        "ssh_key_delete",
-        "Delete saved SSH key",
-        "Delete a saved SSH key not attached to a device.",
-        "write",
-        { properties: { key_id: { type: "string" } }, required: ["key_id"] },
-        async (rt, args) => {
-          rt.requireScope("write");
-          const keyId = strArg(args, "key_id");
-          const { db } = getDatabase();
-          const inUse = db.select({ id: hosts.id }).from(hosts).where(and(eq(hosts.sshKeyId, keyId), eq(hosts.userId, rt.auth.userId))).get();
-          if (inUse) throw new Error("SSH key is attached to a saved device");
-          const res = db.delete(sshKeys).where(and(eq(sshKeys.id, keyId), eq(sshKeys.userId, rt.auth.userId))).run();
-          if (res.changes !== 1) throw new Error("SSH key not found");
-          rt.audit("ssh_key_delete", null, { key_id: keyId });
-          return { status: "deleted" };
-        },
-      ),
-      tool(
-        "ssh_key_install",
-        "Install SSH public key on device",
-        "Install a saved public key into authorized_keys on the device.",
-        "write",
-        { properties: { host_id: hostIdProp, key_id: { type: "string" }, approval_id: { type: "string" } }, required: ["host_id", "key_id"] },
-        async (rt, args) => {
-          rt.requireScope("write");
-          const host = rt.loadHost(strArg(args, "host_id"));
-          const keyId = strArg(args, "key_id");
-          const { db } = getDatabase();
-          const key = db.select().from(sshKeys).where(and(eq(sshKeys.id, keyId), eq(sshKeys.userId, rt.auth.userId))).get();
-          if (!key) throw new Error("SSH key not found");
-          rt.authorizeMutation("ssh_key_install", host.id, strArg(args, "approval_id"), { host_id: host.id, key_id: keyId, fingerprint: key.fingerprint }, { host_id: host.id, key_id: keyId, fingerprint: key.fingerprint });
-          const res = await getSshManager().installAuthorizedKey(host, key.publicKey);
-          rt.audit("ssh_key_install", host.id, { key_id: keyId, installed: res.installed });
-          return { installed: res.installed, already_installed: !res.installed, fingerprint: key.fingerprint, backup_path: res.backupPath };
-        },
-      ),
+      // Host Keys & Config
       tool(
         "host_key_probe",
         "Probe SSH host key",
@@ -2433,8 +2358,8 @@ export class McpController {
       ),
       tool(
         "agent_enrollment_create",
-        "Link Agent to an SSH device",
-        "Create a one-time 10-minute Agent enrollment code for an existing SSH device.",
+        "Create Connector Agent enrollment",
+        "Create a one-time 10-minute Agent enrollment code for a Connector Agent device.",
         "write",
         { properties: { host_id: hostIdProp, name: { type: "string" } }, required: ["host_id"] },
         async (rt, args) => {
@@ -2657,5 +2582,81 @@ export class McpController {
         },
       ),
     ];
+  }
+
+  public listBuiltinToolsSummary(): Array<{
+    name: string;
+    title: string;
+    description: string;
+    readOnly: boolean;
+    requiredScope: "read" | "write" | "exec";
+    inputSchema: Record<string, unknown>;
+  }> {
+    return this.buildMcpToolCatalog().map((t) => ({
+      name: t.name,
+      title: t.title,
+      description: t.description,
+      readOnly: t.readOnly,
+      requiredScope: t.requiredScope,
+      inputSchema: t.inputSchema,
+    }));
+  }
+
+  public async executeBuiltinTool(params: {
+    userId: string;
+    tokenId: string;
+    scopes: string[];
+    origin: string;
+    toolName: string;
+    args: Record<string, unknown>;
+  }): Promise<unknown> {
+    const tools = this.buildMcpToolCatalog();
+    const target = tools.find((t) => t.name === params.toolName);
+    if (!target) {
+      throw new Error(`Unknown built-in MCP tool "${params.toolName}"`);
+    }
+    const auth: McpAuthContext = {
+      tokenId: params.tokenId,
+      userId: params.userId,
+      scopes: params.scopes.length > 0 ? params.scopes : ["read"],
+      hostRestrictionsEnabled: false,
+      allowedHosts: [],
+      pathRestrictionsEnabled: false,
+      allowedPaths: [],
+      commandRestrictionsEnabled: false,
+      allowedCommands: [],
+      requireApproval: false,
+    };
+    const runtime: McpToolRuntime = {
+      auth,
+      origin: params.origin,
+      requireScope: (scope) => {
+        if (!hasScope(auth.scopes, scope)) {
+          throw new McpScopeError(scope);
+        }
+      },
+      checkPath: () => {
+        // Gateway policy layer enforces path/tool constraints
+      },
+      loadHost: (hostId) => {
+        const cleanId = hostId.trim();
+        if (!cleanId) throw new Error("host_id is required");
+        return loadOwnedHostConfig(auth.userId, cleanId);
+      },
+      authorizeMutation: () => {
+        // Gateway policy & approval engine already evaluated mutation approval before routing
+      },
+      audit: (tName, hostId, metadata) => {
+        recordAuditEvent({
+          userId: auth.userId,
+          actorType: "mcp",
+          action: "mcp.gateway.builtin_tool",
+          resourceType: "host",
+          resourceId: hostId || null,
+          metadata: { ...metadata, tool: tName, gateway_key_id: auth.tokenId },
+        });
+      },
+    };
+    return target.handler(runtime, params.args);
   }
 }

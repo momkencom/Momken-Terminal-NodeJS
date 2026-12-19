@@ -43,6 +43,7 @@ export function serializeHostSummary(row: typeof hosts.$inferSelect) {
     auth_type: row.authType as "password" | "private_key" | "agent" | "vault_key",
     key_id: row.sshKeyId ?? undefined,
     jump_host_id: row.jumpHostId ?? undefined,
+    folder_id: row.folderId ?? null,
     tags: Array.isArray(row.tags) ? row.tags : [],
     notes: row.notes,
     trusted_host_key_fingerprint: row.trustedHostKeyFingerprint ?? undefined,

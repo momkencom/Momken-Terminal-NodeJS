@@ -4,21 +4,23 @@ import {
   BadRequestException,
   Body,
   Controller,
+  Delete,
   Get,
   HttpCode,
   NotFoundException,
   Param,
   Post,
+  Put,
   Query,
   Res,
   UseGuards,
 } from "@nestjs/common";
 import { and, desc, eq } from "drizzle-orm";
 import { getDatabase } from "../db";
-import { hosts, remoteJobs, resourceAlertEvents } from "../db/schema";
+import { hosts, jobSchedules, jobTemplates, remoteJobs, resourceAlertEvents } from "../db/schema";
 import { CurrentUser, SessionAuthGuard, type AuthenticatedUser } from "../common/auth.guard";
 import { encryptSecret, getEncryptionKey } from "../common/secretbox";
-import { redactSecretValues } from "../common/validation";
+import { normalizeTags, redactSecretValues, SUPPORTED_SECRET_ENVIRONMENTS } from "../common/validation";
 import {
   loadOwnedHostConfig,
   recordAuditEvent,
@@ -39,6 +41,25 @@ import {
   processSignalCommand,
 } from "./monitoring.service";
 import { resolveJobSecretBindings } from "./secrets.controller";
+import {
+  clearHostThresholdOverride,
+  getBuiltInDefaultThresholds,
+  getEffectiveGlobalThresholds,
+  getEffectiveThresholds,
+  getGlobalThresholdRecord,
+  getHostThresholdOverride,
+  upsertThresholds,
+  validateThresholdPatch,
+} from "./alert-thresholds";
+
+import {
+  computeNextRunAt,
+  getMonitoringSettings,
+  upsertMonitoringSettings,
+  validateMonitoringSettingsPatch,
+  validateScheduleBody,
+} from "./scheduler";
+import { SchedulerService } from "./scheduler.service";
 
 interface ActiveJobRuntime {
   controller: AbortController;
@@ -51,6 +72,103 @@ const activeWebJobs = new Map<string, ActiveJobRuntime>();
 export class MonitoringController {
   private monitoring = new MonitoringService();
   private agents = new AgentsService();
+  private scheduler = new SchedulerService(this.monitoring, this.agents);
+
+  @Get("fleet/overview")
+  getFleetOverview(@CurrentUser() user: AuthenticatedUser) {
+    return this.monitoring.buildFleetOverview(user.id);
+  }
+
+  @Get("alerts")
+  listFleetAlerts(
+    @CurrentUser() user: AuthenticatedUser,
+    @Query("status") status = "all",
+    @Query("severity") severity = "all",
+    @Query("metric") metric = "all",
+    @Query("host_id") hostId = "all",
+    @Query("q") q = "",
+    @Query("limit") limitStr = "200",
+  ) {
+    const limit = Number.parseInt(limitStr, 10);
+    return this.monitoring.listAllAlerts(user.id, {
+      status,
+      severity,
+      metric,
+      hostId,
+      q,
+      limit: Number.isFinite(limit) ? limit : 200,
+    });
+  }
+
+  @Post("alerts/:id/acknowledge")
+  @HttpCode(200)
+  acknowledgeFleetAlert(
+    @Param("id") idStr: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    const alertId = Number.parseInt(idStr, 10);
+    if (!Number.isInteger(alertId) || alertId <= 0) {
+      throw new BadRequestException("Invalid alert id");
+    }
+    const result = this.monitoring.acknowledgeAlert(user.id, alertId, user.email);
+    if (!result) throw new NotFoundException("Alert not found");
+    recordAuditEvent({
+      userId: user.id,
+      action: "alert.acknowledged",
+      resourceType: "host",
+      resourceId: result.host_id,
+      metadata: { alert_id: alertId, by: user.email },
+    });
+    return result;
+  }
+
+  @Post("alerts/:id/resolve")
+  @HttpCode(200)
+  resolveFleetAlert(
+    @Param("id") idStr: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    const alertId = Number.parseInt(idStr, 10);
+    if (!Number.isInteger(alertId) || alertId <= 0) {
+      throw new BadRequestException("Invalid alert id");
+    }
+    const result = this.monitoring.resolveAlert(user.id, alertId);
+    if (!result) throw new NotFoundException("Alert not found");
+    recordAuditEvent({
+      userId: user.id,
+      action: "alert.resolved",
+      resourceType: "host",
+      resourceId: result.host_id,
+      metadata: { alert_id: alertId },
+    });
+    return result;
+  }
+
+  @Get("settings/monitoring")
+  getMonitoringConfig(@CurrentUser() user: AuthenticatedUser) {
+    return getMonitoringSettings(user.id);
+  }
+
+  @Put("settings/monitoring")
+  updateMonitoringConfig(
+    @Body() body: Record<string, unknown>,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    const patch = validateMonitoringSettingsPatch(body ?? {});
+    const saved = upsertMonitoringSettings(user.id, patch);
+    recordAuditEvent({
+      userId: user.id,
+      action: "settings.monitoring_updated",
+      resourceType: "settings",
+      resourceId: "monitoring",
+      metadata: {
+        scheduler_enabled: saved.scheduler_enabled,
+        offline_check_interval_sec: saved.offline_check_interval_sec,
+        offline_threshold_sec: saved.offline_threshold_sec,
+      },
+    });
+    return saved;
+  }
 
   @Get("hosts/:id/monitoring")
   async getHostMonitoring(
@@ -121,6 +239,114 @@ export class MonitoringController {
       .orderBy(desc(resourceAlertEvents.lastSeenAt))
       .limit(100)
       .all();
+  }
+
+  @Get("settings/alert-thresholds")
+  getGlobalAlertThresholds(@CurrentUser() user: AuthenticatedUser) {
+    return {
+      saved: getGlobalThresholdRecord(user.id),
+      effective: getEffectiveGlobalThresholds(user.id),
+      defaults: getBuiltInDefaultThresholds(),
+    };
+  }
+
+  @Put("settings/alert-thresholds")
+  updateGlobalAlertThresholds(
+    @Body() body: Record<string, unknown>,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    const patch = validateThresholdPatch(body ?? {});
+    const saved = upsertThresholds(user.id, null, patch);
+    const effective = getEffectiveGlobalThresholds(user.id);
+    recordAuditEvent({
+      userId: user.id,
+      action: "alert_thresholds.global_updated",
+      resourceType: "settings",
+      resourceId: "alert-thresholds",
+      metadata: { effective },
+    });
+    return {
+      saved,
+      effective,
+      defaults: getBuiltInDefaultThresholds(),
+    };
+  }
+
+  @Get("hosts/:id/alert-thresholds")
+  getHostAlertThresholds(@Param("id") id: string, @CurrentUser() user: AuthenticatedUser) {
+    const { db } = getDatabase();
+    const exists = db
+      .select({ id: hosts.id })
+      .from(hosts)
+      .where(and(eq(hosts.id, id), eq(hosts.userId, user.id)))
+      .get();
+    if (!exists) throw new NotFoundException("Device not found");
+
+    return {
+      override: getHostThresholdOverride(user.id, id),
+      effective: getEffectiveThresholds(user.id, id),
+      global: getEffectiveGlobalThresholds(user.id),
+      defaults: getBuiltInDefaultThresholds(),
+    };
+  }
+
+  @Put("hosts/:id/alert-thresholds")
+  updateHostAlertThresholds(
+    @Param("id") id: string,
+    @Body() body: Record<string, unknown>,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    const { db } = getDatabase();
+    const exists = db
+      .select({ id: hosts.id })
+      .from(hosts)
+      .where(and(eq(hosts.id, id), eq(hosts.userId, user.id)))
+      .get();
+    if (!exists) throw new NotFoundException("Device not found");
+
+    const patch = validateThresholdPatch(body ?? {});
+    const override = upsertThresholds(user.id, id, patch);
+    const effective = getEffectiveThresholds(user.id, id);
+    recordAuditEvent({
+      userId: user.id,
+      action: "alert_thresholds.host_updated",
+      resourceType: "host",
+      resourceId: id,
+      metadata: { override, effective },
+    });
+    return {
+      override,
+      effective,
+      global: getEffectiveGlobalThresholds(user.id),
+      defaults: getBuiltInDefaultThresholds(),
+    };
+  }
+
+  @Delete("hosts/:id/alert-thresholds")
+  resetHostAlertThresholds(@Param("id") id: string, @CurrentUser() user: AuthenticatedUser) {
+    const { db } = getDatabase();
+    const exists = db
+      .select({ id: hosts.id })
+      .from(hosts)
+      .where(and(eq(hosts.id, id), eq(hosts.userId, user.id)))
+      .get();
+    if (!exists) throw new NotFoundException("Device not found");
+
+    clearHostThresholdOverride(user.id, id);
+    const effective = getEffectiveThresholds(user.id, id);
+    recordAuditEvent({
+      userId: user.id,
+      action: "alert_thresholds.host_reset",
+      resourceType: "host",
+      resourceId: id,
+      metadata: { effective },
+    });
+    return {
+      override: getHostThresholdOverride(user.id, id),
+      effective,
+      global: getEffectiveGlobalThresholds(user.id),
+      defaults: getBuiltInDefaultThresholds(),
+    };
   }
 
   @Post("hosts/:id/docker/action")
@@ -507,39 +733,179 @@ export class MonitoringController {
       .all();
   }
 
-  @Post("jobs")
-  startJob(
+  @Get("job-templates")
+  listJobTemplates(@CurrentUser() user: AuthenticatedUser) {
+    const { db } = getDatabase();
+    const rows = db
+      .select()
+      .from(jobTemplates)
+      .where(eq(jobTemplates.userId, user.id))
+      .all();
+    rows.sort((a, b) => a.name.localeCompare(b.name));
+    return rows.map((row) => ({
+      id: row.id,
+      name: row.name,
+      description: row.description,
+      command: row.command,
+      tags: Array.isArray(row.tags) ? row.tags : [],
+      default_environment: row.defaultEnvironment,
+      created_at: row.createdAt,
+      updated_at: row.updatedAt,
+    }));
+  }
+
+  private validateJobTemplateBody(body: Record<string, unknown>) {
+    const name = String(body?.name ?? "").trim();
+    const description = String(body?.description ?? "").trim();
+    const command = String(body?.command ?? "");
+    const rawEnv = String(body?.default_environment ?? "development").trim();
+    const defaultEnvironment = rawEnv || "development";
+    if (name.length < 1 || name.length > 80) {
+      throw new BadRequestException("Template name must be between 1 and 80 characters");
+    }
+    if (description.length > 300) {
+      throw new BadRequestException("Template description must be at most 300 characters");
+    }
+    if (!command.trim() || Buffer.byteLength(command, "utf8") > 16384 || command.includes("\0")) {
+      throw new BadRequestException("command must be non-empty and at most 16 KiB");
+    }
+    if (!SUPPORTED_SECRET_ENVIRONMENTS.has(defaultEnvironment) || defaultEnvironment === "") {
+      throw new BadRequestException("default_environment must be development, staging, or production");
+    }
+    return {
+      name,
+      description,
+      command,
+      tags: normalizeTags(body?.tags),
+      defaultEnvironment,
+    };
+  }
+
+  @Post("job-templates")
+  createJobTemplate(
     @Body() body: Record<string, unknown>,
     @CurrentUser() user: AuthenticatedUser,
   ) {
-    const hostId = String(body?.host_id ?? "").trim();
-    const command = String(body?.command ?? "");
-    const timeoutSec = body?.timeout_seconds ? Number(body.timeout_seconds) : 60;
-    const environment = String(body?.environment ?? "development").trim();
-    const secretRefs =
-      body?.secret_refs && typeof body.secret_refs === "object"
-        ? (body.secret_refs as Record<string, string>)
-        : undefined;
+    const validated = this.validateJobTemplateBody(body ?? {});
+    const id = crypto.randomUUID();
+    const now = new Date().toISOString();
+    const { db } = getDatabase();
+    db.insert(jobTemplates)
+      .values({
+        id,
+        userId: user.id,
+        name: validated.name,
+        description: validated.description,
+        command: validated.command,
+        tags: validated.tags,
+        defaultEnvironment: validated.defaultEnvironment,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .run();
+    recordAuditEvent({
+      userId: user.id,
+      action: "job_template.created",
+      resourceType: "job_template",
+      resourceId: id,
+      metadata: { name: validated.name, tags: validated.tags },
+    });
+    return {
+      id,
+      name: validated.name,
+      description: validated.description,
+      command: validated.command,
+      tags: validated.tags,
+      default_environment: validated.defaultEnvironment,
+      created_at: now,
+      updated_at: now,
+    };
+  }
 
-    if (!hostId) throw new BadRequestException("host_id is required");
-    if (!command || Buffer.byteLength(command, "utf8") > 16384 || command.includes("\0")) {
-      throw new BadRequestException("command must be non-empty and at most 16 KiB");
-    }
-    if (!Number.isFinite(timeoutSec) || timeoutSec < 1 || timeoutSec > 60) {
-      throw new BadRequestException("timeout_seconds must be between 1 and 60");
-    }
+  @Put("job-templates/:id")
+  updateJobTemplate(
+    @Param("id") id: string,
+    @Body() body: Record<string, unknown>,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    const { db } = getDatabase();
+    const existing = db
+      .select()
+      .from(jobTemplates)
+      .where(and(eq(jobTemplates.id, id), eq(jobTemplates.userId, user.id)))
+      .get();
+    if (!existing) throw new NotFoundException("Job template not found");
 
-    let host;
-    try {
-      host = loadOwnedHostConfig(user.id, hostId);
-    } catch {
-      throw new NotFoundException("Device not found");
-    }
+    const validated = this.validateJobTemplateBody(body ?? {});
+    const now = new Date().toISOString();
+    db.update(jobTemplates)
+      .set({
+        name: validated.name,
+        description: validated.description,
+        command: validated.command,
+        tags: validated.tags,
+        defaultEnvironment: validated.defaultEnvironment,
+        updatedAt: now,
+      })
+      .where(and(eq(jobTemplates.id, id), eq(jobTemplates.userId, user.id)))
+      .run();
+    recordAuditEvent({
+      userId: user.id,
+      action: "job_template.updated",
+      resourceType: "job_template",
+      resourceId: id,
+      metadata: { name: validated.name, tags: validated.tags },
+    });
+    return {
+      id,
+      name: validated.name,
+      description: validated.description,
+      command: validated.command,
+      tags: validated.tags,
+      default_environment: validated.defaultEnvironment,
+      created_at: existing.createdAt,
+      updated_at: now,
+    };
+  }
 
+  @Delete("job-templates/:id")
+  @HttpCode(200)
+  deleteJobTemplate(@Param("id") id: string, @CurrentUser() user: AuthenticatedUser) {
+    const { db } = getDatabase();
+    const existing = db
+      .select({ id: jobTemplates.id, name: jobTemplates.name })
+      .from(jobTemplates)
+      .where(and(eq(jobTemplates.id, id), eq(jobTemplates.userId, user.id)))
+      .get();
+    if (!existing) throw new NotFoundException("Job template not found");
+
+    db.delete(jobTemplates)
+      .where(and(eq(jobTemplates.id, id), eq(jobTemplates.userId, user.id)))
+      .run();
+    recordAuditEvent({
+      userId: user.id,
+      action: "job_template.deleted",
+      resourceType: "job_template",
+      resourceId: id,
+      metadata: { name: existing.name },
+    });
+    return { status: "deleted" };
+  }
+
+  private launchJobForHost(input: {
+    user: AuthenticatedUser;
+    host: ReturnType<typeof loadOwnedHostConfig>;
+    command: string;
+    timeoutSec: number;
+    environment: string;
+    secretRefs?: Record<string, string>;
+    batchId?: string;
+  }) {
+    const { user, host, command, timeoutSec, environment, secretRefs, batchId } = input;
     let resolvedEnv: Record<string, string> = {};
     let secretIds: string[] = [];
     try {
-      const bound = resolveJobSecretBindings(user.id, hostId, environment, secretRefs);
+      const bound = resolveJobSecretBindings(user.id, host.id, environment, secretRefs);
       resolvedEnv = bound.env;
       secretIds = bound.secretIds;
     } catch (err) {
@@ -554,7 +920,7 @@ export class MonitoringController {
         id: jobId,
         userId: user.id,
         tokenId: "web-console",
-        hostId,
+        hostId: host.id,
         command,
         status: "running",
         startedAt: now,
@@ -568,8 +934,14 @@ export class MonitoringController {
       userId: user.id,
       action: "job.started",
       resourceType: "host",
-      resourceId: hostId,
-      metadata: { job_id: jobId, timeout_seconds: timeoutSec, environment, secret_ids: secretIds },
+      resourceId: host.id,
+      metadata: {
+        job_id: jobId,
+        timeout_seconds: timeoutSec,
+        environment,
+        secret_ids: secretIds,
+        ...(batchId ? { batch_id: batchId } : {}),
+      },
     });
 
     void (async () => {
@@ -586,7 +958,7 @@ export class MonitoringController {
           }
           try {
             const res = await this.agents.runAgentTask(
-              hostId,
+              host.id,
               user.id,
               "job_exec",
               { command, encrypted_environment: encryptedEnv },
@@ -650,12 +1022,109 @@ export class MonitoringController {
 
     return {
       id: jobId,
-      host_id: hostId,
+      host_id: host.id,
       command,
       status: "running",
       exit_code: 0,
       started_at: now,
     };
+  }
+
+  @Post("jobs")
+  startJob(
+    @Body() body: Record<string, unknown>,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    const hostId = String(body?.host_id ?? "").trim();
+    const command = String(body?.command ?? "");
+    const timeoutSec = body?.timeout_seconds ? Number(body.timeout_seconds) : 60;
+    const environment = String(body?.environment ?? "development").trim();
+    const secretRefs =
+      body?.secret_refs && typeof body.secret_refs === "object"
+        ? (body.secret_refs as Record<string, string>)
+        : undefined;
+
+    if (!hostId) throw new BadRequestException("host_id is required");
+    if (!command || Buffer.byteLength(command, "utf8") > 16384 || command.includes("\0")) {
+      throw new BadRequestException("command must be non-empty and at most 16 KiB");
+    }
+    if (!Number.isFinite(timeoutSec) || timeoutSec < 1 || timeoutSec > 60) {
+      throw new BadRequestException("timeout_seconds must be between 1 and 60");
+    }
+
+    let host;
+    try {
+      host = loadOwnedHostConfig(user.id, hostId);
+    } catch {
+      throw new NotFoundException("Device not found");
+    }
+
+    return this.launchJobForHost({
+      user,
+      host,
+      command,
+      timeoutSec,
+      environment,
+      secretRefs,
+    });
+  }
+
+  @Post("jobs/batch")
+  startBatchJobs(
+    @Body() body: Record<string, unknown>,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    const rawHostIds = Array.isArray(body?.host_ids) ? body.host_ids : [];
+    const hostIds = Array.from(
+      new Set(rawHostIds.map((item) => String(item ?? "").trim()).filter(Boolean)),
+    );
+    const command = String(body?.command ?? "");
+    const timeoutSec = body?.timeout_seconds ? Number(body.timeout_seconds) : 60;
+    const environment = String(body?.environment ?? "development").trim();
+
+    if (hostIds.length === 0) {
+      throw new BadRequestException("Select at least one device in host_ids");
+    }
+    if (hostIds.length > 20) {
+      throw new BadRequestException("At most 20 devices can be targeted per batch run");
+    }
+    if (!command || Buffer.byteLength(command, "utf8") > 16384 || command.includes("\0")) {
+      throw new BadRequestException("command must be non-empty and at most 16 KiB");
+    }
+    if (!Number.isFinite(timeoutSec) || timeoutSec < 1 || timeoutSec > 60) {
+      throw new BadRequestException("timeout_seconds must be between 1 and 60");
+    }
+
+    // Validate ownership of every target host before launching any job.
+    const resolvedHosts = hostIds.map((hostId) => {
+      try {
+        return loadOwnedHostConfig(user.id, hostId);
+      } catch {
+        throw new NotFoundException(`Device not found: ${hostId}`);
+      }
+    });
+
+    const batchId = crypto.randomUUID();
+    const launched = resolvedHosts.map((host) =>
+      this.launchJobForHost({
+        user,
+        host,
+        command,
+        timeoutSec,
+        environment,
+        batchId,
+      }),
+    );
+
+    recordAuditEvent({
+      userId: user.id,
+      action: "job.batch_started",
+      resourceType: "job_batch",
+      resourceId: batchId,
+      metadata: { host_count: launched.length, host_ids: hostIds, environment },
+    });
+
+    return { batch_id: batchId, count: launched.length, jobs: launched };
   }
 
   @Get("jobs/:id")
@@ -699,6 +1168,288 @@ export class MonitoringController {
       .where(and(eq(remoteJobs.id, id), eq(remoteJobs.userId, user.id)))
       .run();
     return { id, status: "stopping" };
+  }
+
+  private serializeSchedule(row: typeof jobSchedules.$inferSelect) {
+    return {
+      id: row.id,
+      name: row.name,
+      template_id: row.templateId ?? null,
+      command: row.command,
+      host_ids: Array.isArray(row.hostIds) ? row.hostIds : [],
+      cadence_type: row.cadenceType,
+      interval_minutes: row.intervalMinutes ?? null,
+      time_of_day: row.timeOfDay ?? null,
+      day_of_week: row.dayOfWeek ?? null,
+      environment: row.environment,
+      timeout_seconds: row.timeoutSeconds,
+      enabled: Boolean(row.enabled),
+      last_run_at: row.lastRunAt ?? null,
+      next_run_at: row.nextRunAt ?? null,
+      last_status: row.lastStatus ?? null,
+      last_batch_id: row.lastBatchId ?? null,
+      created_at: row.createdAt,
+      updated_at: row.updatedAt,
+    };
+  }
+
+  @Get("job-schedules")
+  listJobSchedules(@CurrentUser() user: AuthenticatedUser) {
+    const { db } = getDatabase();
+    const rows = db
+      .select()
+      .from(jobSchedules)
+      .where(eq(jobSchedules.userId, user.id))
+      .all();
+    rows.sort((a, b) => a.name.localeCompare(b.name));
+    return rows.map((row) => this.serializeSchedule(row));
+  }
+
+  @Post("job-schedules")
+  createJobSchedule(
+    @Body() body: Record<string, unknown>,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    const validated = validateScheduleBody(body ?? {});
+    const { db } = getDatabase();
+
+    if (validated.templateId) {
+      const tpl = db
+        .select({ id: jobTemplates.id })
+        .from(jobTemplates)
+        .where(and(eq(jobTemplates.id, validated.templateId), eq(jobTemplates.userId, user.id)))
+        .get();
+      if (!tpl) throw new BadRequestException("Selected job template not found");
+    }
+
+    for (const hostId of validated.hostIds) {
+      const exists = db
+        .select({ id: hosts.id })
+        .from(hosts)
+        .where(and(eq(hosts.id, hostId), eq(hosts.userId, user.id)))
+        .get();
+      if (!exists) throw new NotFoundException(`Device not found: ${hostId}`);
+    }
+
+    const id = crypto.randomUUID();
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const nextRunAt = validated.enabled
+      ? computeNextRunAt(
+          {
+            cadenceType: validated.cadenceType,
+            intervalMinutes: validated.intervalMinutes,
+            timeOfDay: validated.timeOfDay,
+            dayOfWeek: validated.dayOfWeek,
+          },
+          now,
+        )
+      : null;
+
+    db.insert(jobSchedules)
+      .values({
+        id,
+        userId: user.id,
+        name: validated.name,
+        templateId: validated.templateId,
+        command: validated.command,
+        hostIds: validated.hostIds,
+        cadenceType: validated.cadenceType,
+        intervalMinutes: validated.intervalMinutes,
+        timeOfDay: validated.timeOfDay,
+        dayOfWeek: validated.dayOfWeek,
+        environment: validated.environment,
+        timeoutSeconds: validated.timeoutSeconds,
+        enabled: validated.enabled,
+        nextRunAt,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      })
+      .run();
+
+    const created = db.select().from(jobSchedules).where(eq(jobSchedules.id, id)).get()!;
+    recordAuditEvent({
+      userId: user.id,
+      action: "job_schedule.created",
+      resourceType: "job_schedule",
+      resourceId: id,
+      metadata: {
+        name: validated.name,
+        cadence_type: validated.cadenceType,
+        host_count: validated.hostIds.length,
+        enabled: validated.enabled,
+      },
+    });
+    return this.serializeSchedule(created);
+  }
+
+  @Put("job-schedules/:id")
+  updateJobSchedule(
+    @Param("id") id: string,
+    @Body() body: Record<string, unknown>,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    const { db } = getDatabase();
+    const existing = db
+      .select()
+      .from(jobSchedules)
+      .where(and(eq(jobSchedules.id, id), eq(jobSchedules.userId, user.id)))
+      .get();
+    if (!existing) throw new NotFoundException("Job schedule not found");
+
+    const merged = {
+      name: body?.name ?? existing.name,
+      template_id: "template_id" in (body ?? {}) ? body.template_id : existing.templateId,
+      command: body?.command ?? existing.command,
+      host_ids: body?.host_ids ?? existing.hostIds,
+      cadence_type: body?.cadence_type ?? existing.cadenceType,
+      interval_minutes: body?.interval_minutes ?? existing.intervalMinutes,
+      time_of_day: body?.time_of_day ?? existing.timeOfDay,
+      day_of_week: body?.day_of_week ?? existing.dayOfWeek,
+      environment: body?.environment ?? existing.environment,
+      timeout_seconds: body?.timeout_seconds ?? existing.timeoutSeconds,
+      enabled: body?.enabled ?? existing.enabled,
+    };
+    const validated = validateScheduleBody(merged);
+
+    if (validated.templateId) {
+      const tpl = db
+        .select({ id: jobTemplates.id })
+        .from(jobTemplates)
+        .where(and(eq(jobTemplates.id, validated.templateId), eq(jobTemplates.userId, user.id)))
+        .get();
+      if (!tpl) throw new BadRequestException("Selected job template not found");
+    }
+
+    for (const hostId of validated.hostIds) {
+      const exists = db
+        .select({ id: hosts.id })
+        .from(hosts)
+        .where(and(eq(hosts.id, hostId), eq(hosts.userId, user.id)))
+        .get();
+      if (!exists) throw new NotFoundException(`Device not found: ${hostId}`);
+    }
+
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const nextRunAt = validated.enabled
+      ? computeNextRunAt(
+          {
+            cadenceType: validated.cadenceType,
+            intervalMinutes: validated.intervalMinutes,
+            timeOfDay: validated.timeOfDay,
+            dayOfWeek: validated.dayOfWeek,
+          },
+          now,
+        )
+      : null;
+
+    db.update(jobSchedules)
+      .set({
+        name: validated.name,
+        templateId: validated.templateId,
+        command: validated.command,
+        hostIds: validated.hostIds,
+        cadenceType: validated.cadenceType,
+        intervalMinutes: validated.intervalMinutes,
+        timeOfDay: validated.timeOfDay,
+        dayOfWeek: validated.dayOfWeek,
+        environment: validated.environment,
+        timeoutSeconds: validated.timeoutSeconds,
+        enabled: validated.enabled,
+        nextRunAt,
+        updatedAt: nowIso,
+      })
+      .where(and(eq(jobSchedules.id, id), eq(jobSchedules.userId, user.id)))
+      .run();
+
+    const updated = db.select().from(jobSchedules).where(eq(jobSchedules.id, id)).get()!;
+    recordAuditEvent({
+      userId: user.id,
+      action: "job_schedule.updated",
+      resourceType: "job_schedule",
+      resourceId: id,
+      metadata: {
+        name: validated.name,
+        cadence_type: validated.cadenceType,
+        enabled: validated.enabled,
+      },
+    });
+    return this.serializeSchedule(updated);
+  }
+
+  @Delete("job-schedules/:id")
+  @HttpCode(200)
+  deleteJobSchedule(@Param("id") id: string, @CurrentUser() user: AuthenticatedUser) {
+    const { db } = getDatabase();
+    const existing = db
+      .select({ id: jobSchedules.id, name: jobSchedules.name })
+      .from(jobSchedules)
+      .where(and(eq(jobSchedules.id, id), eq(jobSchedules.userId, user.id)))
+      .get();
+    if (!existing) throw new NotFoundException("Job schedule not found");
+
+    db.delete(jobSchedules)
+      .where(and(eq(jobSchedules.id, id), eq(jobSchedules.userId, user.id)))
+      .run();
+    recordAuditEvent({
+      userId: user.id,
+      action: "job_schedule.deleted",
+      resourceType: "job_schedule",
+      resourceId: id,
+      metadata: { name: existing.name },
+    });
+    return { status: "deleted", id };
+  }
+
+  @Post("job-schedules/:id/run")
+  @HttpCode(200)
+  async runJobScheduleNow(
+    @Param("id") id: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    const { db } = getDatabase();
+    const schedule = db
+      .select()
+      .from(jobSchedules)
+      .where(and(eq(jobSchedules.id, id), eq(jobSchedules.userId, user.id)))
+      .get();
+    if (!schedule) throw new NotFoundException("Job schedule not found");
+
+    return await this.scheduler.executeSchedule(schedule, "manual");
+  }
+
+  @Get("job-schedules/:id/runs")
+  getJobScheduleRuns(
+    @Param("id") id: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    const { db } = getDatabase();
+    const schedule = db
+      .select({ id: jobSchedules.id })
+      .from(jobSchedules)
+      .where(and(eq(jobSchedules.id, id), eq(jobSchedules.userId, user.id)))
+      .get();
+    if (!schedule) throw new NotFoundException("Job schedule not found");
+
+    const tokenId = `schedule:${id}`;
+    return db
+      .select({
+        id: remoteJobs.id,
+        host_id: remoteJobs.hostId,
+        command: remoteJobs.command,
+        status: remoteJobs.status,
+        output: remoteJobs.output,
+        exit_code: remoteJobs.exitCode,
+        error: remoteJobs.error,
+        started_at: remoteJobs.startedAt,
+        finished_at: remoteJobs.finishedAt,
+      })
+      .from(remoteJobs)
+      .where(and(eq(remoteJobs.userId, user.id), eq(remoteJobs.tokenId, tokenId)))
+      .orderBy(desc(remoteJobs.startedAt))
+      .limit(50)
+      .all();
   }
 
   @Get("events")

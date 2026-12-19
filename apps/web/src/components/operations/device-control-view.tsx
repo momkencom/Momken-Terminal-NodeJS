@@ -10,8 +10,8 @@ import {
   Trash2,
 } from "lucide-react";
 import { toast } from "sonner";
+import { AlertThresholdsSettings } from "@/components/alert-thresholds-settings";
 import { ConfirmActionDialog } from "@/components/confirm-action-dialog";
-import { HostKeyManager } from "@/components/host-key-manager";
 import {
   OperationDeviceBar,
   OperationNoHostState,
@@ -214,8 +214,8 @@ export function DeviceControlView() {
         title={ar ? "التحكم وإدارة الجهاز" : "Device control & management"}
         description={
           ar
-            ? "إدارة هوية الجهاز، قنوات الاتصال، سياسات التنفيذ المميّزة، وفحص بصمة SSH"
-            : "Manage host identity, SSH host-key trust, privileged execution policies and power controls"
+            ? "إدارة هوية الجهاز وقناة Connector Agent وحدود التنبيهات والسياسات المميّزة وإجراءات الطاقة"
+            : "Manage host identity, Connector Agent status, alert thresholds, privileged policy and power controls"
         }
         hosts={hosts}
         hostID={hostID}
@@ -269,6 +269,20 @@ export function DeviceControlView() {
                   <div>
                     <p className="text-muted-foreground">{ar ? "الحالة" : "Status"}</p>
                     <p className="font-medium">{getDeviceConnectionStatus(selectedHost, locale)}</p>
+                  </div>
+                  <div>
+                    <p className="text-muted-foreground">{ar ? "إصدار Agent" : "Agent version"}</p>
+                    <p className="font-mono font-medium">
+                      {selectedHost.agent_version ? `v${selectedHost.agent_version}` : "—"}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-muted-foreground">{ar ? "آخر اتصال" : "Last seen"}</p>
+                    <p className="font-medium tabular-nums">
+                      {selectedHost.agent_last_seen_at
+                        ? new Date(selectedHost.agent_last_seen_at).toLocaleString(ar ? "ar-EG" : "en-US")
+                        : "—"}
+                    </p>
                   </div>
                 </div>
 
@@ -480,7 +494,7 @@ export function DeviceControlView() {
             </Card>
           </div>
 
-          <HostKeyManager hosts={[selectedHost]} locale={locale} />
+          <AlertThresholdsSettings key={hostID} locale={locale} hostID={hostID} />
         </div>
       )}
 

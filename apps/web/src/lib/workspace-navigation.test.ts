@@ -33,8 +33,12 @@ test("primary workspace navigation focuses on Agent and infrastructure operation
   assert.deepEqual(primaryWorkspaceSections, [
     "connect",
     "hosts",
+    "terminal",
     "files",
     "agents",
+    "gateway",
+    "fleet",
+    "alerts",
     "device",
     "control",
     "docker",
@@ -46,9 +50,10 @@ test("primary workspace navigation focuses on Agent and infrastructure operation
     "jobs",
     "secrets",
     "environment",
+    "audit",
     "settings",
   ]);
-  assert.equal(primaryWorkspaceSections.includes("terminal" as never), false);
+  assert.equal(primaryWorkspaceSections.includes("terminal" as never), true);
   assert.equal(primaryWorkspaceSections.includes("files" as never), true);
 });
 
@@ -57,6 +62,7 @@ test("primary workspace navigation focuses on Agent and infrastructure operation
 test("resolves a valid workspace section from a deep link", () => {
   assert.equal(getWorkspaceSectionFromSearch("?section=settings"), "settings");
   assert.equal(getWorkspaceSectionFromSearch("?section=hosts"), "hosts");
+  assert.equal(getWorkspaceSectionFromSearch("?section=terminal"), "terminal");
   assert.equal(getWorkspaceSectionFromSearch("?section=files"), "files");
   assert.equal(getWorkspaceSectionFromSearch("?section=secrets"), "secrets");
   assert.equal(getWorkspaceSectionFromSearch("?section=environment"), "environment");
@@ -78,17 +84,27 @@ test("secrets and environment are valid deep-linked workspace destinations", asy
 
 test("workspace destinations have stable shareable paths", () => {
   assert.equal(workspaceRouteBySection.hosts, "/devices");
+  assert.equal(workspaceRouteBySection.gateway, "/agents/gateway");
+  assert.equal(workspaceRouteBySection.terminal, "/terminal");
   assert.equal(workspaceRouteBySection.files, "/files");
   assert.equal(workspaceRouteBySection.secrets, "/security/secrets");
+  assert.equal(workspaceRouteBySection.audit, "/security/audit");
   assert.equal(workspaceRouteBySection.docker, "/operations/docker");
+  assert.equal(workspaceRouteBySection.fleet, "/operations/fleet");
+  assert.equal(workspaceRouteBySection.alerts, "/operations/alerts");
   assert.equal(workspaceRouteBySection.control, "/operations/control");
   assert.equal(workspaceRouteBySection.systemctl, "/operations/systemctl");
   assert.equal(workspaceRouteBySection.nginx, "/operations/nginx");
   assert.equal(workspaceRouteBySection.coolify, "/operations/coolify");
   assert.equal(workspaceRouteBySection.jobs, "/operations/jobs");
   assert.equal(getWorkspaceSectionFromURL("/devices", ""), "hosts");
+  assert.equal(getWorkspaceSectionFromURL("/agents/gateway", ""), "gateway");
+  assert.equal(getWorkspaceSectionFromURL("/terminal", ""), "terminal");
   assert.equal(getWorkspaceSectionFromURL("/files", ""), "files");
   assert.equal(getWorkspaceSectionFromURL("/security/environment", ""), "environment");
+  assert.equal(getWorkspaceSectionFromURL("/security/audit", ""), "audit");
+  assert.equal(getWorkspaceSectionFromURL("/operations/fleet", ""), "fleet");
+  assert.equal(getWorkspaceSectionFromURL("/operations/alerts", ""), "alerts");
   assert.equal(getWorkspaceSectionFromURL("/operations/processes", ""), "processes");
   assert.equal(getWorkspaceSectionFromURL("/operations/nginx", ""), "nginx");
   assert.equal(getWorkspaceSectionFromURL("/operations/coolify", ""), "coolify");

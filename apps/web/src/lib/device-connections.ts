@@ -37,3 +37,10 @@ export function getAgentEnrollmentPayload(hostID: string): { host_id: string } |
   const normalized = hostID.trim();
   return normalized ? { host_id: normalized } : null;
 }
+
+export function getStandaloneAgentEnrollmentPayload(name: string): { name: string } | null {
+  const normalized = name.trim();
+  if (normalized.length < 1 || normalized.length > 80) return null;
+  return { name: normalized };
+}
+

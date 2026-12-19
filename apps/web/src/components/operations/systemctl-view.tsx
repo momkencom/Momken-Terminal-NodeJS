@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Eye, FileText, Play, RotateCw, Search, Settings2, Square } from "lucide-react";
 import { toast } from "sonner";
 import { ConfirmActionDialog } from "@/components/confirm-action-dialog";
+import { LiveLogDialog } from "@/components/operations/live-log-dialog";
 import {
   OperationDeviceBar,
   OperationErrorState,
@@ -69,7 +70,7 @@ export function SystemctlView() {
   const [actionBusy, setActionBusy] = useState(false);
   const [modalLoading, setModalLoading] = useState(false);
   const [showDialog, setShowDialog] = useState<{ unit: string; content: string } | null>(null);
-  const [logsDialog, setLogsDialog] = useState<{ unit: string; content: string } | null>(null);
+  const [logsDialog, setLogsDialog] = useState<{ unit: string } | null>(null);
 
   const refresh = useCallback(async () => {
     if (!hostID) return;
@@ -118,22 +119,9 @@ export function SystemctlView() {
     }
   }
 
-  async function openLogs(unit: SystemdUnit) {
+  function openLogs(unit: SystemdUnit) {
     if (!hostID) return;
-    setModalLoading(true);
-    try {
-      const response = await fetch(
-        `/api/v1/hosts/${encodeURIComponent(hostID)}/systemd/${encodeURIComponent(unit.unit)}/logs?tail=120`,
-        { cache: "no-store" },
-      );
-      const body = (await response.json().catch(() => ({}))) as { logs?: string; error?: string };
-      if (!response.ok) throw new Error(body.error || "Could not load journal logs");
-      setLogsDialog({ unit: unit.unit, content: body.logs ?? "" });
-    } catch (reason) {
-      toast.error(reason instanceof Error ? reason.message : "Journal logs failed");
-    } finally {
-      setModalLoading(false);
-    }
+    setLogsDialog({ unit: unit.unit });
   }
 
   async function confirmAction() {
@@ -470,27 +458,30 @@ export function SystemctlView() {
         </DialogContent>
       </Dialog>
 
-      <Dialog open={logsDialog !== null} onOpenChange={(open) => !open && setLogsDialog(null)}>
-        <DialogContent className="max-h-[85dvh] overflow-hidden sm:max-w-3xl">
-          <DialogHeader>
-            <DialogTitle dir="ltr">
-              journalctl · {logsDialog?.unit}
-            </DialogTitle>
-            <DialogDescription>{ar ? "آخر 120 سطراً" : "Latest 120 lines"}</DialogDescription>
-          </DialogHeader>
-          <pre
-            className="max-h-[60dvh] overflow-auto rounded-lg bg-muted p-3 font-mono text-xs leading-5"
-            dir="ltr"
-          >
-            {logsDialog?.content || "—"}
-          </pre>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setLogsDialog(null)}>
-              {ar ? "إغلاق" : "Close"}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      {logsDialog && hostID && (
+        <LiveLogDialog
+          key={`${hostID}:${logsDialog.unit}`}
+          open={true}
+          onOpenChange={(open) => {
+            if (!open) setLogsDialog(null);
+          }}
+          title={`journalctl · ${logsDialog.unit}`}
+          downloadName={`systemd-${logsDialog.unit}`}
+          locale={locale}
+          fetchLogs={async (tail) => {
+            const response = await fetch(
+              `/api/v1/hosts/${encodeURIComponent(hostID)}/systemd/${encodeURIComponent(logsDialog.unit)}/logs?tail=${tail}`,
+              { cache: "no-store" },
+            );
+            const body = (await response.json().catch(() => ({}))) as {
+              logs?: string;
+              error?: string;
+            };
+            if (!response.ok) throw new Error(body.error || "Could not load journal logs");
+            return body.logs ?? "";
+          }}
+        />
+      )}
     </div>
   );
 }

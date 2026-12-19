@@ -139,7 +139,7 @@ export default function RegisterPage() {
       dir={isRTL ? "rtl" : "ltr"}
       className="flex min-h-svh flex-col bg-background text-foreground"
     >
-      <header className="flex h-14 items-center justify-between border-b border-border bg-card px-4 sm:px-8">
+      <header className="sticky top-0 z-20 flex h-14 items-center justify-between border-b border-border/80 bg-card/85 px-4 backdrop-blur-md sm:px-8">
         <Link
           href="/marketing"
           className="text-sm font-semibold tracking-tight text-foreground whitespace-nowrap"
@@ -151,7 +151,7 @@ export default function RegisterPage() {
             type="button"
             variant="ghost"
             size="icon"
-            className="size-9 rounded-md"
+            className="size-10 rounded-lg sm:size-9"
             aria-label={t.themeToggle}
             onClick={() =>
               setTheme(resolvedTheme === "dark" ? "light" : "dark")
@@ -167,7 +167,7 @@ export default function RegisterPage() {
             type="button"
             variant="outline"
             size="sm"
-            className="h-9 gap-1.5 whitespace-nowrap rounded-md px-3 text-xs"
+            className="min-h-10 gap-1.5 whitespace-nowrap rounded-lg px-3 text-xs sm:min-h-9"
             onClick={toggleLocale}
           >
             <Globe2 className="size-3.5" />

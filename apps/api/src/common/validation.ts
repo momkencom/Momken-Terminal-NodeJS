@@ -234,3 +234,23 @@ export function redactSecretValues(text: string, env: Record<string, string>): s
   }
   return result;
 }
+
+export function normalizeTags(raw: unknown, maxTags = 12, maxLength = 32): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    const clean = String(item ?? "")
+      .trim()
+      .toLowerCase()
+      .replace(/[\r\n\t\0]+/g, " ")
+      .replace(/\s+/g, "-");
+    if (!clean || clean.length > maxLength) continue;
+    if (seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+    if (out.length >= maxTags) break;
+  }
+  return out;
+}
+

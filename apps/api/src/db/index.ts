@@ -161,6 +161,8 @@ CREATE TABLE IF NOT EXISTS resource_alert_events (
   status TEXT NOT NULL DEFAULT 'active',
   first_seen_at TEXT NOT NULL,
   last_seen_at TEXT NOT NULL,
+  acknowledged_at TEXT,
+  acknowledged_by TEXT,
   resolved_at TEXT
 );
 CREATE INDEX IF NOT EXISTS resource_alerts_host_idx ON resource_alert_events(user_id, host_id, last_seen_at);
@@ -198,6 +200,8 @@ CREATE TABLE IF NOT EXISTS agent_enrollments (
   user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   name TEXT NOT NULL,
   host_id TEXT REFERENCES hosts(id) ON DELETE CASCADE,
+  folder_id TEXT REFERENCES host_folders(id) ON DELETE SET NULL,
+  tags TEXT NOT NULL DEFAULT '[]',
   code_hash TEXT NOT NULL,
   created_at TEXT NOT NULL,
   expires_at TEXT NOT NULL,
@@ -421,6 +425,207 @@ CREATE TABLE IF NOT EXISTS webhook_deliveries (
   status TEXT NOT NULL DEFAULT 'pending'
 );
 CREATE INDEX IF NOT EXISTS webhook_deliveries_webhook_idx ON webhook_deliveries(webhook_id, delivered_at);
+
+CREATE TABLE IF NOT EXISTS alert_thresholds (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  host_id TEXT REFERENCES hosts(id) ON DELETE CASCADE,
+  cpu_percent REAL,
+  memory_percent REAL,
+  disk_percent REAL,
+  load_1m REAL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS alert_thresholds_user_idx ON alert_thresholds(user_id);
+CREATE INDEX IF NOT EXISTS alert_thresholds_host_idx ON alert_thresholds(user_id, host_id);
+
+CREATE TABLE IF NOT EXISTS job_templates (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  command TEXT NOT NULL,
+  tags TEXT NOT NULL DEFAULT '[]',
+  default_environment TEXT NOT NULL DEFAULT 'development',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS job_templates_user_idx ON job_templates(user_id);
+
+CREATE TABLE IF NOT EXISTS monitoring_settings (
+  user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  scheduler_enabled INTEGER NOT NULL DEFAULT 1,
+  offline_check_interval_sec INTEGER NOT NULL DEFAULT 30,
+  offline_threshold_sec INTEGER NOT NULL DEFAULT 90,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS job_schedules (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  template_id TEXT REFERENCES job_templates(id) ON DELETE SET NULL,
+  command TEXT NOT NULL,
+  host_ids TEXT NOT NULL DEFAULT '[]',
+  cadence_type TEXT NOT NULL DEFAULT 'interval_minutes',
+  interval_minutes INTEGER,
+  time_of_day TEXT,
+  day_of_week INTEGER,
+  environment TEXT NOT NULL DEFAULT 'development',
+  timeout_seconds INTEGER NOT NULL DEFAULT 60,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  last_run_at TEXT,
+  next_run_at TEXT,
+  last_status TEXT,
+  last_batch_id TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS job_schedules_user_idx ON job_schedules(user_id, next_run_at);
+
+CREATE TABLE IF NOT EXISTS user_preferences (
+  user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  locale TEXT NOT NULL DEFAULT 'ar',
+  theme TEXT NOT NULL DEFAULT 'system',
+  density TEXT NOT NULL DEFAULT 'comfortable',
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS mcp_gateways (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  slug TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  default_policy TEXT NOT NULL DEFAULT 'allow',
+  include_builtin_tools INTEGER NOT NULL DEFAULT 1,
+  rate_limit_per_min INTEGER NOT NULL DEFAULT 120,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  firewall_config TEXT NOT NULL DEFAULT '{"enabled":true,"blockCredentialPatterns":true,"blockPrivateNetworkArgs":true,"redactSecretsInResponses":true,"redactSecretsInAudit":true,"blockedKeywords":[]}',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS mcp_gateways_user_slug_unique ON mcp_gateways(user_id, slug);
+CREATE INDEX IF NOT EXISTS mcp_gateways_slug_idx ON mcp_gateways(slug);
+
+CREATE TABLE IF NOT EXISTS mcp_gateway_upstreams (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  slug TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  transport TEXT NOT NULL DEFAULT 'streamable_http',
+  endpoint_url TEXT NOT NULL DEFAULT '',
+  local_server_id TEXT REFERENCES local_mcp_servers(id) ON DELETE SET NULL,
+  auth_type TEXT NOT NULL DEFAULT 'none',
+  auth_header_name TEXT NOT NULL DEFAULT '',
+  credentials_ciphertext TEXT NOT NULL DEFAULT '',
+  enabled INTEGER NOT NULL DEFAULT 1,
+  health_status TEXT NOT NULL DEFAULT 'unknown',
+  last_error TEXT NOT NULL DEFAULT '',
+  last_synced_at TEXT,
+  rate_limit_per_min INTEGER NOT NULL DEFAULT 60,
+  circuit_breaker_threshold INTEGER NOT NULL DEFAULT 5,
+  consecutive_failures INTEGER NOT NULL DEFAULT 0,
+  circuit_state TEXT NOT NULL DEFAULT 'closed',
+  circuit_opened_at TEXT,
+  discovered_tools TEXT NOT NULL DEFAULT '[]',
+  discovered_resources TEXT NOT NULL DEFAULT '[]',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS mcp_gateway_upstreams_user_slug_unique ON mcp_gateway_upstreams(user_id, slug);
+CREATE INDEX IF NOT EXISTS mcp_gateway_upstreams_user_idx ON mcp_gateway_upstreams(user_id);
+
+CREATE TABLE IF NOT EXISTS mcp_gateway_bindings (
+  gateway_id TEXT NOT NULL REFERENCES mcp_gateways(id) ON DELETE CASCADE,
+  upstream_id TEXT NOT NULL REFERENCES mcp_gateway_upstreams(id) ON DELETE CASCADE,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  tool_prefix TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (gateway_id, upstream_id)
+);
+
+CREATE TABLE IF NOT EXISTS mcp_gateway_policies (
+  id TEXT PRIMARY KEY,
+  gateway_id TEXT NOT NULL REFERENCES mcp_gateways(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  client_target TEXT NOT NULL DEFAULT '*',
+  upstream_id TEXT REFERENCES mcp_gateway_upstreams(id) ON DELETE CASCADE,
+  tool_pattern TEXT NOT NULL DEFAULT '*',
+  effect TEXT NOT NULL DEFAULT 'allow',
+  priority INTEGER NOT NULL DEFAULT 100,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  read_only_only INTEGER NOT NULL DEFAULT 0,
+  max_args_bytes INTEGER,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS mcp_gateway_policies_gateway_idx ON mcp_gateway_policies(gateway_id, priority);
+
+CREATE TABLE IF NOT EXISTS mcp_gateway_keys (
+  id TEXT PRIMARY KEY,
+  gateway_id TEXT NOT NULL REFERENCES mcp_gateways(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  key_prefix TEXT NOT NULL,
+  key_hash TEXT NOT NULL,
+  scopes TEXT NOT NULL DEFAULT '["read"]',
+  rate_limit_per_min INTEGER,
+  last_used_at TEXT,
+  expires_at TEXT,
+  revoked_at TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS mcp_gateway_keys_hash_unique ON mcp_gateway_keys(key_hash);
+CREATE INDEX IF NOT EXISTS mcp_gateway_keys_gateway_idx ON mcp_gateway_keys(gateway_id);
+
+CREATE TABLE IF NOT EXISTS mcp_gateway_approvals (
+  id TEXT PRIMARY KEY,
+  gateway_id TEXT NOT NULL REFERENCES mcp_gateways(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  key_id TEXT REFERENCES mcp_gateway_keys(id) ON DELETE SET NULL,
+  upstream_id TEXT REFERENCES mcp_gateway_upstreams(id) ON DELETE SET NULL,
+  namespaced_tool TEXT NOT NULL,
+  matched_policy_id TEXT,
+  payload_sha256 TEXT NOT NULL,
+  args_summary TEXT NOT NULL DEFAULT '{}',
+  status TEXT NOT NULL DEFAULT 'pending',
+  requested_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  decided_at TEXT,
+  decision_note TEXT NOT NULL DEFAULT '',
+  consumed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS mcp_gateway_approvals_user_status_idx ON mcp_gateway_approvals(user_id, status, requested_at);
+
+CREATE TABLE IF NOT EXISTS mcp_gateway_audit_logs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  trace_id TEXT NOT NULL DEFAULT '',
+  gateway_id TEXT NOT NULL REFERENCES mcp_gateways(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  key_id TEXT,
+  actor_label TEXT NOT NULL DEFAULT '',
+  method TEXT NOT NULL,
+  upstream_id TEXT,
+  upstream_name TEXT NOT NULL DEFAULT '',
+  namespaced_tool TEXT NOT NULL DEFAULT '',
+  upstream_tool TEXT NOT NULL DEFAULT '',
+  policy_decision TEXT NOT NULL DEFAULT 'allow',
+  verdict TEXT NOT NULL DEFAULT 'allowed',
+  matched_policy_id TEXT,
+  matched_policy_name TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'success',
+  latency_ms INTEGER NOT NULL DEFAULT 0,
+  request_sha256 TEXT NOT NULL DEFAULT '',
+  args_summary TEXT NOT NULL DEFAULT '{}',
+  firewall_flags TEXT NOT NULL DEFAULT '[]',
+  error_message TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS mcp_gateway_audit_gateway_idx ON mcp_gateway_audit_logs(gateway_id, created_at);
+CREATE INDEX IF NOT EXISTS mcp_gateway_audit_user_idx ON mcp_gateway_audit_logs(user_id, created_at);
 `;
 
 export function defaultSqlitePath(): string {
@@ -449,6 +654,83 @@ export function createSqliteDatabase(dbPath = defaultSqlitePath()): DbInstance {
     sqlite.pragma("journal_mode = WAL");
   }
   sqlite.exec(DDL_STATEMENTS);
+
+  // Additive migration for existing agent_enrollments tables missing folder_id/tags
+  const enrollmentColumns = sqlite
+    .prepare("PRAGMA table_info(agent_enrollments)")
+    .all() as Array<{ name: string }>;
+  const enrollmentColNames = new Set(enrollmentColumns.map((col) => col.name));
+  if (!enrollmentColNames.has("folder_id")) {
+    sqlite.exec(
+      "ALTER TABLE agent_enrollments ADD COLUMN folder_id TEXT REFERENCES host_folders(id) ON DELETE SET NULL",
+    );
+  }
+  if (!enrollmentColNames.has("tags")) {
+    sqlite.exec("ALTER TABLE agent_enrollments ADD COLUMN tags TEXT NOT NULL DEFAULT '[]'");
+  }
+
+  // Additive migration for resource_alert_events acknowledgment columns
+  const alertColumns = sqlite
+    .prepare("PRAGMA table_info(resource_alert_events)")
+    .all() as Array<{ name: string }>;
+  const alertColNames = new Set(alertColumns.map((col) => col.name));
+  if (!alertColNames.has("acknowledged_at")) {
+    sqlite.exec("ALTER TABLE resource_alert_events ADD COLUMN acknowledged_at TEXT");
+  }
+  if (!alertColNames.has("acknowledged_by")) {
+    sqlite.exec("ALTER TABLE resource_alert_events ADD COLUMN acknowledged_by TEXT");
+  }
+
+  // Additive migrations for MCP Gateway firewall, circuit breakers, resources, client policies, and trace audit fields
+  const tableColumns = (table: string) =>
+    new Set(
+      (sqlite.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map(
+        (c) => c.name,
+      ),
+    );
+
+  const gwCols = tableColumns("mcp_gateways");
+  if (!gwCols.has("firewall_config")) {
+    sqlite.exec(
+      `ALTER TABLE mcp_gateways ADD COLUMN firewall_config TEXT NOT NULL DEFAULT '{"enabled":true,"blockCredentialPatterns":true,"blockPrivateNetworkArgs":true,"redactSecretsInResponses":true,"redactSecretsInAudit":true,"blockedKeywords":[]}'`,
+    );
+  }
+
+  const upstreamCols = tableColumns("mcp_gateway_upstreams");
+  if (!upstreamCols.has("rate_limit_per_min")) {
+    sqlite.exec("ALTER TABLE mcp_gateway_upstreams ADD COLUMN rate_limit_per_min INTEGER NOT NULL DEFAULT 60");
+  }
+  if (!upstreamCols.has("circuit_breaker_threshold")) {
+    sqlite.exec("ALTER TABLE mcp_gateway_upstreams ADD COLUMN circuit_breaker_threshold INTEGER NOT NULL DEFAULT 5");
+  }
+  if (!upstreamCols.has("consecutive_failures")) {
+    sqlite.exec("ALTER TABLE mcp_gateway_upstreams ADD COLUMN consecutive_failures INTEGER NOT NULL DEFAULT 0");
+  }
+  if (!upstreamCols.has("circuit_state")) {
+    sqlite.exec("ALTER TABLE mcp_gateway_upstreams ADD COLUMN circuit_state TEXT NOT NULL DEFAULT 'closed'");
+  }
+  if (!upstreamCols.has("circuit_opened_at")) {
+    sqlite.exec("ALTER TABLE mcp_gateway_upstreams ADD COLUMN circuit_opened_at TEXT");
+  }
+  if (!upstreamCols.has("discovered_resources")) {
+    sqlite.exec("ALTER TABLE mcp_gateway_upstreams ADD COLUMN discovered_resources TEXT NOT NULL DEFAULT '[]'");
+  }
+
+  const policyCols = tableColumns("mcp_gateway_policies");
+  if (!policyCols.has("client_target")) {
+    sqlite.exec("ALTER TABLE mcp_gateway_policies ADD COLUMN client_target TEXT NOT NULL DEFAULT '*'");
+  }
+
+  const auditCols = tableColumns("mcp_gateway_audit_logs");
+  if (!auditCols.has("trace_id")) {
+    sqlite.exec("ALTER TABLE mcp_gateway_audit_logs ADD COLUMN trace_id TEXT NOT NULL DEFAULT ''");
+  }
+  if (!auditCols.has("verdict")) {
+    sqlite.exec("ALTER TABLE mcp_gateway_audit_logs ADD COLUMN verdict TEXT NOT NULL DEFAULT 'allowed'");
+  }
+  if (!auditCols.has("firewall_flags")) {
+    sqlite.exec("ALTER TABLE mcp_gateway_audit_logs ADD COLUMN firewall_flags TEXT NOT NULL DEFAULT '[]'");
+  }
 
   const db = drizzle(sqlite, { schema });
   const now = new Date().toISOString();

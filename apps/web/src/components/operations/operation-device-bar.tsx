@@ -111,7 +111,7 @@ export function OperationDeviceBar({
             }}
           >
             <SelectTrigger
-              className="h-9 min-w-0 flex-1 sm:w-64 sm:flex-none"
+              className="min-h-10 min-w-0 flex-1 sm:min-h-9 sm:w-64 sm:flex-none"
               aria-label={ar ? "الجهاز المحدد" : "Selected device"}
             >
               <SelectValue placeholder={ar ? "اختر الجهاز" : "Select device"} />
@@ -130,7 +130,7 @@ export function OperationDeviceBar({
               type="button"
               size="sm"
               variant="outline"
-              className="h-9 shrink-0 whitespace-nowrap"
+              className="min-h-10 shrink-0 whitespace-nowrap sm:min-h-9"
               onClick={onRefresh}
               disabled={!hostID || Boolean(loading)}
               aria-label={ar ? "تحديث" : "Refresh"}
@@ -157,7 +157,7 @@ export function OperationDeviceBar({
                 if (hostID) setPreferredDeviceHost(hostID);
               }}
               aria-current={active ? "page" : undefined}
-              className={`shrink-0 whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+              className={`inline-flex min-h-9 shrink-0 items-center whitespace-nowrap rounded-md px-3 text-xs font-medium transition-colors sm:min-h-8 ${
                 active
                   ? "bg-background text-foreground shadow-xs"
                   : "text-muted-foreground hover:text-foreground"

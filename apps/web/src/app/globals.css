@@ -4,10 +4,10 @@
 @import "shadcn/tailwind.css";
 @import "@xterm/xterm/css/xterm.css";
 
-/* Momken Terminal — Enterprise Business Operations Palette */
+/* Momken Terminal — Cloud Modern Design System */
 :root {
   color-scheme: light;
-  --background: #f8fafc;
+  --background: #f6f8fc;
   --foreground: #0f172a;
   --card: #ffffff;
   --card-foreground: #0f172a;
@@ -15,7 +15,7 @@
   --popover-foreground: #0f172a;
   --primary: #1d4ed8;
   --primary-foreground: #ffffff;
-  --secondary: #f1f5f9;
+  --secondary: #eef2f8;
   --secondary-foreground: #1e293b;
   --muted: #f1f5f9;
   --muted-foreground: #475569;
@@ -30,58 +30,72 @@
   --chart-3: #d97706;
   --chart-4: #6366f1;
   --chart-5: #dc2626;
-  --radius: 0.5rem;
-  --sidebar: #f1f5f9;
+  --radius: 0.625rem;
+  --sidebar: #f8fafd;
   --sidebar-foreground: #0f172a;
   --sidebar-primary: #1d4ed8;
   --sidebar-primary-foreground: #ffffff;
-  --sidebar-accent: #e2e8f0;
+  --sidebar-accent: #e8eef7;
   --sidebar-accent-foreground: #0f172a;
   --sidebar-border: #e2e8f0;
   --sidebar-ring: #2563eb;
-  --font-sans: "Plus Jakarta Sans", "IBM Plex Sans Arabic", "DM Sans", ui-sans-serif, system-ui, sans-serif;
-  --font-mono: "JetBrains Mono", "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-sans: var(--font-plus-jakarta), var(--font-ibm-plex-arabic), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-jetbrains-mono), "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
 .dark {
   color-scheme: dark;
-  --background: #0b1120;
+  --background: #0a0f1c;
   --foreground: #f1f5f9;
   --card: #111827;
   --card-foreground: #f1f5f9;
-  --popover: #151f32;
+  --popover: #162033;
   --popover-foreground: #f1f5f9;
-  --primary: #2563eb;
+  --primary: #3b82f6;
   --primary-foreground: #ffffff;
   --secondary: #1e293b;
   --secondary-foreground: #e2e8f0;
-  --muted: #1e293b;
+  --muted: #162032;
   --muted-foreground: #94a3b8;
   --accent: #1e293b;
   --accent-foreground: #93c5fd;
   --destructive: #ef4444;
   --border: rgb(148 163 184 / 15%);
-  --input: rgb(148 163 184 / 22%);
+  --input: rgb(148 163 184 / 24%);
   --ring: #3b82f6;
   --chart-1: #3b82f6;
   --chart-2: #14b8a6;
   --chart-3: #f59e0b;
   --chart-4: #818cf8;
   --chart-5: #f87171;
-  --sidebar: #090e1a;
+  --sidebar: #080d18;
   --sidebar-foreground: #e2e8f0;
   --sidebar-primary: #3b82f6;
   --sidebar-primary-foreground: #ffffff;
-  --sidebar-accent: #172033;
+  --sidebar-accent: #172136;
   --sidebar-accent-foreground: #f8fafc;
   --sidebar-border: rgb(148 163 184 / 13%);
   --sidebar-ring: #3b82f6;
 }
 
+html[lang="ar"] {
+  --font-sans: var(--font-ibm-plex-arabic), var(--font-plus-jakarta), ui-sans-serif, system-ui, sans-serif;
+}
+
+html[data-density="compact"] [data-slot="card"] {
+  --card-spacing: 0.75rem;
+}
+
+html[data-density="compact"] table td,
+html[data-density="compact"] table th {
+  padding-top: 0.4rem;
+  padding-bottom: 0.4rem;
+}
+
 @theme inline {
-  --font-sans: "Plus Jakarta Sans", "IBM Plex Sans Arabic", "DM Sans", ui-sans-serif, system-ui, sans-serif;
-  --font-heading: "Plus Jakarta Sans", "IBM Plex Sans Arabic", "DM Sans", ui-sans-serif, system-ui, sans-serif;
-  --font-mono: "JetBrains Mono", "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-sans: var(--font-plus-jakarta), var(--font-ibm-plex-arabic), ui-sans-serif, system-ui, sans-serif;
+  --font-heading: var(--font-plus-jakarta), var(--font-ibm-plex-arabic), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-jetbrains-mono), "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
   --color-sidebar-ring: var(--sidebar-ring);
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
@@ -115,18 +129,21 @@
   --color-background: var(--background);
   --radius-sm: 4px;
   --radius-md: 6px;
-  --radius-lg: 8px;
-  --radius-xl: 10px;
-  --radius-2xl: 12px;
-  --radius-3xl: 16px;
+  --radius-lg: 10px;
+  --radius-xl: 12px;
+  --radius-2xl: 14px;
+  --radius-3xl: 18px;
   --radius-4xl: 9999px;
 }
 
 @layer base {
   * { @apply border-border outline-ring/50; }
-  html { @apply font-sans; }
+  html {
+    @apply font-sans;
+    -webkit-tap-highlight-color: transparent;
+  }
   body {
-    @apply min-h-svh bg-background text-foreground antialiased;
+    @apply min-h-svh bg-background text-foreground antialiased overflow-x-clip;
     font-feature-settings: "ss01" on, "cv11" on;
   }
   button, input, textarea, select { font: inherit; }
@@ -135,8 +152,8 @@
 
 @layer components {
   [data-slot="sidebar-menu-button"] {
-    min-height: 2.25rem;
-    border-radius: 0.375rem;
+    min-height: 2.375rem;
+    border-radius: 0.5rem;
     font-weight: 500;
   }
   [data-slot="sidebar-menu-button"][data-active="true"],
@@ -147,11 +164,23 @@
   }
   .dark [data-slot="sidebar-menu-button"][data-active="true"],
   .dark [data-slot="sidebar-menu-button"][data-active] {
-    background: color-mix(in srgb, var(--sidebar-primary) 20%, transparent);
+    background: color-mix(in srgb, var(--sidebar-primary) 22%, transparent);
     color: #93c5fd;
   }
   [data-slot="card"] {
+    box-shadow: 0 1px 2px rgb(15 23 42 / 3%);
+  }
+  .dark [data-slot="card"] {
     box-shadow: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }
 

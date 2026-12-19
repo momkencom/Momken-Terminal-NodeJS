@@ -1,5 +1,6 @@
-import { Injectable, BadRequestException, NotFoundException } from "@nestjs/common";
-import { loadOwnedHostConfig, type RuntimeHostConfig } from "../terminal-engine/host-loader";
+import crypto from "node:crypto";
+import { Injectable, BadRequestException } from "@nestjs/common";
+import { type RuntimeHostConfig } from "../terminal-engine/host-loader";
 import { MonitoringService } from "./monitoring.service";
 
 export interface DiscoveredService {
@@ -205,6 +206,10 @@ export function parseProxyHubDiscovery(raw: string): ProxyHubDiscoveryResult {
   };
 }
 
+const DOMAIN_PATTERN = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9-]{2,63}$|^localhost$/i;
+const UPSTREAM_HOST_PATTERN = /^(?:127\.0\.0\.1|localhost|\[::1\]|[0-9]{1,3}(?:\.[0-9]{1,3}){3}|[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?)$/i;
+const MAX_BODY_SIZE_PATTERN = /^[1-9][0-9]{0,4}[kKmMgG]?$/;
+
 export function generateNginxReverseProxyConfig(params: {
   domain: string;
   port: number;
@@ -212,15 +217,28 @@ export function generateNginxReverseProxyConfig(params: {
   websocket?: boolean;
   maxBodySize?: string;
 }): { config: string; suggestedFileName: string } {
-  const domain = params.domain.trim().toLowerCase().replace(/[^a-z0-9.-]/g, "");
-  if (!domain) throw new BadRequestException("Valid domain name is required");
-  const port = Number(params.port);
-  if (!Number.isFinite(port) || port <= 0 || port > 65535) {
-    throw new BadRequestException("Valid port between 1 and 65535 is required");
+  const rawDomain = String(params.domain ?? "").trim().toLowerCase();
+  if (!rawDomain || rawDomain.length > 253 || !DOMAIN_PATTERN.test(rawDomain)) {
+    throw new BadRequestException("Valid domain name is required (letters, numbers, dots, and hyphens only)");
   }
-  const upstreamHost = params.upstreamHost?.trim() || "127.0.0.1";
+  const domain = rawDomain;
+
+  const port = Number(params.port);
+  if (!Number.isInteger(port) || port <= 0 || port > 65535) {
+    throw new BadRequestException("Valid integer port between 1 and 65535 is required");
+  }
+
+  const upstreamHost = String(params.upstreamHost ?? "127.0.0.1").trim();
+  if (!upstreamHost || upstreamHost.length > 253 || !UPSTREAM_HOST_PATTERN.test(upstreamHost)) {
+    throw new BadRequestException("Valid upstream host (IP or hostname) is required");
+  }
+
+  const maxBodySize = String(params.maxBodySize ?? "50M").trim();
+  if (!MAX_BODY_SIZE_PATTERN.test(maxBodySize)) {
+    throw new BadRequestException("max_body_size must match e.g. 10M, 50M, or 1G");
+  }
+
   const websocket = params.websocket !== false;
-  const maxBodySize = params.maxBodySize || "50M";
 
   const config = [
     `# Momken Terminal Proxy Hub - Auto Generated for ${domain}`,
@@ -259,6 +277,103 @@ export function generateNginxReverseProxyConfig(params: {
   };
 }
 
+export interface ProxyHubDeployResult {
+  ok: boolean;
+  status: "deployed" | "rolled_back" | "reload_failed" | "error";
+  rolled_back: boolean;
+  file_path: string;
+  enabled_path: string;
+  suggestedFileName: string;
+  config: string;
+  output: string;
+}
+
+const SAFE_CONF_NAME_PATTERN = /^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?\.conf$/i;
+
+export function buildNginxDeployScript(params: {
+  domain: string;
+  port: number;
+  upstreamHost?: string;
+  websocket?: boolean;
+  maxBodySize?: string;
+  nonce?: string;
+}): {
+  script: string;
+  filePath: string;
+  enabledPath: string;
+  suggestedFileName: string;
+  config: string;
+} {
+  const { config, suggestedFileName } = generateNginxReverseProxyConfig(params);
+  if (
+    !SAFE_CONF_NAME_PATTERN.test(suggestedFileName) ||
+    suggestedFileName.includes("..") ||
+    suggestedFileName.includes("/")
+  ) {
+    throw new BadRequestException("Generated Nginx filename failed safety validation");
+  }
+
+  const filePath = `/etc/nginx/sites-available/${suggestedFileName}`;
+  const enabledPath = `/etc/nginx/sites-enabled/${suggestedFileName}`;
+  const safeNonce = (params.nonce || crypto.randomBytes(6).toString("hex")).replace(/[^a-z0-9]/gi, "");
+  const bakAvail = `/tmp/momken-nginx-bak-${safeNonce}.conf`;
+  const tmpNew = `/tmp/momken-nginx-new-${safeNonce}.conf`;
+  const b64 = Buffer.from(`${config}\n`, "utf8").toString("base64");
+
+  const script = [
+    `set -u`,
+    `if ! command -v nginx >/dev/null 2>&1; then printf '__DEPLOY_STATUS__=error\\nnginx is not installed on this device\\n'; exit 127; fi`,
+    `mkdir -p /etc/nginx/sites-available /etc/nginx/sites-enabled || { printf '__DEPLOY_STATUS__=error\\nCould not access Nginx directories\\n'; exit 1; }`,
+    `HAD_AVAIL=0; HAD_ENABLED=0; PREV_TARGET=""`,
+    `if [ -f '${filePath}' ]; then cp -p '${filePath}' '${bakAvail}' && HAD_AVAIL=1; fi`,
+    `if [ -L '${enabledPath}' ]; then HAD_ENABLED=2; PREV_TARGET=$(readlink '${enabledPath}'); elif [ -e '${enabledPath}' ]; then HAD_ENABLED=1; fi`,
+    `printf '%s' '${b64}' | base64 -d > '${tmpNew}' || { rm -f '${tmpNew}' '${bakAvail}'; printf '__DEPLOY_STATUS__=error\\nCould not stage config file\\n'; exit 1; }`,
+    `mv '${tmpNew}' '${filePath}' && chmod 644 '${filePath}' || { rm -f '${tmpNew}' '${bakAvail}'; printf '__DEPLOY_STATUS__=error\\nCould not write ${filePath}\\n'; exit 1; }`,
+    `ln -sf '${filePath}' '${enabledPath}' || { if [ "$HAD_AVAIL" = "1" ]; then cp -p '${bakAvail}' '${filePath}'; else rm -f '${filePath}'; fi; rm -f '${bakAvail}'; printf '__DEPLOY_STATUS__=rolled_back\\nCould not enable symlink\\n'; exit 1; }`,
+    `TEST_OUT=$(nginx -t 2>&1); TEST_RC=$?`,
+    `if [ "$TEST_RC" -ne 0 ]; then`,
+    `  if [ "$HAD_AVAIL" = "1" ]; then cp -p '${bakAvail}' '${filePath}'; else rm -f '${filePath}'; fi`,
+    `  if [ "$HAD_ENABLED" = "2" ] && [ -n "$PREV_TARGET" ]; then ln -sfn "$PREV_TARGET" '${enabledPath}'; elif [ "$HAD_ENABLED" = "0" ]; then rm -f '${enabledPath}'; fi`,
+    `  rm -f '${bakAvail}'`,
+    `  printf '__DEPLOY_STATUS__=rolled_back\\n%s\\n' "$TEST_OUT"`,
+    `  exit 1`,
+    `fi`,
+    `rm -f '${bakAvail}'`,
+    `RELOAD_OUT=$( (systemctl reload nginx 2>&1 || nginx -s reload 2>&1) ); RELOAD_RC=$?`,
+    `if [ "$RELOAD_RC" -ne 0 ]; then printf '__DEPLOY_STATUS__=reload_failed\\n%s\\n%s\\n' "$TEST_OUT" "$RELOAD_OUT"; exit 2; fi`,
+    `printf '__DEPLOY_STATUS__=deployed\\n%s\\n' "$TEST_OUT"`,
+  ].join("\n");
+
+  return { script, filePath, enabledPath, suggestedFileName, config };
+}
+
+export function parseNginxDeployOutput(raw: string, exitCode: number): {
+  status: ProxyHubDeployResult["status"];
+  rolled_back: boolean;
+  output: string;
+} {
+  const lines = raw.split(/\r?\n/);
+  let status: ProxyHubDeployResult["status"] = exitCode === 0 ? "deployed" : "error";
+  const body: string[] = [];
+
+  for (const line of lines) {
+    if (line.startsWith("__DEPLOY_STATUS__=")) {
+      const value = line.slice("__DEPLOY_STATUS__=".length).trim();
+      if (value === "deployed" || value === "rolled_back" || value === "reload_failed" || value === "error") {
+        status = value;
+      }
+      continue;
+    }
+    body.push(line);
+  }
+
+  return {
+    status,
+    rolled_back: status === "rolled_back",
+    output: body.join("\n").trim(),
+  };
+}
+
 @Injectable()
 export class ProxyHubService {
   constructor(private readonly monitoring: MonitoringService) {}
@@ -270,5 +385,30 @@ export class ProxyHubService {
       15_000,
     );
     return parseProxyHubDiscovery(res.output);
+  }
+
+  async deploy(
+    host: RuntimeHostConfig,
+    params: {
+      domain: string;
+      port: number;
+      upstreamHost?: string;
+      websocket?: boolean;
+      maxBodySize?: string;
+    },
+  ): Promise<ProxyHubDeployResult> {
+    const built = buildNginxDeployScript(params);
+    const res = await this.monitoring.runMonitoringCommand(host, built.script, 20_000);
+    const parsed = parseNginxDeployOutput(res.output, res.exitCode);
+    return {
+      ok: parsed.status === "deployed" && res.exitCode === 0,
+      status: parsed.status,
+      rolled_back: parsed.rolled_back,
+      file_path: built.filePath,
+      enabled_path: built.enabledPath,
+      suggestedFileName: built.suggestedFileName,
+      config: built.config,
+      output: parsed.output,
+    };
   }
 }

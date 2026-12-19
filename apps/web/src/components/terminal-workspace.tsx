@@ -540,17 +540,19 @@ export function TerminalWorkspace({
   onAddHost,
   initialHostID = "",
   onBack,
+  defaultFullscreen = true,
 }: {
   hosts: HostOption[];
   locale: Locale;
   onAddHost: () => void;
   initialHostID?: string;
   onBack?: () => void;
+  defaultFullscreen?: boolean;
 }) {
   const [tabs, setTabs] = useState<TerminalTab[]>([]);
   const [activeId, setActiveId] = useState("");
   const [restored, setRestored] = useState(false);
-  const [fullscreen, setFullscreen] = useState(true);
+  const [fullscreen, setFullscreen] = useState(defaultFullscreen);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {

@@ -1,7 +1,6 @@
-import { FilesView } from "@/components/operations/files-view";
+"use client";
 
-export const dynamic = "force-dynamic";
-export const revalidate = 0;
+import { FilesView } from "@/components/operations/files-view";
 
 export default function FilesPage() {
   return <FilesView />;

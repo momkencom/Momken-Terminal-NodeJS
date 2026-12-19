@@ -21,10 +21,10 @@ export function WorkspacePageHeader({
   actions,
 }: WorkspacePageHeaderProps) {
   return (
-    <section className="flex flex-col justify-between gap-4 rounded-lg border border-border bg-card px-5 py-4 lg:flex-row lg:items-center lg:px-6">
+    <section className="flex flex-col justify-between gap-3 border-b border-border/80 pb-4 lg:flex-row lg:items-end">
       <div className="min-w-0 space-y-1.5">
         <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-          <span className="font-medium text-foreground/80">{eyebrow}</span>
+          <span className="font-semibold text-primary">{eyebrow}</span>
           <span aria-hidden="true">·</span>
           <span
             className={`inline-flex items-center gap-1.5 font-medium ${
@@ -73,12 +73,14 @@ export function WorkspaceStatCard({
   loading = false,
 }: WorkspaceStatCardProps) {
   return (
-    <Card className="gap-2 rounded-lg border-border py-4 shadow-none">
+    <Card className="gap-2 rounded-xl border-border/90 bg-card py-4 transition-colors hover:border-primary/25">
       <CardHeader className="flex-row items-center justify-between gap-2 px-4">
         <CardDescription className="text-xs font-medium text-muted-foreground">
           {label}
         </CardDescription>
-        <Icon aria-hidden="true" className="size-4 text-muted-foreground" />
+        <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-primary/10 text-primary">
+          <Icon aria-hidden="true" className="size-4" />
+        </span>
       </CardHeader>
       <CardContent className="px-4">
         <div className="min-h-8 text-2xl font-semibold tracking-tight tabular-nums text-foreground">

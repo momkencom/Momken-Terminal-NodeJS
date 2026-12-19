@@ -42,6 +42,7 @@ import {
   validatePasswordStrength,
 } from "../common/validation";
 import { recordAuditEvent } from "../terminal-engine/host-loader";
+import { readUserPreferences } from "./preferences.controller";
 
 function registrationConfig() {
   const mode = (process.env.REGISTRATION_MODE?.trim() || "open").toLowerCase();
@@ -305,6 +306,7 @@ export class AuthController {
       email: user.email,
       role: user.role,
       authenticated: true,
+      preferences: readUserPreferences(user.id),
     };
   }
 }

@@ -1,8 +1,21 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { BellRing, KeyRound, Play, Square, Terminal } from "lucide-react";
+import {
+  BellRing,
+  Bookmark,
+  KeyRound,
+  Pencil,
+  Play,
+  Plus,
+  Search,
+  Server,
+  Square,
+  Terminal,
+  Trash2,
+} from "lucide-react";
 import { toast } from "sonner";
+import { JobSchedulesSection } from "@/components/operations/job-schedules-section";
 import {
   OperationDeviceBar,
   OperationNoHostState,
@@ -10,6 +23,14 @@ import {
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
@@ -38,6 +59,17 @@ type BackgroundJob = {
   finished_at?: string | null;
 };
 
+type JobTemplate = {
+  id: string;
+  name: string;
+  description: string;
+  command: string;
+  tags: string[];
+  default_environment: "development" | "staging" | "production";
+  created_at: string;
+  updated_at: string;
+};
+
 type ResourceAlert = {
   id: number;
   key: string;
@@ -55,7 +87,7 @@ type ResourceAlert = {
 export function JobsView() {
   const { locale } = useLocale();
   const ar = locale === "ar";
-  const { hosts, preferredDeviceHost } = useWorkspace();
+  const { hosts, hostFolders, preferredDeviceHost } = useWorkspace();
 
   const [selectedHostID, setSelectedHostID] = useState(preferredDeviceHost);
   const hostID = useMemo(
@@ -63,23 +95,92 @@ export function JobsView() {
     [hosts, selectedHostID, preferredDeviceHost],
   );
   const selectedHost = hosts.find((host) => host.id === hostID);
+  const hostNameById = useMemo(
+    () => new Map(hosts.map((host) => [host.id, host.name])),
+    [hosts],
+  );
+  const folderNameById = useMemo(
+    () => new Map(hostFolders.map((folder) => [folder.id, folder.name])),
+    [hostFolders],
+  );
 
   const [jobs, setJobs] = useState<BackgroundJob[]>([]);
+  const [templates, setTemplates] = useState<JobTemplate[]>([]);
   const [alerts, setAlerts] = useState<ResourceAlert[]>([]);
   const [secrets, setSecrets] = useState<JobSecret[]>([]);
   const [loading, setLoading] = useState(false);
 
   const [command, setCommand] = useState("");
-  const [environment, setEnvironment] = useState("development");
+  const [environment, setEnvironment] = useState<"development" | "staging" | "production">("development");
   const [timeoutSec, setTimeoutSec] = useState("60");
   const [selectedSecrets, setSelectedSecrets] = useState<Record<string, string>>({});
   const [jobBusy, setJobBusy] = useState(false);
   const [expandedJobId, setExpandedJobId] = useState<string>("");
+  const [historyScope, setHistoryScope] = useState<"host" | "all">("host");
+
+  // Multi-host target selection
+  const [multiMode, setMultiMode] = useState(false);
+  const [targetHostIds, setTargetHostIds] = useState<string[]>([]);
+  const [targetFolderFilter, setTargetFolderFilter] = useState("all");
+  const [targetTagFilter, setTargetTagFilter] = useState("all");
+
+  // Saved templates UI
+  const [templateSearch, setTemplateSearch] = useState("");
+  const [templateTagFilter, setTemplateTagFilter] = useState("all");
+  const [templateDialogOpen, setTemplateDialogOpen] = useState(false);
+  const [editingTemplate, setEditingTemplate] = useState<JobTemplate | null>(null);
+  const [tplName, setTplName] = useState("");
+  const [tplDescription, setTplDescription] = useState("");
+  const [tplCommand, setTplCommand] = useState("");
+  const [tplTagsText, setTplTagsText] = useState("");
+  const [tplEnv, setTplEnv] = useState<"development" | "staging" | "production">("development");
+  const [tplBusy, setTplBusy] = useState(false);
 
   const eligibleSecrets = useMemo(
     () => getJobEligibleSecrets(secrets, hostID, environment),
     [secrets, hostID, environment],
   );
+
+  const allHostTags = useMemo(() => {
+    const set = new Set<string>();
+    for (const host of hosts) {
+      for (const tag of host.tags ?? []) set.add(tag);
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [hosts]);
+
+  const filteredTargetHosts = useMemo(() => {
+    return hosts.filter((host) => {
+      if (targetFolderFilter !== "all" && host.folder_id !== targetFolderFilter) {
+        return false;
+      }
+      if (targetTagFilter !== "all" && !(host.tags ?? []).includes(targetTagFilter)) {
+        return false;
+      }
+      return true;
+    });
+  }, [hosts, targetFolderFilter, targetTagFilter]);
+
+  const allTemplateTags = useMemo(() => {
+    const set = new Set<string>();
+    for (const tpl of templates) {
+      for (const tag of tpl.tags ?? []) set.add(tag);
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [templates]);
+
+  const filteredTemplates = useMemo(() => {
+    const q = templateSearch.trim().toLowerCase();
+    return templates.filter((tpl) => {
+      if (templateTagFilter !== "all" && !tpl.tags.includes(templateTagFilter)) {
+        return false;
+      }
+      if (!q) return true;
+      return `${tpl.name} ${tpl.description} ${tpl.command} ${tpl.tags.join(" ")}`
+        .toLowerCase()
+        .includes(q);
+    });
+  }, [templates, templateSearch, templateTagFilter]);
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -87,13 +188,14 @@ export function JobsView() {
       const requests: Promise<Response>[] = [
         fetch("/api/v1/jobs", { cache: "no-store" }),
         fetch("/api/v1/secrets", { cache: "no-store" }),
+        fetch("/api/v1/job-templates", { cache: "no-store" }),
       ];
       if (hostID) {
         requests.push(
           fetch(`/api/v1/hosts/${encodeURIComponent(hostID)}/alerts`, { cache: "no-store" }),
         );
       }
-      const [jobsRes, secretsRes, alertsRes] = await Promise.all(requests);
+      const [jobsRes, secretsRes, templatesRes, alertsRes] = await Promise.all(requests);
       if (jobsRes.ok) {
         const list = (await jobsRes.json().catch(() => [])) as BackgroundJob[];
         setJobs(Array.isArray(list) ? list : []);
@@ -101,6 +203,10 @@ export function JobsView() {
       if (secretsRes.ok) {
         const secList = (await secretsRes.json().catch(() => [])) as JobSecret[];
         setSecrets(Array.isArray(secList) ? secList : []);
+      }
+      if (templatesRes.ok) {
+        const tplList = (await templatesRes.json().catch(() => [])) as JobTemplate[];
+        setTemplates(Array.isArray(tplList) ? tplList : []);
       }
       if (alertsRes && alertsRes.ok) {
         const alertList = (await alertsRes.json().catch(() => [])) as ResourceAlert[];
@@ -124,12 +230,132 @@ export function JobsView() {
     return () => window.clearInterval(timer);
   }, [jobs, refresh]);
 
+  function openNewTemplateDialog(prefillCommand = "") {
+    setEditingTemplate(null);
+    setTplName("");
+    setTplDescription("");
+    setTplCommand(prefillCommand);
+    setTplTagsText("");
+    setTplEnv(environment);
+    setTemplateDialogOpen(true);
+  }
+
+  function openEditTemplateDialog(tpl: JobTemplate) {
+    setEditingTemplate(tpl);
+    setTplName(tpl.name);
+    setTplDescription(tpl.description);
+    setTplCommand(tpl.command);
+    setTplTagsText(tpl.tags.join(", "));
+    setTplEnv(tpl.default_environment || "development");
+    setTemplateDialogOpen(true);
+  }
+
+  async function saveTemplate(event: React.FormEvent) {
+    event.preventDefault();
+    if (!tplName.trim() || !tplCommand.trim() || tplBusy) return;
+    setTplBusy(true);
+    try {
+      const payload = {
+        name: tplName.trim(),
+        description: tplDescription.trim(),
+        command: tplCommand,
+        tags: tplTagsText
+          .split(",")
+          .map((item) => item.trim())
+          .filter(Boolean),
+        default_environment: tplEnv,
+      };
+      const url = editingTemplate
+        ? `/api/v1/job-templates/${encodeURIComponent(editingTemplate.id)}`
+        : "/api/v1/job-templates";
+      const response = await fetch(url, {
+        method: editingTemplate ? "PUT" : "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const body = (await response.json().catch(() => ({}))) as { error?: string };
+      if (!response.ok) throw new Error(body.error || "Could not save template");
+      toast.success(
+        editingTemplate
+          ? ar
+            ? "تم تحديث القالب"
+            : "Template updated"
+          : ar
+            ? "تم حفظ القالب"
+            : "Template saved",
+      );
+      setTemplateDialogOpen(false);
+      await refresh();
+    } catch (reason) {
+      toast.error(reason instanceof Error ? reason.message : "Could not save template");
+    } finally {
+      setTplBusy(false);
+    }
+  }
+
+  async function deleteTemplate(id: string) {
+    try {
+      const response = await fetch(`/api/v1/job-templates/${encodeURIComponent(id)}`, {
+        method: "DELETE",
+      });
+      const body = (await response.json().catch(() => ({}))) as { error?: string };
+      if (!response.ok) throw new Error(body.error || "Could not delete template");
+      toast.success(ar ? "تم حذف القالب" : "Template deleted");
+      await refresh();
+    } catch (reason) {
+      toast.error(reason instanceof Error ? reason.message : "Could not delete template");
+    }
+  }
+
   async function startJob(event: React.FormEvent) {
     event.preventDefault();
-    if (!hostID || !command.trim() || jobBusy) return;
+    if (!command.trim() || jobBusy) return;
+    const timeoutValue = Math.min(Math.max(Number.parseInt(timeoutSec, 10) || 60, 1), 60);
+
+    if (multiMode) {
+      const chosen = targetHostIds.filter((id) => hosts.some((host) => host.id === id));
+      if (chosen.length === 0) {
+        toast.error(ar ? "اختر جهازاً واحداً على الأقل" : "Select at least one target device");
+        return;
+      }
+      setJobBusy(true);
+      try {
+        const response = await fetch("/api/v1/jobs/batch", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            host_ids: chosen,
+            command,
+            timeout_seconds: timeoutValue,
+            environment,
+          }),
+        });
+        const body = (await response.json().catch(() => ({}))) as {
+          count?: number;
+          jobs?: BackgroundJob[];
+          error?: string;
+        };
+        if (!response.ok) throw new Error(body.error || `HTTP ${response.status}`);
+        toast.success(
+          ar
+            ? `تم تشغيل المهمة على ${body.count ?? chosen.length} جهاز`
+            : `Started job across ${body.count ?? chosen.length} host(s)`,
+        );
+        setHistoryScope("all");
+        if (body.jobs?.[0]?.id) setExpandedJobId(body.jobs[0].id);
+        setCommand("");
+        await refresh();
+      } catch (reason) {
+        toast.error(reason instanceof Error ? reason.message : "Could not start batch job");
+      } finally {
+        setJobBusy(false);
+      }
+      return;
+    }
+
+    if (!hostID) return;
     setJobBusy(true);
     try {
-      const timeoutValue = Math.min(Math.max(Number.parseInt(timeoutSec, 10) || 60, 1), 60);
       const secretRefs = buildJobSecretRefs(selectedSecrets, eligibleSecrets);
       const response = await fetch("/api/v1/jobs", {
         method: "POST",
@@ -170,9 +396,9 @@ export function JobsView() {
     }
   }
 
-  const hostJobs = useMemo(
-    () => (hostID ? jobs.filter((j) => j.host_id === hostID) : jobs),
-    [jobs, hostID],
+  const displayedJobs = useMemo(
+    () => (historyScope === "all" || !hostID ? jobs : jobs.filter((j) => j.host_id === hostID)),
+    [jobs, hostID, historyScope],
   );
   const activeAlerts = useMemo(
     () => alerts.filter((a) => a.status === "active"),
@@ -186,8 +412,8 @@ export function JobsView() {
         title={ar ? "المهام والتنبيهات" : "Background jobs & alerts"}
         description={
           ar
-            ? "تشغيل مهام عن بُعد مع حقن آمن لأسرار الخزنة ومراجعة تنبيهات الموارد"
-            : "Run scoped background commands with Vault secret injection and review resource alerts"
+            ? "تشغيل أوامر محفوظة على جهاز واحد أو عدة أجهزة مع حقن آمن للأسرار ومراجعة التنبيهات"
+            : "Run saved command templates on one or many hosts with Vault secret injection and alert review"
         }
         hosts={hosts}
         hostID={hostID}
@@ -207,21 +433,191 @@ export function JobsView() {
         <div className="grid gap-4 lg:grid-cols-12">
           <div className="space-y-4 lg:col-span-7">
             <Card className="shadow-none">
-              <CardHeader>
-                <CardTitle className="flex items-center gap-2 text-base">
-                  <Terminal className="size-4 text-muted-foreground" />
-                  {ar ? "تشغيل مهمة عن بُعد" : "Run remote command job"}
-                </CardTitle>
-                <CardDescription>
-                  {ar
-                    ? "يتم تنفيذ الأمر على الجهاز المحدد مع تنقيح قيم الأسرار تلقائياً من المخرجات"
-                    : "Executes on the selected host with secret redaction enforced on stored output"}
-                </CardDescription>
+              <CardHeader className="gap-2 sm:flex-row sm:items-start sm:justify-between">
+                <div className="space-y-1">
+                  <CardTitle className="flex items-center gap-2 text-base">
+                    <Terminal className="size-4 text-muted-foreground" />
+                    {ar ? "تشغيل مهمة عن بُعد" : "Run remote command job"}
+                  </CardTitle>
+                  <CardDescription>
+                    {ar
+                      ? "يتم تنفيذ الأمر مع تنقيح قيم الأسرار تلقائياً من المخرجات"
+                      : "Executes remotely with secret redaction enforced on stored output"}
+                  </CardDescription>
+                </div>
+                <div className="flex items-center gap-1 rounded-lg bg-muted/50 p-1">
+                  <button
+                    type="button"
+                    onClick={() => setMultiMode(false)}
+                    className={`rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors ${
+                      !multiMode
+                        ? "bg-background text-foreground shadow-xs"
+                        : "text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    {ar ? "جهاز واحد" : "Single host"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMultiMode(true);
+                      if (targetHostIds.length === 0 && hostID) {
+                        setTargetHostIds([hostID]);
+                      }
+                    }}
+                    className={`rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors ${
+                      multiMode
+                        ? "bg-background text-foreground shadow-xs"
+                        : "text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    {ar ? "عدة أجهزة" : "Multi-host"}
+                  </button>
+                </div>
               </CardHeader>
               <CardContent>
                 <form onSubmit={(e) => void startJob(e)} className="space-y-3">
+                  {multiMode && (
+                    <div className="space-y-2.5 rounded-lg border border-border bg-muted/20 p-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="flex items-center gap-1.5 text-xs font-medium">
+                          <Server className="size-3.5 text-muted-foreground" />
+                          {ar
+                            ? `الأجهزة المستهدفة (${targetHostIds.length} محدد)`
+                            : `Target hosts (${targetHostIds.length} selected)`}
+                        </p>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="h-7 text-[11px]"
+                            onClick={() =>
+                              setTargetHostIds(
+                                Array.from(
+                                  new Set([
+                                    ...targetHostIds,
+                                    ...filteredTargetHosts.map((h) => h.id),
+                                  ]),
+                                ).slice(0, 20),
+                              )
+                            }
+                          >
+                            {ar ? "تحديد المصفاة" : "Select visible"}
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            className="h-7 text-[11px]"
+                            onClick={() => setTargetHostIds([])}
+                          >
+                            {ar ? "إلغاء الكل" : "Clear"}
+                          </Button>
+                        </div>
+                      </div>
+
+                      {(hostFolders.length > 0 || allHostTags.length > 0) && (
+                        <div className="flex flex-wrap items-center gap-2">
+                          {hostFolders.length > 0 && (
+                            <Select
+                              value={targetFolderFilter}
+                              onValueChange={(value) => setTargetFolderFilter(value ?? "all")}
+                            >
+                              <SelectTrigger className="h-8 w-40 text-xs">
+                                <SelectValue />
+                              </SelectTrigger>
+                              <SelectContent>
+                                <SelectItem value="all">
+                                  {ar ? "كل المجلدات" : "All folders"}
+                                </SelectItem>
+                                {hostFolders.map((folder) => (
+                                  <SelectItem key={folder.id} value={folder.id}>
+                                    {folder.name}
+                                  </SelectItem>
+                                ))}
+                              </SelectContent>
+                            </Select>
+                          )}
+                          {allHostTags.length > 0 && (
+                            <Select
+                              value={targetTagFilter}
+                              onValueChange={(value) => setTargetTagFilter(value ?? "all")}
+                            >
+                              <SelectTrigger className="h-8 w-36 text-xs">
+                                <SelectValue />
+                              </SelectTrigger>
+                              <SelectContent>
+                                <SelectItem value="all">
+                                  {ar ? "كل الوسوم" : "All tags"}
+                                </SelectItem>
+                                {allHostTags.map((tag) => (
+                                  <SelectItem key={tag} value={tag}>
+                                    #{tag}
+                                  </SelectItem>
+                                ))}
+                              </SelectContent>
+                            </Select>
+                          )}
+                        </div>
+                      )}
+
+                      <div className="grid max-h-44 gap-1.5 overflow-y-auto sm:grid-cols-2">
+                        {filteredTargetHosts.map((host) => {
+                          const checked = targetHostIds.includes(host.id);
+                          return (
+                            <label
+                              key={host.id}
+                              className="flex cursor-pointer items-center gap-2 rounded-md border border-border bg-background px-2.5 py-1.5 text-xs"
+                            >
+                              <Checkbox
+                                checked={checked}
+                                onCheckedChange={(next) => {
+                                  setTargetHostIds((prev) => {
+                                    if (next) {
+                                      if (prev.includes(host.id) || prev.length >= 20) return prev;
+                                      return [...prev, host.id];
+                                    }
+                                    return prev.filter((id) => id !== host.id);
+                                  });
+                                }}
+                              />
+                              <span className="min-w-0 flex-1 truncate">
+                                <span className="font-medium">{host.name}</span>
+                                {host.folder_id && folderNameById.get(host.folder_id) && (
+                                  <span className="ms-1 text-[10px] text-muted-foreground">
+                                    · {folderNameById.get(host.folder_id)}
+                                  </span>
+                                )}
+                              </span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                      <p className="text-[11px] text-muted-foreground">
+                        {ar
+                          ? "حد أقصى 20 جهازاً لكل دفعة. حقن الأسرار الخاصة بجهاز واحد متاح في وضع الجهاز الواحد."
+                          : "Max 20 hosts per batch run. Per-host Vault secret binding is available in single-host mode."}
+                      </p>
+                    </div>
+                  )}
+
                   <div className="space-y-1.5">
-                    <Label htmlFor="job-command">{ar ? "الأمر" : "Command"}</Label>
+                    <div className="flex items-center justify-between gap-2">
+                      <Label htmlFor="job-command">{ar ? "الأمر" : "Command"}</Label>
+                      {command.trim() && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          className="h-7 text-xs"
+                          onClick={() => openNewTemplateDialog(command)}
+                        >
+                          <Bookmark className="size-3" data-icon="inline-start" />
+                          {ar ? "حفظ كقالب" : "Save as template"}
+                        </Button>
+                      )}
+                    </div>
                     <Textarea
                       id="job-command"
                       dir="ltr"
@@ -239,7 +635,9 @@ export function JobsView() {
                       <Select
                         value={environment}
                         onValueChange={(value) => {
-                          setEnvironment(value ?? "development");
+                          setEnvironment(
+                            (value as "development" | "staging" | "production") ?? "development",
+                          );
                           setSelectedSecrets({});
                         }}
                       >
@@ -269,7 +667,7 @@ export function JobsView() {
                     </div>
                   </div>
 
-                  {eligibleSecrets.length > 0 && (
+                  {!multiMode && eligibleSecrets.length > 0 && (
                     <div className="space-y-2 rounded-lg border border-border p-3">
                       <p className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
                         <KeyRound className="size-3.5" />
@@ -306,22 +704,60 @@ export function JobsView() {
                     </div>
                   )}
 
-                  <Button type="submit" size="sm" disabled={jobBusy || !command.trim()}>
+                  <Button
+                    type="submit"
+                    size="sm"
+                    disabled={
+                      jobBusy || !command.trim() || (multiMode && targetHostIds.length === 0)
+                    }
+                  >
                     <Play className="size-3.5" />
-                    {ar ? "تشغيل المهمة" : "Run job"}
+                    {multiMode
+                      ? ar
+                        ? `تشغيل على ${targetHostIds.length} جهاز`
+                        : `Run on ${targetHostIds.length} host(s)`
+                      : ar
+                        ? "تشغيل المهمة"
+                        : "Run job"}
                   </Button>
                 </form>
               </CardContent>
             </Card>
 
             <Card className="shadow-none">
-              <CardHeader className="border-b border-border pb-3">
-                <CardTitle className="text-base">
-                  {ar ? "سجل المهام للجهاز" : "Job execution history"}
-                </CardTitle>
-                <CardDescription className="tabular-nums">
-                  {hostJobs.length} {ar ? "مهمة" : "job(s)"}
-                </CardDescription>
+              <CardHeader className="gap-2 border-b border-border pb-3 sm:flex-row sm:items-center sm:justify-between">
+                <div>
+                  <CardTitle className="text-base">
+                    {ar ? "سجل المهام" : "Job execution history"}
+                  </CardTitle>
+                  <CardDescription className="tabular-nums">
+                    {displayedJobs.length} {ar ? "مهمة" : "job(s)"}
+                  </CardDescription>
+                </div>
+                <div className="flex items-center gap-1 rounded-lg bg-muted/50 p-1">
+                  <button
+                    type="button"
+                    onClick={() => setHistoryScope("host")}
+                    className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                      historyScope === "host"
+                        ? "bg-background text-foreground shadow-xs"
+                        : "text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    {ar ? "هذا الجهاز" : "This host"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setHistoryScope("all")}
+                    className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                      historyScope === "all"
+                        ? "bg-background text-foreground shadow-xs"
+                        : "text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    {ar ? "الكل" : "All hosts"}
+                  </button>
+                </div>
               </CardHeader>
               <CardContent className="space-y-2 p-4">
                 {loading && jobs.length === 0 ? (
@@ -329,16 +765,16 @@ export function JobsView() {
                     <Skeleton className="h-14 w-full" />
                     <Skeleton className="h-14 w-full" />
                   </div>
-                ) : hostJobs.length === 0 ? (
+                ) : displayedJobs.length === 0 ? (
                   <p className="py-8 text-center text-sm text-muted-foreground">
-                    {ar ? "لا توجد مهام مسجلة لهذا الجهاز بعد." : "No background jobs recorded for this device yet."}
+                    {ar ? "لا توجد مهام مسجلة بعد." : "No background jobs recorded yet."}
                   </p>
                 ) : (
-                  hostJobs.map((job) => {
+                  displayedJobs.map((job) => {
                     const expanded = expandedJobId === job.id;
                     const running = job.status === "running";
                     return (
-                      <div key={job.id} className="rounded-lg border border-border p-3 space-y-2">
+                      <div key={job.id} className="space-y-2 rounded-lg border border-border p-3">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <button
                             type="button"
@@ -349,6 +785,11 @@ export function JobsView() {
                               {job.command}
                             </p>
                             <p className="mt-0.5 text-[11px] text-muted-foreground tabular-nums">
+                              {historyScope === "all" && (
+                                <span className="me-1.5 font-medium text-foreground">
+                                  {hostNameById.get(job.host_id) ?? job.host_id.slice(0, 8)} ·
+                                </span>
+                              )}
                               {new Date(job.started_at).toLocaleString(ar ? "ar-EG" : "en-US")} · exit{" "}
                               {job.exit_code}
                             </p>
@@ -397,6 +838,153 @@ export function JobsView() {
 
           <div className="space-y-4 lg:col-span-5">
             <Card className="shadow-none">
+              <CardHeader className="gap-2 border-b border-border pb-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <CardTitle className="flex items-center gap-2 text-base">
+                      <Bookmark className="size-4 text-muted-foreground" />
+                      {ar ? "قوالب الأوامر المحفوظة" : "Saved job templates"}
+                    </CardTitle>
+                    <CardDescription className="tabular-nums">
+                      {templates.length} {ar ? "قالب" : "template(s)"}
+                    </CardDescription>
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => openNewTemplateDialog("")}
+                  >
+                    <Plus className="size-3.5" data-icon="inline-start" />
+                    {ar ? "جديد" : "New"}
+                  </Button>
+                </div>
+                {templates.length > 0 && (
+                  <div className="space-y-2 pt-1">
+                    <div className="relative">
+                      <Search className="absolute start-2.5 top-2.5 size-3.5 text-muted-foreground" />
+                      <Input
+                        value={templateSearch}
+                        onChange={(e) => setTemplateSearch(e.target.value)}
+                        placeholder={ar ? "ابحث في القوالب…" : "Search templates…"}
+                        className="h-8 ps-8 text-xs"
+                      />
+                    </div>
+                    {allTemplateTags.length > 0 && (
+                      <div className="flex flex-wrap gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setTemplateTagFilter("all")}
+                          className={`rounded border px-1.5 py-0.5 text-[11px] ${
+                            templateTagFilter === "all"
+                              ? "border-primary bg-primary text-primary-foreground"
+                              : "border-border text-muted-foreground hover:text-foreground"
+                          }`}
+                        >
+                          {ar ? "الكل" : "All"}
+                        </button>
+                        {allTemplateTags.map((tag) => (
+                          <button
+                            key={tag}
+                            type="button"
+                            onClick={() =>
+                              setTemplateTagFilter(templateTagFilter === tag ? "all" : tag)
+                            }
+                            className={`rounded border px-1.5 py-0.5 font-mono text-[11px] ${
+                              templateTagFilter === tag
+                                ? "border-primary bg-primary text-primary-foreground"
+                                : "border-border text-muted-foreground hover:text-foreground"
+                            }`}
+                          >
+                            #{tag}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </CardHeader>
+              <CardContent className="space-y-2 p-4">
+                {filteredTemplates.length === 0 ? (
+                  <p className="py-6 text-center text-xs text-muted-foreground">
+                    {templates.length === 0
+                      ? ar
+                        ? "احفظ الأوامر المتكررة كقوالب لإعادة تشغيلها بسرعة."
+                        : "Save recurring maintenance snippets here for one-click reuse."
+                      : ar
+                        ? "لا توجد قوالب مطابقة للتصفية."
+                        : "No templates match this filter."}
+                  </p>
+                ) : (
+                  filteredTemplates.map((tpl) => (
+                    <div key={tpl.id} className="space-y-2 rounded-lg border border-border p-3">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="truncate text-sm font-medium">{tpl.name}</p>
+                          {tpl.description && (
+                            <p className="mt-0.5 text-xs text-muted-foreground">
+                              {tpl.description}
+                            </p>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1">
+                          <Button
+                            size="icon-sm"
+                            variant="ghost"
+                            aria-label={ar ? "تعديل القالب" : "Edit template"}
+                            onClick={() => openEditTemplateDialog(tpl)}
+                          >
+                            <Pencil className="size-3.5" />
+                          </Button>
+                          <Button
+                            size="icon-sm"
+                            variant="ghost"
+                            className="text-destructive hover:text-destructive"
+                            aria-label={ar ? "حذف القالب" : "Delete template"}
+                            onClick={() => void deleteTemplate(tpl.id)}
+                          >
+                            <Trash2 className="size-3.5" />
+                          </Button>
+                        </div>
+                      </div>
+                      <pre
+                        className="max-h-20 overflow-hidden rounded bg-muted/60 px-2 py-1.5 font-mono text-[11px]"
+                        dir="ltr"
+                      >
+                        {tpl.command}
+                      </pre>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1">
+                          {tpl.tags.map((tag) => (
+                            <span
+                              key={tag}
+                              className="rounded border border-border px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground"
+                            >
+                              #{tag}
+                            </span>
+                          ))}
+                        </div>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="h-7 text-xs"
+                          onClick={() => {
+                            setCommand(tpl.command);
+                            setEnvironment(tpl.default_environment || "development");
+                            toast.info(ar ? "تم تحميل القالب في المحرر" : "Template loaded into runner");
+                          }}
+                        >
+                          {ar ? "تحميل" : "Load"}
+                        </Button>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </CardContent>
+            </Card>
+
+            <Card className="shadow-none">
               <CardHeader className="border-b border-border pb-3">
                 <CardTitle className="flex items-center gap-2 text-base">
                   <BellRing className="size-4 text-muted-foreground" />
@@ -421,7 +1009,7 @@ export function JobsView() {
                   </p>
                 ) : (
                   alerts.map((alert) => (
-                    <div key={alert.id} className="rounded-lg border border-border p-3 space-y-1">
+                    <div key={alert.id} className="space-y-1 rounded-lg border border-border p-3">
                       <div className="flex items-center justify-between gap-2 text-xs">
                         <span className="font-mono font-medium uppercase">{alert.metric}</span>
                         <span
@@ -446,6 +1034,113 @@ export function JobsView() {
           </div>
         </div>
       )}
+
+      <JobSchedulesSection locale={locale} hosts={hosts} templates={templates} />
+
+      <Dialog open={templateDialogOpen} onOpenChange={setTemplateDialogOpen}>
+        <DialogContent dir={ar ? "rtl" : "ltr"} className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>
+              {editingTemplate
+                ? ar
+                  ? "تعديل قالب الأمر"
+                  : "Edit job template"
+                : ar
+                  ? "قالب أمر جديد"
+                  : "New job template"}
+            </DialogTitle>
+            <DialogDescription>
+              {ar
+                ? "أنشئ مقتطف أمر قابل لإعادة الاستخدام مع وسوم لتنظيمه."
+                : "Create a reusable command snippet organized with tags."}
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={(e) => void saveTemplate(e)} className="space-y-3">
+            <div className="space-y-1.5">
+              <Label htmlFor="tpl-name">{ar ? "الاسم" : "Name"}</Label>
+              <Input
+                id="tpl-name"
+                value={tplName}
+                onChange={(e) => setTplName(e.target.value)}
+                maxLength={80}
+                required
+                placeholder={ar ? "فحص المساحة والحاويات" : "Disk & Docker health check"}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="tpl-desc">{ar ? "الوصف (اختياري)" : "Description (optional)"}</Label>
+              <Input
+                id="tpl-desc"
+                value={tplDescription}
+                onChange={(e) => setTplDescription(e.target.value)}
+                maxLength={300}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="tpl-cmd">{ar ? "الأمر" : "Command"}</Label>
+              <Textarea
+                id="tpl-cmd"
+                rows={4}
+                dir="ltr"
+                required
+                value={tplCommand}
+                onChange={(e) => setTplCommand(e.target.value)}
+                placeholder="df -h && docker ps --format '{{.Names}}\t{{.Status}}'"
+                className="font-mono text-xs"
+              />
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <Label htmlFor="tpl-tags">{ar ? "الوسوم (مفصولة بفاصلة)" : "Tags (comma-separated)"}</Label>
+                <Input
+                  id="tpl-tags"
+                  dir="ltr"
+                  value={tplTagsText}
+                  onChange={(e) => setTplTagsText(e.target.value)}
+                  placeholder="health, docker, daily"
+                  className="font-mono text-xs"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label>{ar ? "البيئة الافتراضية" : "Default environment"}</Label>
+                <Select
+                  value={tplEnv}
+                  onValueChange={(value) =>
+                    setTplEnv(
+                      (value as "development" | "staging" | "production") ?? "development",
+                    )
+                  }
+                >
+                  <SelectTrigger className="h-9">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="development">development</SelectItem>
+                    <SelectItem value="staging">staging</SelectItem>
+                    <SelectItem value="production">production</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setTemplateDialogOpen(false)}
+                disabled={tplBusy}
+              >
+                {ar ? "إلغاء" : "Cancel"}
+              </Button>
+              <Button
+                type="submit"
+                disabled={tplBusy || !tplName.trim() || !tplCommand.trim()}
+              >
+                {tplBusy ? (ar ? "جارٍ الحفظ…" : "Saving…") : (ar ? "حفظ القالب" : "Save template")}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

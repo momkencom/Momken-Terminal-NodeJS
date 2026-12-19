@@ -219,17 +219,19 @@ export function FileBrowser({
   locale,
   onBack,
   initialHostID = "",
+  initialPath = ".",
   standalone = false,
 }: {
   hosts: Host[];
   locale: Locale;
   onBack?: () => void;
   initialHostID?: string;
+  initialPath?: string;
   standalone?: boolean;
 }) {
   const t = labels[locale];
   const [hostID, setHostID] = useState(initialHostID);
-  const [remotePath, setRemotePath] = useState(".");
+  const [remotePath, setRemotePath] = useState(initialPath || ".");
   const [entries, setEntries] = useState<Entry[]>([]);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -302,12 +304,13 @@ export function FileBrowser({
   );
   useEffect(() => {
     if (!initialHostID) return;
+    const nextPath = initialPath && initialPath.trim() ? initialPath.trim() : ".";
     void Promise.resolve().then(() => {
       setHostID(initialHostID);
-      setRemotePath(".");
-      void load(initialHostID, ".");
+      setRemotePath(nextPath);
+      void load(initialHostID, nextPath);
     });
-  }, [initialHostID, load]);
+  }, [initialHostID, initialPath, load]);
 
   function goTo(next: string) {
     setRemotePath(next);

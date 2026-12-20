@@ -17,16 +17,14 @@ command -v openssl >/dev/null 2>&1 || {
 }
 
 umask 077
-postgres_password="$(openssl rand -hex 32)"
 credential_key="$(openssl rand -hex 32)"
 mcp_admin_key="$(openssl rand -hex 32)"
 local_admin_password="$(openssl rand -hex 32)"
 
 cat > "$OUTPUT_FILE" <<EOF
-# Generated locally. Never commit or share this file publicly.
-POSTGRES_USER=momken_terminal
-POSTGRES_PASSWORD=$postgres_password
-POSTGRES_DB=momken_terminal
+# Generated locally. Never commit or share this file.
+API_IMAGE=ghcr.io/momkencom/momken-terminal-nodejs/api:latest
+WEB_IMAGE=ghcr.io/momkencom/momken-terminal-nodejs/web:latest
 CREDENTIAL_ENCRYPTION_KEY=$credential_key
 MCP_ADMIN_KEY=$mcp_admin_key
 MCP_PUBLIC_ORIGIN=$PUBLIC_ORIGIN
@@ -38,5 +36,6 @@ EOF
 chmod 600 "$OUTPUT_FILE"
 printf 'Generated Coolify environment file: %s\n' "$OUTPUT_FILE"
 printf 'MCP_PUBLIC_ORIGIN: %s\n' "$PUBLIC_ORIGIN"
-printf 'Generated 64-character hex values for both keys and both passwords.\n'
-printf 'Copy the values into the Coolify resource Environment Variables; do not commit this file.\n'
+printf 'Generated 64-character hex values for the encryption key and admin credentials.\n'
+printf 'Configure GHCR pull credentials in Coolify if these container packages are private.\n'
+printf 'Copy values into the Coolify resource Environment Variables; do not commit this file.\n'

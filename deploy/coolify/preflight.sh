@@ -21,7 +21,7 @@ for key in API_IMAGE WEB_IMAGE CREDENTIAL_ENCRYPTION_KEY MCP_PUBLIC_ORIGIN LOCAL
 done
 grep -Eq '^CREDENTIAL_ENCRYPTION_KEY=[0-9a-fA-F]{64}$' "$ENV_FILE" || fail "CREDENTIAL_ENCRYPTION_KEY must be exactly 64 hexadecimal characters."
 grep -Eq '^MCP_ADMIN_KEY=[0-9a-fA-F]{64}$' "$ENV_FILE" || fail "MCP_ADMIN_KEY must be exactly 64 hexadecimal characters."
-grep -Fxq 'MCP_PUBLIC_ORIGIN=https://terminal.momken.com' "$ENV_FILE" || fail "MCP_PUBLIC_ORIGIN must equal https://terminal.momken.com."
+grep -Fxq 'MCP_PUBLIC_ORIGIN=https://termi.dev.momken.com' "$ENV_FILE" || fail "MCP_PUBLIC_ORIGIN must equal https://termi.dev.momken.com."
 pass "Required variables and secret formats are valid (values not displayed)."
 
 docker volume inspect momken-terminal-production-sqlite >/dev/null 2>&1 || fail "Required SQLite volume is missing: momken-terminal-production-sqlite"

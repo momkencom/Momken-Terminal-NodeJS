@@ -11,7 +11,7 @@ on:
   pull_request:
     paths:
       - "deploy/coolify/**"
-      - "services/api/Dockerfile"
+      - "apps/api/Dockerfile"
       - "apps/web/Dockerfile"
       - ".github/workflows/coolify-config.yml"
   workflow_dispatch:

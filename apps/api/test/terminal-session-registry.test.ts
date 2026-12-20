@@ -1,12 +1,15 @@
 import assert from "node:assert/strict";
+import { createRequire } from "node:module";
 import { randomUUID } from "node:crypto";
 import { test } from "node:test";
-// @ts-expect-error Compiled JS output has declarations disabled.
-import {
+
+type RegistryModule = typeof import("../src/terminal-engine/terminal-session-registry");
+const require = createRequire(`${process.cwd()}/test/terminal-session-registry.test.ts`);
+const {
   getTerminalSessionRegistry,
   readOutputSince,
   registerAgentSession,
-} from "../dist/terminal-engine/terminal-session-registry.js";
+} = require("../dist/terminal-engine/terminal-session-registry.js") as RegistryModule;
 
 test("agent terminal registry retains bounded text output and exposes no local PTY handle", () => {
   const sessionId = `registry-test-${randomUUID()}`;

@@ -14,8 +14,10 @@ RUN bun install --frozen-lockfile
 
 FROM deps AS build
 COPY . .
-WORKDIR /app/apps/api
-RUN bun run build
+WORKDIR /app
+RUN bun run --filter=./apps/mcp-server build \
+    && bun run --filter=./apps/api build \
+    && test -f apps/mcp-server/dist/index.js
 
 FROM node:22-bookworm-slim AS runner
 ENV NODE_ENV=production API_ADDR=0.0.0.0:8081 SQLITE_DB_PATH=/var/lib/momken-terminal/data.sqlite
@@ -29,7 +31,9 @@ WORKDIR /app
 COPY --from=deps --chown=app:app /app/node_modules ./node_modules
 COPY --from=deps --chown=app:app /app/package.json ./package.json
 COPY --from=deps --chown=app:app /app/apps/api/package.json ./apps/api/package.json
+COPY --from=deps --chown=app:app /app/apps/mcp-server/package.json ./apps/mcp-server/package.json
 COPY --from=build --chown=app:app /app/apps/api/dist ./apps/api/dist
+COPY --from=build --chown=app:app /app/apps/mcp-server/dist ./apps/mcp-server/dist
 USER app
 EXPOSE 8081
 HEALTHCHECK --interval=10s --timeout=5s --start-period=20s --retries=12 CMD curl --fail --silent http://127.0.0.1:8081/healthz || exit 1

@@ -12,9 +12,9 @@ The production API uses **SQLite**. It does not use PostgreSQL.
 
 Add this repository Actions secret:
 
-- `COOLIFY_WEBHOOK_URL`: the deployment webhook URL generated for this Coolify Compose resource.
+- `COOLIFY_WEBHOOK_URL`: the authenticated Deploy Webhook URL copied from this Coolify application.\n- `COOLIFY_TOKEN`: a Coolify API token with the `deploy` permission for the application's team.
 
-The workflow uses the built-in `GITHUB_TOKEN` with `packages: write`; no GHCR password is stored in GitHub secrets.
+The workflow uses the built-in `GITHUB_TOKEN` with `packages: write`; no GHCR password is stored in GitHub secrets. Coolify's Deploy Webhook is called with an authenticated HTTP `POST` and the bearer token.
 
 If the GHCR packages are private, configure a registry credential in Coolify with permission to pull packages from this GitHub owner. Alternatively, make both container packages public after reviewing your image-distribution policy.
 
@@ -27,7 +27,7 @@ Create a **Docker Compose** resource from this repository:
 - Compose file: `deploy/coolify/compose.yaml`
 - Public service: `web`
 - Container port: `3000`
-- Domain: `https://terminal.momken.com`
+- Domain: `https://termi.dev.momken.com`
 
 Set these image variables in the Coolify resource:
 
@@ -50,7 +50,7 @@ Required runtime values:
 
 - `CREDENTIAL_ENCRYPTION_KEY`: 64 hexadecimal characters. Back it up securely; rotating it can make previously encrypted credentials unreadable.
 - `MCP_ADMIN_KEY`: 64 hexadecimal characters.
-- `MCP_PUBLIC_ORIGIN=https://terminal.momken.com`
+- `MCP_PUBLIC_ORIGIN=https://termi.dev.momken.com`
 - `LOCAL_USER_EMAIL` and `LOCAL_ADMIN_PASSWORD`
 - `REGISTRATION_MODE=closed`
 
@@ -86,8 +86,8 @@ bash deploy/coolify/preflight.sh
 - Pull requests run install, build, lint, test, shell syntax, Compose validation, and Docker image build checks without publishing images or deploying.
 - Pushes to `main` run the same checks, publish `api:latest`, `web:latest`, and immutable `<git-sha>` tags to GHCR, then invoke the Coolify webhook.
 - `workflow_dispatch` on `main` can be used to rebuild and redeploy the current commit.
-- If `COOLIFY_WEBHOOK_URL` is not configured, images are still published but the workflow reports that deployment was skipped.
+- The deployment job fails if either `COOLIFY_WEBHOOK_URL` or `COOLIFY_TOKEN` is missing, so a published image cannot be mistaken for a completed deployment.
 
 The Compose services use `pull_policy: always`, so a webhook-triggered redeploy pulls the newly published `latest` images. You can pin `API_IMAGE` and `WEB_IMAGE` to a specific SHA tag in Coolify for controlled rollouts.
 
-After deployment, verify that both services become healthy and that `https://terminal.momken.com` serves the application. Take a database backup and test restore procedures before production cutover.
+After deployment, verify that both services become healthy and that `https://termi.dev.momken.com` serves the application. Take a database backup and test restore procedures before production cutover.

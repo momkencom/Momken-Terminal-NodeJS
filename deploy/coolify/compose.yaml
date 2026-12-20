@@ -3,7 +3,10 @@ name: momken-terminal-coolify
 services:
   api:
     image: ${API_IMAGE:?Set API_IMAGE to the published GHCR API image}
-    pull_policy: always
+    build:
+      context: ../..
+      dockerfile: apps/api/Dockerfile
+    pull_policy: build
     restart: unless-stopped
     environment:
       NODE_ENV: production
@@ -41,7 +44,13 @@ services:
 
   web:
     image: ${WEB_IMAGE:?Set WEB_IMAGE to the published GHCR web image}
-    pull_policy: always
+    build:
+      context: ../..
+      dockerfile: apps/web/Dockerfile
+      args:
+        API_INTERNAL_URL: http://api:8081
+        NEXT_PUBLIC_DEMO_LOGIN_ENABLED: "false"
+    pull_policy: build
     restart: unless-stopped
     environment:
       NODE_ENV: production

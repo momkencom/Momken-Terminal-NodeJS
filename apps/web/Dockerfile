@@ -1,5 +1,5 @@
 FROM node:22-bookworm-slim AS base
-RUN npm install --global bun@1.2.22
+RUN npm install --global bun@latest
 WORKDIR /app
 
 FROM base AS deps

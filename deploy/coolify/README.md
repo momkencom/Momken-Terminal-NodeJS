@@ -59,24 +59,19 @@ Optional SMTP and monitoring values are supported by the API Compose service.
 
 ## 4. Persistent data and host prerequisites
 
-The API stores its SQLite database at `/var/lib/momken-terminal/data.sqlite` inside the named volume `momken-terminal-production-sqlite`. The deployment also uses:
+The API stores its SQLite database at `/var/lib/momken-terminal/data.sqlite`. Coolify parses the Compose volume declarations and creates one resource-scoped persistent volume for each mount:
 
-- `momken-terminal-production-preview-artifacts`
-- `momken-terminal-production-ephemeral-downloads`
+- `sqlite-data` for the SQLite database
+- `preview-artifacts` for Compose preview artifacts
+- `ephemeral-downloads` for temporary downloads
 
-For a new installation, create these volumes once on the Coolify Docker host:
+Do not add duplicate persistent-storage entries in Coolify; let the Compose resource manage these three volumes. Do not replace or rename the SQLite volume when migrating an existing installation. Back up the current database and verify the restore before cutover.
 
-```sh
-docker volume create momken-terminal-production-sqlite
-docker volume create momken-terminal-production-preview-artifacts
-docker volume create momken-terminal-production-ephemeral-downloads
-```
+The API reads SSH trust data from `/home/app/.ssh/known_hosts.coolify`, supplied by a Coolify **file-storage** entry. Configure that entry as a file (not a directory) and add only independently verified host keys. The initial file contains only a comment, so SSH connections reject unknown hosts by design. Do not use unverified `ssh-keyscan` output as a trust decision.
 
-Do not create a replacement SQLite volume when migrating an existing installation. Back up the current database and verify the restore before cutover.
+For a manual Compose deployment, pass `KNOWN_HOSTS_FILE=/path/to/verified/known_hosts` to the preflight script. To require already-existing persistent volumes, set `REQUIRE_EXISTING_VOLUMES=true`; for a Coolify resource, also set `COOLIFY_RESOURCE_UUID` to its application UUID. On a new Coolify install, leave the volume check disabled so Coolify can create the volumes during the first deployment.
 
-The API mounts `/etc/momken-terminal/ssh/known_hosts` read-only. Create this file on the Docker host and populate it only with independently verified SSH host keys. Ensure it is readable by the API container's non-root user (UID 1001).
-
-Run the read-only preflight after configuring the host:
+Run the read-only preflight after configuring the environment:
 
 ```sh
 bash deploy/coolify/preflight.sh

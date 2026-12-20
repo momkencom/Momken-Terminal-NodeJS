@@ -27,6 +27,8 @@ export function filterWorkspaceItems<T extends string>(
 export const primaryWorkspaceSections = [
   "connect",
   "hosts",
+  "terminal",
+  "files",
   "agents",
   "gateway",
   "marketplace",
@@ -53,6 +55,8 @@ export function getWorkspaceSectionFromSearch(search: string): WorkspaceSection 
 export const workspaceRouteBySection: Record<WorkspaceSection, string> = {
   connect: "/connect",
   hosts: "/devices",
+  terminal: "/terminal",
+  files: "/files",
   agents: "/agents",
   gateway: "/agents/gateway",
   marketplace: "/marketplace",

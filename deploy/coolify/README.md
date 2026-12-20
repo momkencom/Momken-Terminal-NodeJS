@@ -12,7 +12,8 @@ The production API uses **SQLite**. It does not use PostgreSQL.
 
 Add this repository Actions secret:
 
-- `COOLIFY_WEBHOOK_URL`: the authenticated Deploy Webhook URL copied from this Coolify application.\n- `COOLIFY_TOKEN`: a Coolify API token with the `deploy` permission for the application's team.
+- `COOLIFY_WEBHOOK_URL`: the authenticated Deploy Webhook URL copied from this Coolify application.
+- `COOLIFY_TOKEN`: a Coolify API token with the `deploy` permission for the application's team.
 
 The workflow uses the built-in `GITHUB_TOKEN` with `packages: write`; no GHCR password is stored in GitHub secrets. Coolify's Deploy Webhook is called with an authenticated HTTP `POST` and the bearer token.
 

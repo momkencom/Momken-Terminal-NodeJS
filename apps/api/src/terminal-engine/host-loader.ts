@@ -119,9 +119,9 @@ export function serializeHostSummary(h: any) {
     created_at: h.createdAt ?? h.created_at,
     connection_type: h.connectionType ?? h.connection_type ?? "agent",
     agent_online: isAgentOnline(h),
-    agent_last_seen_at: h.agentLastSeenAt ?? h.agent_last_seen_at,
-    agent_version: h.agentVersion ?? h.agent_version,
-    folder_id: h.folderId ?? h.folder_id,
+    agent_last_seen_at: h.agentLastSeenAt ?? h.agent_last_seen_at ?? null,
+    agent_version: h.agentVersion ?? h.agent_version ?? null,
+    folder_id: h.folderId !== undefined ? h.folderId : (h.folder_id ?? null),
     tags: h.tags ?? [],
   };
 }

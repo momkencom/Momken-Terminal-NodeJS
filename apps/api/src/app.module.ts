@@ -23,6 +23,7 @@ import { MarketplaceService } from "./modules/marketplace.service";
 import { AdminController } from "./modules/admin.controller";
 import { AdminService } from "./modules/admin.service";
 import { BillingController } from "./modules/billing.controller";
+import { PrivilegedController } from "./modules/privileged.controller";
 import { QuotaService } from "./modules/quota.service";
 
 @Module({
@@ -44,6 +45,7 @@ import { QuotaService } from "./modules/quota.service";
     MarketplaceController,
     AdminController,
     BillingController,
+    PrivilegedController,
   ],
   providers: [
     AgentsService,
@@ -57,4 +59,3 @@ import { QuotaService } from "./modules/quota.service";
   ],
 })
 export class AppModule {}
-

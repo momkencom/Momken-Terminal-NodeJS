@@ -1,5 +1,5 @@
 {
-  "name": "momken-platform",
+  "name": "momken-terminal",
   "version": "0.1.0",
   "private": true,
   "workspaces": [
@@ -32,5 +32,8 @@
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.2",
     "zod": "^4.6.7"
-  }
+  },
+  "trustedDependencies": [
+    "better-sqlite3"
+  ]
 }

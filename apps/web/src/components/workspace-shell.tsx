@@ -107,6 +107,8 @@ const shellCopy: Record<
     titles: {
       connect: "Connect Agent",
       hosts: "Devices",
+      terminal: "Terminal",
+      files: "Files",
       agents: "MCP access",
       gateway: "MCP Gateway",
       marketplace: "Marketplace",
@@ -126,6 +128,8 @@ const shellCopy: Record<
       connect:
         "Enroll a device with Connector Agent and track registration and connectivity in one place.",
       hosts: "Devices connected and managed via Connector Agent.",
+      terminal: "Run interactive remote shell sessions on connected devices.",
+      files: "Browse and manage files on connected devices.",
       agents:
         "Manage MCP access, local integrations and the tool permissions available to agents.",
       gateway:
@@ -176,6 +180,8 @@ const shellCopy: Record<
     mobileNav: {
       hosts: "Devices",
       connect: "Connect",
+      terminal: "Terminal",
+      files: "Files",
       settings: "Settings",
     },
   },
@@ -183,6 +189,8 @@ const shellCopy: Record<
     titles: {
       connect: "ربط Agent",
       hosts: "الأجهزة",
+      terminal: "الطرفية",
+      files: "الملفات",
       agents: "وصول MCP",
       gateway: "بوابة MCP الموحدة",
       marketplace: "متجر التطبيقات",
@@ -202,6 +210,8 @@ const shellCopy: Record<
       connect:
         "اربط جهازاً عبر Connector Agent، وتابع حالة التسجيل والاتصال من مكان واحد.",
       hosts: "الأجهزة المرتبطة والمدارة عبر Connector Agent.",
+      terminal: "تشغيل جلسات طرفية تفاعلية عن بُعد على الأجهزة المتصلة.",
+      files: "استعراض وإدارة ملفات الأجهزة المتصلة.",
       agents:
         "إدارة وصول MCP والتكاملات المحلية وصلاحيات الأدوات المتاحة للوكلاء.",
       gateway:
@@ -250,6 +260,8 @@ const shellCopy: Record<
     mobileNav: {
       hosts: "الأجهزة",
       connect: "ربط",
+      terminal: "الطرفية",
+      files: "الملفات",
       settings: "الإعدادات",
     },
   },

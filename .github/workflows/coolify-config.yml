@@ -5,13 +5,13 @@ on:
     branches: [main]
     paths:
       - "deploy/coolify/**"
-      - "services/api/Dockerfile"
+      - "apps/api/Dockerfile"
       - "apps/web/Dockerfile"
       - ".github/workflows/coolify-config.yml"
   pull_request:
     paths:
       - "deploy/coolify/**"
-      - "services/api/Dockerfile"
+      - "apps/api/Dockerfile"
       - "apps/web/Dockerfile"
       - ".github/workflows/coolify-config.yml"
   workflow_dispatch:

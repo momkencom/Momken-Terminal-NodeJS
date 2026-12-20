@@ -1,37 +1,21 @@
 name: momken-terminal-coolify
 
 services:
-  db:
-    image: postgres:17-alpine
-    restart: unless-stopped
-    environment:
-      POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER in Coolify}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in Coolify}
-      POSTGRES_DB: ${POSTGRES_DB:?Set POSTGRES_DB in Coolify}
-    volumes:
-      - production_pgdata:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\""]
-      interval: 5s
-      timeout: 3s
-      retries: 20
-
   api:
-    build:
-      context: ../..
-      dockerfile: services/api/Dockerfile
+    image: ${API_IMAGE:?Set API_IMAGE to the published GHCR API image}
+    pull_policy: always
     restart: unless-stopped
     environment:
-      DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}?sslmode=disable
-      CREDENTIAL_ENCRYPTION_KEY: ${CREDENTIAL_ENCRYPTION_KEY:?Set a 64-character hex key in Coolify}
+      NODE_ENV: production
+      API_ADDR: 0.0.0.0:8081
+      SQLITE_DB_PATH: /var/lib/momken-terminal/data.sqlite
+      CREDENTIAL_ENCRYPTION_KEY: ${CREDENTIAL_ENCRYPTION_KEY:?Set CREDENTIAL_ENCRYPTION_KEY in Coolify}
       MCP_ADMIN_KEY: ${MCP_ADMIN_KEY:-}
-      MCP_PUBLIC_ORIGIN: https://terminal.momken.com
+      MCP_PUBLIC_ORIGIN: ${MCP_PUBLIC_ORIGIN:?Set MCP_PUBLIC_ORIGIN in Coolify}
       LOCAL_USER_EMAIL: ${LOCAL_USER_EMAIL:-admin@momken.com}
       LOCAL_ADMIN_PASSWORD: ${LOCAL_ADMIN_PASSWORD:-}
       REGISTRATION_MODE: ${REGISTRATION_MODE:-closed}
       REGISTRATION_INVITE_CODE: ${REGISTRATION_INVITE_CODE:-}
-      API_ADDR: 0.0.0.0:8081
-      SSH_KNOWN_HOSTS: /home/app/.ssh/known_hosts
       EPHEMERAL_DOWNLOAD_DIR: /var/lib/momken-terminal/ephemeral-downloads
       EPHEMERAL_DOWNLOAD_TTL_MINUTES: ${EPHEMERAL_DOWNLOAD_TTL_MINUTES:-30}
       EPHEMERAL_DOWNLOAD_MAX_TTL_MINUTES: ${EPHEMERAL_DOWNLOAD_MAX_TTL_MINUTES:-1440}
@@ -43,16 +27,11 @@ services:
       SMTP_USERNAME: ${SMTP_USERNAME:-}
       SMTP_PASSWORD: ${SMTP_PASSWORD:-}
       SMTP_FROM: ${SMTP_FROM:-}
-      MOMKEN_HEALTH_ANDROID_PROJECT: ""
-      ANDROID_CLI_PATH: ""
-      ANDROID_HOME: ""
-    depends_on:
-      db:
-        condition: service_healthy
     volumes:
-      - /etc/momken-terminal/ssh/known_hosts:/home/app/.ssh/known_hosts:ro
+      - sqlite_data:/var/lib/momken-terminal
       - preview_artifacts:/workspace/momken-health/artifacts/compose-previews
       - ephemeral_downloads:/var/lib/momken-terminal/ephemeral-downloads
+      - /etc/momken-terminal/ssh/known_hosts:/home/app/.ssh/known_hosts:ro
     healthcheck:
       test: ["CMD", "curl", "--fail", "--silent", "http://127.0.0.1:8081/healthz"]
       interval: 10s
@@ -61,11 +40,8 @@ services:
       start_period: 20s
 
   web:
-    build:
-      context: ../../apps/web
-      dockerfile: Dockerfile
-      args:
-        API_INTERNAL_URL: http://api:8081
+    image: ${WEB_IMAGE:?Set WEB_IMAGE to the published GHCR web image}
+    pull_policy: always
     restart: unless-stopped
     environment:
       NODE_ENV: production
@@ -78,16 +54,15 @@ services:
     expose:
       - "3000"
     healthcheck:
-      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:3000/"]
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 10s
       timeout: 5s
       retries: 12
       start_period: 20s
 
 volumes:
-  # Keep stable names so existing Production data remains mounted; Compose creates them on fresh hosts.
-  production_pgdata:
-    name: momken-terminal-production-pgdata
+  sqlite_data:
+    name: momken-terminal-production-sqlite
   preview_artifacts:
     name: momken-terminal-production-preview-artifacts
   ephemeral_downloads:

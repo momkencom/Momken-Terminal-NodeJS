@@ -10,6 +10,12 @@ import type * as NestHandlerMod from "../src/nest-handler";
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "momken-nest-api-test-"));
 const dbPath = path.join(tmpDir, "test.sqlite");
+const signingKeyPath = path.join(tmpDir, "privileged-ed25519.pem");
+const signingKeyPair = crypto.generateKeyPairSync("ed25519");
+fs.writeFileSync(signingKeyPath, signingKeyPair.privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 0o600 });
+fs.chmodSync(signingKeyPath, 0o600);
+process.env.PRIVILEGED_SIGNING_KEY_ID = "test-ed25519-key";
+process.env.PRIVILEGED_SIGNING_PRIVATE_KEY_FILE = signingKeyPath;
 process.env.SQLITE_DB_PATH = dbPath;
 process.env.CREDENTIAL_ENCRYPTION_KEY = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 process.env.DEMO_LOGIN_ENABLED = "true";

@@ -507,7 +507,7 @@ export class AgentsController {
           createdAt: new Date().toISOString(),
         })
         .run();
-      getTerminalSessionRegistry().pushAgentOutput(sessionId, Buffer.from(dataB64, "base64"));
+      getTerminalSessionRegistry().pushAgentOutput(sessionId, Buffer.from(dataB64, "base64").toString("utf8"));
     }
     return { ok: true };
   }
@@ -521,7 +521,6 @@ export class AgentsController {
       .set({ state: "closed", endedAt: new Date().toISOString() })
       .where(and(eq(terminalSessions.id, sessionId), eq(terminalSessions.hostId, host.id)))
       .run();
-    getTerminalSessionRegistry().getSession(sessionId)?.close();
     return { ok: true };
   }
 

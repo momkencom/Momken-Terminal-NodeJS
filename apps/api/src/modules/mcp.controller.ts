@@ -60,7 +60,6 @@ import {
   recordAuditEvent,
   type RuntimeHostConfig,
 } from "../terminal-engine/host-loader";
-import { getTerminalSessionRegistry } from "../terminal-engine/terminal-session-registry";
 import { AgentsService } from "./agents.service";
 import { runLocalStdioMcpRpc } from "./local-mcp.controller";
 import {
@@ -1651,7 +1650,6 @@ export class McpController {
           }
           mcpSessionOwners.delete(sessionId);
           mcpSessionCursors.delete(sessionId);
-          getTerminalSessionRegistry().getSession(sessionId)?.close();
           const { db } = getDatabase();
           db.update(terminalSessions).set({ state: "closed", endedAt: new Date().toISOString() }).where(eq(terminalSessions.id, sessionId)).run();
           rt.audit("session_close", null, { session_id: sessionId });
@@ -1745,11 +1743,7 @@ export class McpController {
           if (!row || row.state !== "active") throw new Error("active terminal session not found");
           rt.loadHost(row.hostId);
           rt.authorizeMutation("terminal_session_write", row.hostId, strArg(args, "approval_id"), { session_id: sessionId, sha256: sha256Hex(data), bytes: data.length }, { session_id: sessionId, input_bytes: data.length });
-          const active = getTerminalSessionRegistry().getSession(sessionId);
-          if (active) active.writeInput(Buffer.from(data, "utf8"));
-          else {
-            db.insert(agentTerminalIo).values({ sessionId, direction: "input", data: Buffer.from(data, "utf8").toString("base64"), createdAt: new Date().toISOString() }).run();
-          }
+          db.insert(agentTerminalIo).values({ sessionId, direction: "input", data: Buffer.from(data, "utf8").toString("base64"), createdAt: new Date().toISOString() }).run();
           rt.audit("terminal_session_write", row.hostId, { session_id: sessionId, input_bytes: data.length });
           return { status: "sent" };
         },
@@ -1796,7 +1790,6 @@ export class McpController {
           if (!row || row.state !== "active") throw new Error("active terminal session not found");
           rt.loadHost(row.hostId);
           rt.authorizeMutation("terminal_session_resize", row.hostId, strArg(args, "approval_id"), { session_id: sessionId, cols, rows }, { session_id: sessionId, cols, rows });
-          getTerminalSessionRegistry().getSession(sessionId)?.resize(cols, rows);
           db.update(terminalSessions).set({ cols, rows }).where(eq(terminalSessions.id, sessionId)).run();
           rt.audit("terminal_session_resize", row.hostId, { session_id: sessionId, cols, rows });
           return { status: "resized" };
@@ -1816,7 +1809,6 @@ export class McpController {
           if (!row) throw new Error("terminal session not found");
           rt.loadHost(row.hostId);
           rt.authorizeMutation("terminal_session_close", row.hostId, strArg(args, "approval_id"), { session_id: sessionId }, { session_id: sessionId });
-          getTerminalSessionRegistry().getSession(sessionId)?.close();
           db.update(terminalSessions).set({ state: "closed", endedAt: new Date().toISOString() }).where(eq(terminalSessions.id, sessionId)).run();
           rt.audit("terminal_session_close", row.hostId, { session_id: sessionId });
           return { status: "closed" };

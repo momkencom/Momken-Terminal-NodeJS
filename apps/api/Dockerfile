@@ -25,8 +25,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --system --gid 1001 app \
     && useradd --system --uid 1001 --gid app --home-dir /home/app --create-home app \
-    && mkdir -p /var/lib/momken-terminal /home/app/.ssh \
-    && chown -R app:app /var/lib/momken-terminal /home/app
+    && mkdir -p /var/lib/momken-terminal /home/app/.ssh /workspace/momken-health/artifacts/compose-previews \
+    && chown -R app:app /var/lib/momken-terminal /home/app /workspace/momken-health/artifacts/compose-previews
 WORKDIR /app
 COPY --from=deps --chown=app:app /app/node_modules ./node_modules
 COPY --from=deps --chown=app:app /app/package.json ./package.json

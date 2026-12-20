@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 import {
   getTerminalSessionRegistry,
@@ -7,7 +8,7 @@ import {
 } from "../src/terminal-engine/terminal-session-registry";
 
 test("agent terminal registry retains bounded text output and exposes no local PTY handle", () => {
-  const sessionId = `registry-test-${crypto.randomUUID()}`;
+  const sessionId = `registry-test-${randomUUID()}`;
   registerAgentSession(sessionId);
   const registry = getTerminalSessionRegistry();
 

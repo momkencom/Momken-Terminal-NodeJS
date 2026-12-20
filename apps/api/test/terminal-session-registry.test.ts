@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { test } from "node:test";
+// @ts-expect-error Compiled JS output has declarations disabled.
 import {
   getTerminalSessionRegistry,
   readOutputSince,

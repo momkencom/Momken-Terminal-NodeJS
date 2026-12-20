@@ -29,7 +29,7 @@ type SignRequestInput = {
 type Signer = {
   keyId: string;
   publicKeyRaw: Buffer;
-  signRequest(input: SignRequestInput): { envelope: Record<string, unknown> & { signature: string } };
+  signRequest(input: SignRequestInput): { request_id: string; key_id: string; envelope: Record<string, unknown> & { signature: string } };
 };
 
 export const PRIVILEGED_OPERATIONS: Record<string, PrivilegedOperation> = {
@@ -150,7 +150,7 @@ export function getPrivilegedSigner(): Signer {
           Buffer.from(JSON.stringify(unsigned), "utf8"),
           privateKey,
         ).toString("base64url");
-        return { envelope: { ...unsigned, signature } };
+        return { request_id: unsigned.request_id, key_id: keyId, envelope: { ...unsigned, signature } };
       },
     };
     return cachedSigner;

@@ -3,11 +3,11 @@ set -Eeuo pipefail
 
 ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 OUTPUT_FILE="${1:-$ROOT_DIR/.env.coolify}"
-PUBLIC_ORIGIN="https://terminal.momken.com"
+PUBLIC_ORIGIN="https://termi.dev.momken.com"
 
 if [[ -e "$OUTPUT_FILE" ]]; then
-  printf 'Refusing to overwrite existing secrets file: %s\n' "$OUTPUT_FILE" >&2
-  printf 'Back it up or choose another output path. This prevents accidental secret rotation.\n' >&2
+  printf 'Refusing to overwrite existing secrets file: %s\\n' "$OUTPUT_FILE" >&2
+  printf 'Back it up or choose another output path. This prevents accidental secret rotation.\\n' >&2
   exit 1
 fi
 
@@ -34,8 +34,8 @@ REGISTRATION_MODE=closed
 EOF
 
 chmod 600 "$OUTPUT_FILE"
-printf 'Generated Coolify environment file: %s\n' "$OUTPUT_FILE"
-printf 'MCP_PUBLIC_ORIGIN: %s\n' "$PUBLIC_ORIGIN"
-printf 'Generated 64-character hex values for the encryption key and admin credentials.\n'
-printf 'Configure GHCR pull credentials in Coolify if these container packages are private.\n'
-printf 'Copy values into the Coolify resource Environment Variables; do not commit this file.\n'
+printf 'Generated Coolify environment file: %s\\n' "$OUTPUT_FILE"
+printf 'MCP_PUBLIC_ORIGIN: %s\\n' "$PUBLIC_ORIGIN"
+printf 'Generated 64-character hex values for the encryption key and admin credentials.\\n'
+printf 'Configure GHCR pull credentials in Coolify if these container packages are private.\\n'
+printf 'Copy values into the Coolify resource Environment Variables; do not commit this file.\\n'

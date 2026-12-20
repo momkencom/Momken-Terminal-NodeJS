@@ -30,6 +30,7 @@ export function getTerminalSessionRegistry() {
   return {
     register: registerAgentSession,
     push: pushAgentOutput,
+    pushAgentOutput,
     read: readOutputSince,
     getSession: (_sessionId: string): undefined => undefined,
   };

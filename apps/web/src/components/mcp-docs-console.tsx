@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useMemo, useState } from "react";
+import { useHydrated } from "@/lib/theme-hydration";
 import {
   ArrowLeft,
   CheckCircle2,
@@ -65,18 +66,18 @@ type DiscoveryState = {
 const REFERENCE_SCOPES = [
   {
     scope: "read",
-    en: "List devices, read files, inspect Docker/systemd/processes, view metrics and alert history.",
-    ar: "استعراض الأجهزة، قراءة الملفات، فحص Docker وsystemd والعمليات، ومراقبة المؤشرات والتنبيهات.",
+    en: "List devices, read remote files, view CPU/memory metrics and alert history.",
+    ar: "استعراض الأجهزة، قراءة الملفات البعيدة، ومراقبة مؤشرات المعالج والذاكرة والتنبيهات.",
   },
   {
     scope: "write",
-    en: "Create or delete hosts, write/upload/rename/delete remote files, create directories.",
-    ar: "إنشاء أو حذف الأجهزة، كتابة ورفع وإعادة تسمية وحذف الملفات، وإنشاء المجلدات.",
+    en: "Delete devices, write/upload/rename/delete remote files, create directories over Agent.",
+    ar: "حذف الأجهزة، كتابة ورفع وإعادة تسمية وحذف الملفات البعيدة، وإنشاء المجلدات عبر العميل.",
   },
   {
     scope: "exec",
-    en: "Run commands, manage Docker/systemd actions, start/stop jobs, and invoke local MCP tools.",
-    ar: "تنفيذ الأوامر، إدارة إجراءات Docker وsystemd، تشغيل/إيقاف المهام، واستدعاء أدوات MCP المحلية.",
+    en: "Run bounded commands over Connector Agent, start/stop jobs, and invoke local MCP tools.",
+    ar: "تنفيذ الأوامر عبر Connector Agent، تشغيل/إيقاف المهام، واستدعاء أدوات MCP المحلية.",
   },
 ] as const;
 
@@ -86,12 +87,10 @@ const KNOWN_TOOL_CATEGORIES = [
     arGroup: "الأجهزة والمراقبة",
     tools: [
       { name: "list_devices", scope: "read" },
-      { name: "device_diagnostics", scope: "read" },
       { name: "system_metrics", scope: "read" },
       { name: "monitoring_snapshot", scope: "read" },
       { name: "monitoring_history", scope: "read" },
       { name: "resource_alerts", scope: "read" },
-      { name: "host_create", scope: "write" },
       { name: "host_delete", scope: "write" },
     ],
   },
@@ -99,11 +98,13 @@ const KNOWN_TOOL_CATEGORIES = [
     group: "Files & Transfers",
     arGroup: "الملفات والنقل",
     tools: [
+      { name: "list_files", scope: "read" },
+      { name: "read_file", scope: "read" },
       { name: "write_file", scope: "write" },
       { name: "upload_file", scope: "write" },
-      { name: "sftp_mkdir", scope: "write" },
-      { name: "sftp_rename", scope: "write" },
-      { name: "sftp_delete", scope: "write" },
+      { name: "make_directory", scope: "write" },
+      { name: "rename_file", scope: "write" },
+      { name: "delete_file", scope: "write" },
       { name: "download_link_create", scope: "read" },
     ],
   },
@@ -111,17 +112,7 @@ const KNOWN_TOOL_CATEGORIES = [
     group: "Operations & Jobs",
     arGroup: "العمليات والمهام",
     tools: [
-      { name: "process_list", scope: "read" },
-      { name: "docker_list", scope: "read" },
-      { name: "docker_inspect", scope: "read" },
-      { name: "docker_logs", scope: "read" },
-      { name: "docker_container_action", scope: "exec" },
-      { name: "systemd_services", scope: "read" },
-      { name: "systemd_service_show", scope: "read" },
-      { name: "systemd_service_logs", scope: "read" },
-      { name: "systemd_service_action", scope: "exec" },
       { name: "run_command", scope: "exec" },
-      { name: "ssh_exec_many", scope: "exec" },
       { name: "job_start", scope: "exec" },
       { name: "job_list", scope: "read" },
       { name: "job_status", scope: "read" },
@@ -137,6 +128,29 @@ const KNOWN_TOOL_CATEGORIES = [
       { name: "local_mcp_server_tools_list", scope: "read" },
       { name: "local_mcp_server_tools_refresh", scope: "read" },
       { name: "local_mcp_tool_call", scope: "exec" },
+    ],
+  },
+  {
+    group: "Platform, Marketplace & Gateway",
+    arGroup: "المنصة والمتجر والبوابة",
+    tools: [
+      { name: "fleet_overview", scope: "read" },
+      { name: "device_alerts_list", scope: "read" },
+      { name: "device_alert_acknowledge", scope: "write" },
+      { name: "device_alert_resolve", scope: "write" },
+      { name: "marketplace_list_apps", scope: "read" },
+      { name: "marketplace_app_inspect", scope: "read" },
+      { name: "oauth_connections_list", scope: "read" },
+      { name: "gateway_list", scope: "read" },
+      { name: "gateway_upstreams_list", scope: "read" },
+      { name: "gateway_policies_list", scope: "read" },
+      { name: "gateway_audit_query", scope: "read" },
+      { name: "gateway_approvals_pending", scope: "read" },
+      { name: "gateway_reset_circuit", scope: "write" },
+      { name: "billing_quota_status", scope: "read" },
+      { name: "secrets_list_metadata", scope: "read" },
+      { name: "job_templates_list", scope: "read" },
+      { name: "job_schedules_list", scope: "read" },
     ],
   },
 ] as const;
@@ -164,7 +178,8 @@ export function McpDocsConsole({ locale }: { locale: Locale }) {
   const [registering, setRegistering] = useState(false);
   const [registeredClient, setRegisteredClient] = useState<Record<string, unknown> | null>(null);
 
-  const origin = typeof window !== "undefined" ? window.location.origin : "";
+  const hydrated = useHydrated();
+  const origin = hydrated ? window.location.origin : "";
 
   const filteredLiveTools = useMemo(() => {
     const q = toolFilter.trim().toLowerCase();

@@ -7,14 +7,9 @@ import {
   AlertTriangle,
   ArrowUpLeft,
   ArrowUpRight,
-  Boxes,
-  Cpu,
-  Database,
-  Globe,
   HardDrive,
   MemoryStick,
-  Rocket,
-  ServerCog,
+  Server,
   SlidersHorizontal,
   TerminalSquare,
 } from "lucide-react";
@@ -206,50 +201,14 @@ export function DeviceOverviewView() {
     {
       id: "control" as const,
       icon: SlidersHorizontal,
-      title: ar ? "التحكم وإدارة الجهاز" : "Device control & trust",
-      desc: ar ? "تعديل الاسم، بصمة SSH، السياسات، إعادة التشغيل" : "Rename, SSH trust, policy & reboot",
-    },
-    {
-      id: "docker" as const,
-      icon: Boxes,
-      title: "Docker",
-      desc: ar ? "الحاويات، السجلات، الفحص وإدارة التشغيل" : "Containers, logs, inspect & lifecycle",
-    },
-    {
-      id: "processes" as const,
-      icon: Cpu,
-      title: ar ? "العمليات النشطة" : "Processes",
-      desc: ar ? "مراقبة المعالج والذاكرة وإرسال الإشارات" : "Live process table & signal controls",
-    },
-    {
-      id: "systemctl" as const,
-      icon: ServerCog,
-      title: "Systemctl",
-      desc: ar ? "وحدات systemd وسجلات journalctl" : "Systemd units, status & journal logs",
-    },
-    {
-      id: "nginx" as const,
-      icon: Globe,
-      title: "Nginx",
-      desc: ar ? "المواقع، فحص التهيئة، إعادة التحميل" : "Virtual hosts, nginx -t & safe reload",
-    },
-    {
-      id: "coolify" as const,
-      icon: Rocket,
-      title: "Coolify",
-      desc: ar ? "حزمة Coolify والتطبيقات المدارة" : "Core stack, Traefik proxy & apps",
-    },
-    {
-      id: "databases" as const,
-      icon: Database,
-      title: ar ? "قواعد البيانات" : "Databases",
-      desc: ar ? "حاويات قواعد البيانات المكتشفة" : "Detected database services",
+      title: ar ? "التحكم وإدارة الجهاز" : "Device control & policy",
+      desc: ar ? "تعديل الاسم، سياسات العميل، إعادة التشغيل" : "Agent config, privileged policy & reboot",
     },
     {
       id: "jobs" as const,
       icon: TerminalSquare,
       title: ar ? "المهام والتنبيهات" : "Jobs & Alerts",
-      desc: ar ? "تنفيذ أوامر عن بُعد وحقن الأسرار" : "Background jobs & alert history",
+      desc: ar ? "تنفيذ أوامر عن بُعد ومتابعة التنبيهات" : "Background jobs & alert history",
     },
   ];
 
@@ -386,12 +345,10 @@ export function DeviceOverviewView() {
                 icon: Activity,
               },
               {
-                label: ar ? "الحاويات والخدمات" : "Containers & units",
-                value: `${snapshot.containers.length} / ${snapshot.services?.length ?? 0}`,
-                detail: ar
-                  ? "حاويات Docker · وحدات systemd"
-                  : "Docker containers · systemd units",
-                icon: Boxes,
+                label: ar ? "مدة تشغيل النظام" : "System uptime",
+                value: `${Math.floor(snapshot.metrics.uptime_seconds / 3600)}h ${Math.floor((snapshot.metrics.uptime_seconds % 3600) / 60)}m`,
+                detail: `${snapshot.metrics.os} · ${snapshot.metrics.kernel}`,
+                icon: Server,
               },
             ].map((item) => {
               const Icon = item.icon;
@@ -434,12 +391,12 @@ export function DeviceOverviewView() {
             </CardHeader>
             <CardContent className="grid gap-3 text-sm sm:grid-cols-2 lg:grid-cols-4">
               <div>
-                <p className="text-xs text-muted-foreground">{ar ? "العمليات" : "Processes"}</p>
-                <p className="font-semibold tabular-nums">{snapshot.processes.length}</p>
+                <p className="text-xs text-muted-foreground">{ar ? "نوع الاتصال" : "Transport"}</p>
+                <p className="font-semibold">{ar ? "عميل Connector Agent" : "Outbound Connector Agent"}</p>
               </div>
               <div>
-                <p className="text-xs text-muted-foreground">{ar ? "الحاويات" : "Containers"}</p>
-                <p className="font-semibold tabular-nums">{snapshot.containers.length}</p>
+                <p className="text-xs text-muted-foreground">{ar ? "حالة الاتصال" : "Status"}</p>
+                <p className="font-semibold text-emerald-600 dark:text-emerald-400">{ar ? "نشط ومتصل" : "Online & Healthy"}</p>
               </div>
               <div>
                 <p className="text-xs text-muted-foreground">{ar ? "مدة التشغيل" : "Uptime"}</p>

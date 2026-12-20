@@ -4,8 +4,14 @@ import { isPrivateOrReservedIp } from "./webhooks.service";
 
 export type GatewayDefaultPolicy = "allow" | "deny" | "require_approval";
 export type GatewayPolicyEffect = "allow" | "deny" | "require_approval";
-export type UpstreamTransport = "streamable_http" | "local_stdio" | "builtin";
-export type UpstreamAuthType = "none" | "bearer" | "api_key" | "custom_headers";
+export type UpstreamTransport = "streamable_http" | "local_stdio" | "builtin" | "openapi";
+export type UpstreamAuthType =
+  | "none"
+  | "bearer"
+  | "api_key"
+  | "basic"
+  | "custom_headers"
+  | "oauth2";
 export type GatewayScope = "read" | "write" | "exec";
 
 export interface GatewayFirewallConfig {

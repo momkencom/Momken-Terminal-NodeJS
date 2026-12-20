@@ -33,12 +33,14 @@ import {
 import { randomToken, sha256Hex } from "../common/crypto";
 import { normalizeTags } from "../common/validation";
 import { recordAuditEvent } from "../terminal-engine/host-loader";
-import { getSshManager } from "../terminal-engine/ssh-manager";
+import { getTerminalSessionRegistry } from "../terminal-engine/terminal-session-registry";
 import { AgentsService } from "./agents.service";
+import { QuotaService } from "./quota.service";
 
 @Controller()
 export class AgentsController {
   private agents = new AgentsService();
+  private quota = new QuotaService();
 
   @Get("api/v1/agents/enrollments")
   @UseGuards(SessionAuthGuard)
@@ -120,6 +122,7 @@ export class AgentsController {
       if (deviceName.length < 1 || deviceName.length > 80) {
         throw new BadRequestException("Device name must be between 1 and 80 characters");
       }
+      this.quota.assertCanAddDevice(user.id);
     }
 
     const code = randomToken("mtenroll_", 24);
@@ -220,7 +223,7 @@ export class AgentsController {
       .from(hosts)
       .where(and(eq(hosts.id, id), eq(hosts.userId, user.id)))
       .get();
-    if (!host || (host.connectionType !== "agent" && host.connectionType !== "hybrid")) {
+    if (!host || host.connectionType !== "agent") {
       throw new NotFoundException("Enrolled Agent device not found");
     }
 
@@ -296,31 +299,18 @@ export class AgentsController {
       .from(hosts)
       .where(and(eq(hosts.id, id), eq(hosts.userId, user.id)))
       .get();
-    if (!host || (host.connectionType !== "agent" && host.connectionType !== "hybrid")) {
+    if (!host || host.connectionType !== "agent") {
       throw new NotFoundException("Enrolled Agent device not found");
     }
 
-    if (host.connectionType === "hybrid") {
-      db.update(hosts)
-        .set({
-          connectionType: "ssh",
-          agentTokenHash: null,
-          agentLastSeenAt: null,
-          agentVersion: null,
-          updatedAt: new Date().toISOString(),
-        })
-        .where(and(eq(hosts.id, id), eq(hosts.userId, user.id)))
-        .run();
-    } else {
-      db.delete(hosts).where(and(eq(hosts.id, id), eq(hosts.userId, user.id))).run();
-    }
+    db.delete(hosts).where(and(eq(hosts.id, id), eq(hosts.userId, user.id))).run();
 
     recordAuditEvent({
       userId: user.id,
       action: "agent.revoked",
       resourceType: "host",
       resourceId: id,
-      metadata: { ssh_preserved: host.connectionType === "hybrid" },
+      metadata: {},
     });
     return { status: "revoked" };
   }
@@ -364,7 +354,7 @@ export class AgentsController {
       if (!existingHost) throw new NotFoundException("Linked device not found");
       db.update(hosts)
         .set({
-          connectionType: existingHost.authType === "agent" ? "agent" : "hybrid",
+          connectionType: "agent",
           folderId: enrollment.folderId ?? existingHost.folderId ?? null,
           tags:
             enrollmentTags.length > 0
@@ -517,7 +507,7 @@ export class AgentsController {
           createdAt: new Date().toISOString(),
         })
         .run();
-      getSshManager().pushAgentOutput(sessionId, Buffer.from(dataB64, "base64"));
+      getTerminalSessionRegistry().pushAgentOutput(sessionId, Buffer.from(dataB64, "base64"));
     }
     return { ok: true };
   }
@@ -531,7 +521,7 @@ export class AgentsController {
       .set({ state: "closed", endedAt: new Date().toISOString() })
       .where(and(eq(terminalSessions.id, sessionId), eq(terminalSessions.hostId, host.id)))
       .run();
-    getSshManager().getSession(sessionId)?.close();
+    getTerminalSessionRegistry().getSession(sessionId)?.close();
     return { ok: true };
   }
 

@@ -9,9 +9,9 @@ import {
 } from "./workspace-navigation.ts";
 
 const items = [
-  { id: "hosts", label: "Devices", keywords: ["servers", "ssh"] },
+  { id: "hosts", label: "Devices", keywords: ["servers", "connector"] },
   { id: "terminal", label: "Terminal", keywords: ["shell", "pty"] },
-  { id: "files", label: "Files", keywords: ["sftp", "browser"] },
+  { id: "files", label: "Files", keywords: ["explorer", "browser"] },
   { id: "agents", label: "AI agents & MCP", keywords: ["oauth", "tokens"] },
 ] as const;
 
@@ -22,7 +22,7 @@ test("workspace navigation resolves only supported destinations", () => {
 
 test("workspace navigation searches labels and keywords without case sensitivity", () => {
   assert.deepEqual(
-    filterWorkspaceItems(items, "SFTP").map((item) => item.id),
+    filterWorkspaceItems(items, "EXPLORER").map((item) => item.id),
     ["files"],
   );
   assert.deepEqual(filterWorkspaceItems(items, "  "), items);
@@ -37,27 +37,22 @@ test("primary workspace navigation focuses on Agent and infrastructure operation
     "files",
     "agents",
     "gateway",
+    "marketplace",
     "fleet",
     "alerts",
     "device",
     "control",
-    "docker",
-    "processes",
-    "systemctl",
-    "nginx",
-    "coolify",
-    "databases",
     "jobs",
     "secrets",
     "environment",
     "audit",
     "settings",
+    "billing",
+    "admin",
   ]);
   assert.equal(primaryWorkspaceSections.includes("terminal" as never), true);
   assert.equal(primaryWorkspaceSections.includes("files" as never), true);
 });
-
-
 
 test("resolves a valid workspace section from a deep link", () => {
   assert.equal(getWorkspaceSectionFromSearch("?section=settings"), "settings");
@@ -69,10 +64,9 @@ test("resolves a valid workspace section from a deep link", () => {
 });
 
 test("ignores unknown workspace section deep links", () => {
-  assert.equal(getWorkspaceSectionFromSearch("?section=admin"), undefined);
+  assert.equal(getWorkspaceSectionFromSearch("?section=unknown_sec"), undefined);
   assert.equal(getWorkspaceSectionFromSearch(""), undefined);
 });
-
 
 test("secrets and environment are valid deep-linked workspace destinations", async () => {
   const { primaryWorkspaceSections } = await import("./workspace-navigation.ts");
@@ -89,13 +83,9 @@ test("workspace destinations have stable shareable paths", () => {
   assert.equal(workspaceRouteBySection.files, "/files");
   assert.equal(workspaceRouteBySection.secrets, "/security/secrets");
   assert.equal(workspaceRouteBySection.audit, "/security/audit");
-  assert.equal(workspaceRouteBySection.docker, "/operations/docker");
   assert.equal(workspaceRouteBySection.fleet, "/operations/fleet");
   assert.equal(workspaceRouteBySection.alerts, "/operations/alerts");
   assert.equal(workspaceRouteBySection.control, "/operations/control");
-  assert.equal(workspaceRouteBySection.systemctl, "/operations/systemctl");
-  assert.equal(workspaceRouteBySection.nginx, "/operations/nginx");
-  assert.equal(workspaceRouteBySection.coolify, "/operations/coolify");
   assert.equal(workspaceRouteBySection.jobs, "/operations/jobs");
   assert.equal(getWorkspaceSectionFromURL("/devices", ""), "hosts");
   assert.equal(getWorkspaceSectionFromURL("/agents/gateway", ""), "gateway");
@@ -105,10 +95,6 @@ test("workspace destinations have stable shareable paths", () => {
   assert.equal(getWorkspaceSectionFromURL("/security/audit", ""), "audit");
   assert.equal(getWorkspaceSectionFromURL("/operations/fleet", ""), "fleet");
   assert.equal(getWorkspaceSectionFromURL("/operations/alerts", ""), "alerts");
-  assert.equal(getWorkspaceSectionFromURL("/operations/processes", ""), "processes");
-  assert.equal(getWorkspaceSectionFromURL("/operations/nginx", ""), "nginx");
-  assert.equal(getWorkspaceSectionFromURL("/operations/coolify", ""), "coolify");
-  assert.equal(getWorkspaceSectionFromURL("/operations/systemctl", ""), "systemctl");
   assert.equal(getWorkspaceSectionFromURL("/operations/control", ""), "control");
 });
 

@@ -3,9 +3,8 @@ import { Injectable, OnModuleDestroy, OnModuleInit } from "@nestjs/common";
 import { eq } from "drizzle-orm";
 import { getDatabase } from "../db";
 import { jobSchedules, remoteJobs, users } from "../db/schema";
-import { loadOwnedHostConfig, recordAuditEvent, selectDeviceChannel } from "../terminal-engine/host-loader";
-import { getSshManager } from "../terminal-engine/ssh-manager";
-import { AgentsService, shouldFallbackToSSH } from "./agents.service";
+import { loadOwnedHostConfig, recordAuditEvent } from "../terminal-engine/host-loader";
+import { AgentsService } from "./agents.service";
 import { MonitoringService } from "./monitoring.service";
 import { computeNextRunAt, getMonitoringSettings, type CadenceType } from "./scheduler";
 
@@ -133,42 +132,14 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
 
       void (async () => {
         try {
-          const channel = selectDeviceChannel(host);
-          let output = "";
-          let exitCode = 0;
-
-          if (channel === "agent") {
-            try {
-              const res = await this.agents.runAgentCommand(
-                host.id,
-                schedule.userId,
-                schedule.command,
-                schedule.timeoutSeconds * 1000,
-              );
-              output = res.output;
-              exitCode = res.exitCode;
-            } catch (err) {
-              if (shouldFallbackToSSH(err) && host.connectionType === "hybrid") {
-                const sshRes = await getSshManager().runCommand(
-                  host,
-                  schedule.command,
-                  schedule.timeoutSeconds * 1000,
-                );
-                output = sshRes.output;
-                exitCode = sshRes.exitCode;
-              } else {
-                throw err;
-              }
-            }
-          } else {
-            const sshRes = await getSshManager().runCommand(
-              host,
-              schedule.command,
-              schedule.timeoutSeconds * 1000,
-            );
-            output = sshRes.output;
-            exitCode = sshRes.exitCode;
-          }
+          const res = await this.agents.runAgentCommand(
+            host.id,
+            schedule.userId,
+            schedule.command,
+            schedule.timeoutSeconds * 1000,
+          );
+          const output = res.output;
+          const exitCode = res.exitCode;
 
           db.update(remoteJobs)
             .set({

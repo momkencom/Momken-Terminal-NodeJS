@@ -656,11 +656,10 @@ export function MCPTokenManager({ locale }: { locale: "ar" | "en" }) {
               >
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="font-medium">
-                    {approval.tool.startsWith("sftp_") ||
-                    approval.tool === "write_file"
+                    {["write_file", "upload_file", "delete_file", "rename_file", "make_directory"].includes(approval.tool)
                       ? ar
                         ? "عملية ملفات"
-                        : "SFTP operation"
+                        : "File operation"
                       : ar
                         ? "تنفيذ أمر"
                         : "Run command"}

@@ -12,10 +12,6 @@ export class AgentOfflineError extends Error {
   }
 }
 
-export function shouldFallbackToSSH(err: unknown): boolean {
-  return err instanceof AgentOfflineError;
-}
-
 @Injectable()
 export class AgentsService {
   authenticateAgent(authHeader: string | undefined): typeof hosts.$inferSelect | null {
@@ -61,7 +57,7 @@ export class AgentsService {
       .get();
 
     if (!host) throw new Error("device not found");
-    if (host.connectionType !== "agent" && host.connectionType !== "hybrid") {
+    if (host.connectionType !== "agent") {
       throw new AgentOfflineError("device does not have an enrolled Agent");
     }
     const lastSeen = host.agentLastSeenAt ? Date.parse(host.agentLastSeenAt) : 0;

@@ -4,8 +4,8 @@ import { resolveMarketingLocale, type MarketingSearchParams } from "@/lib/market
 import Link from "next/link";
 import {
   Activity, ArrowDown, ArrowLeft, ArrowUpRight, BellRing, Bot, Check, ChevronDown,
-  Command, Folder, GitBranch, KeyRound, LockKeyhole, Network, Radio,
-  Radar, Server, ShieldCheck, Terminal, Workflow,
+  Command, Folder, GitBranch, LockKeyhole, Network, Radio,
+  Server, ShieldCheck, Terminal, Workflow,
 } from "lucide-react";
 import {
   MarketingBackground,
@@ -45,14 +45,12 @@ const contentByLocale = {
     ctaText: "Bring your devices, terminal, files, and AI workflows into one focused workspace.",
     create: "Create your account",
     features: [
-      ["Devices", "One inventory for Agent and SSH connections, with real-time CPU/memory charts and channel health.", Server],
-      ["Terminal", "First-class multi-tab interactive sessions with reconnect, fullscreen toggle, history, and port forwarding.", Terminal],
+      ["Devices", "Manage infrastructure via outbound Connector Agent with real-time CPU/memory charts and health.", Server],
+      ["Terminal", "First-class multi-tab interactive sessions over outbound Agent with reconnect, fullscreen, and history.", Terminal],
       ["Files & Editor", "Full remote file manager with preview, transfer, text editing, version checks, and backups.", Folder],
-      ["Proxy Hub & Nginx", "Auto-discover listening ports and containers on a host and generate validated Nginx proxy snippets.", Radar],
-      ["Webhook Alerts", "Dispatch signed alerts on CPU, memory, disk, or load thresholds with encrypted secrets and SSRF protection.", BellRing],
-      ["AI Agents & MCP", "Connect MCP clients via Streamable HTTP and OAuth2 PKCE with scoped tools, approvals, and live testing.", Bot],
-      ["Service Operations", "Dedicated views for Docker containers, Linux processes, systemctl units, Nginx, and Coolify.", Activity],
-      ["Keys & Host Trust", "Manage encrypted SSH keys and enforce strict host-key verification before connecting.", KeyRound],
+      ["Fleet & Alerts", "Fleet-wide CPU, memory, and disk telemetry with one-click alert resolution and CSV export.", BellRing],
+      ["Unified MCP Gateway", "Single /mcp control plane routing AI agents across upstream servers with OAuth2 and tool testing.", Bot],
+      ["Background Jobs", "Execute bounded remote tasks with encrypted vault secret injection and audit tracking.", Activity],
     ] as const,
     steps: [
       ["01", "Connect a device", "Enroll the outbound Agent with a short-lived code, or add a trusted SSH connection."],
@@ -97,14 +95,12 @@ const contentByLocale = {
     ctaText: "اجمع أجهزتك والطرفية والملفات وسير عمل الذكاء الاصطناعي في مساحة عمل واحدة.",
     create: "أنشئ حسابك",
     features: [
-      ["الأجهزة", "قائمة موحدة لاتصالات Agent وSSH مع رسوم بيانية فورية للمعالج والذاكرة وحالة القنوات.", Server],
-      ["الطرفية", "صفحة مستقلة متعددة التبويبات مع إعادة الاتصال ووضع ملء الشاشة والسجل وتحويل المنافذ.", Terminal],
+      ["الأجهزة", "إدارة البنية التحتية عبر Connector Agent مع رسوم بيانية فورية للمعالج والذاكرة.", Server],
+      ["الطرفية", "جلسات تفاعلية متعددة التبويبات عبر العميل الصادر مع سجل الجلسات وإعادة الاتصال.", Terminal],
       ["الملفات والمحرر", "مدير ملفات متكامل مع المعاينة والنقل وتحرير النصوص والتحقق من الإصدارات والنسخ الاحتياطية.", Folder],
-      ["Proxy Hub وNginx", "اكتشف المنافذ والحاويات النشطة تلقائياً وأنشئ إعدادات Nginx متحقق منها ضد الحقن.", Radar],
-      ["تنبيهات Webhook", "أرسل تنبيهات موقعة عند تجاوز حدود المعالج أو الذاكرة أو القرص مع تشفير الأسرار وحظر SSRF.", BellRing],
-      ["وكلاء الذكاء الاصطناعي وMCP", "اربط عملاء MCP عبر Streamable HTTP وOAuth2 PKCE مع أدوات محددة النطاق واختبار مباشر.", Bot],
-      ["إدارة الخدمات", "صفحات مستقلة لـ Docker والعمليات وخدمات systemctl وNginx وCoolify.", Activity],
-      ["المفاتيح والثقة", "أدر مفاتيح SSH المشفرة وتحقق من هوية الخادم بصرامة قبل الاتصال.", KeyRound],
+      ["الأسطول والتنبيهات", "مراقبة شاملة للأسطول مع حل التنبيهات بنقرة واحدة وتصدير التقارير بصيغة CSV.", BellRing],
+      ["بوابة MCP الموحدة", "نقطة تحكم موحدة /mcp لتوجيه وكلاء الذكاء الاصطناعي مع تفويض OAuth2 واختبار الأدوات.", Bot],
+      ["المهام الخلفية", "تشغيل مهام عن بُعد مع حقن الأسرار المشفرة ومتابعة سجلات التدقيق والتنفيذ.", Activity],
     ] as const,
     steps: [
       ["٠١", "اربط جهازاً", "سجّل Agent باستخدام رمز مؤقت، أو أضف اتصال SSH موثوقاً."],
@@ -150,7 +146,7 @@ function ProductPreview({ ar }: { ar: boolean }) {
           <div className="grid grid-cols-2 gap-2 sm:gap-3">{stats.map(([label, value, sub]) => <div key={label} className="rounded-xl border border-slate-800 bg-slate-900/60 p-3"><div className="text-[9px] text-slate-400">{label}</div><div className="mt-1 text-xl font-semibold tabular-nums text-white">{value}</div><div className="text-[9px] text-slate-500">{sub}</div></div>)}</div>
           <div className="mt-4 rounded-xl border border-slate-800 bg-[#060a14] p-3 sm:p-4">
             <div className="mb-3 flex items-center justify-between"><span className="text-[10px] text-slate-400">{ar ? "معاينة طرفية" : "TERMINAL PREVIEW"}</span><span className="text-[9px] font-medium text-sky-400">AGENT · EXAMPLE</span></div>
-            <div className="space-y-2 font-mono text-[9px] leading-relaxed sm:text-[11px]" dir="ltr"><div className="text-slate-400">root@example-node-01 <span className="text-sky-400">~</span></div><div><span className="text-sky-400">$</span> <span className="text-slate-100">uptime</span></div><div className="text-slate-400">06:42:11 up 18 days, 4:23, 2 users</div><div><span className="text-sky-400">$</span> <span className="text-slate-100">docker ps --format &quot;table NAMES&quot;</span></div><div className="text-slate-400">api · web · postgres · worker</div><div className="flex items-center gap-2 text-sky-400">$ <i className="h-3 w-[6px] bg-sky-400" /></div></div>
+            <div className="space-y-2 font-mono text-[9px] leading-relaxed sm:text-[11px]" dir="ltr"><div className="text-slate-400">root@example-node-01 <span className="text-sky-400">~</span></div><div><span className="text-sky-400">$</span> <span className="text-slate-100">uptime</span></div><div className="text-slate-400">06:42:11 up 18 days, 4:23, 2 users</div><div><span className="text-sky-400">$</span> <span className="text-slate-100">uname -a</span></div><div className="text-slate-400">Linux example-node-01 6.1.0-28-amd64 x86_64</div><div className="flex items-center gap-2 text-sky-400">$ <i className="h-3 w-[6px] bg-sky-400" /></div></div>
           </div>
           <div className="mt-3 flex items-center gap-2 text-[9px] text-slate-400"><ShieldCheck size={12} className="text-emerald-400" />{ar ? "بيانات تجريبية · معاينة توضيحية للواجهة" : "SAMPLE DATA · ILLUSTRATIVE INTERFACE"}</div>
         </div>

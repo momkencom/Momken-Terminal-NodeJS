@@ -43,7 +43,7 @@ type PrivilegedAuditRow = {
   created_at: string;
 };
 
-const ALL_PRIVILEGED_OPS = ["systemd.unit.restart", "agent.config.update"] as const;
+const ALL_PRIVILEGED_OPS = ["agent.config.update"] as const;
 
 export function DeviceControlView() {
   const { locale } = useLocale();
@@ -251,9 +251,7 @@ export function DeviceControlView() {
                   <div>
                     <p className="text-muted-foreground">{ar ? "العنوان" : "Endpoint"}</p>
                     <p className="font-mono font-medium tabular-nums">
-                      {selectedHost.connection_type === "agent"
-                        ? "Outbound Agent"
-                        : `${selectedHost.hostname}:${selectedHost.port}`}
+                      Outbound Agent
                     </p>
                   </div>
                   <div>

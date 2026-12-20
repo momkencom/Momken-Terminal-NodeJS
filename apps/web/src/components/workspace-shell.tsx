@@ -5,26 +5,23 @@ import { usePathname } from "next/navigation";
 import {
   Activity,
   BellRing,
-  Boxes,
   ChevronDown,
   Cloud,
   Command,
-  Cpu,
-  Database,
+  CreditCard,
   Folder,
-  Globe,
   Globe2,
   KeyRound,
   LayoutGrid,
   Moon,
   Network,
-  Rocket,
   Server,
-  ServerCog,
   Settings,
+  Shield,
   ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
+  Store,
   Sun,
   Terminal,
   TerminalSquare,
@@ -110,38 +107,31 @@ const shellCopy: Record<
     titles: {
       connect: "Connect Agent",
       hosts: "Devices",
-      terminal: "Terminal",
-      files: "Files Manager",
       agents: "MCP access",
       gateway: "MCP Gateway",
+      marketplace: "Marketplace",
       fleet: "Fleet overview",
       alerts: "Alerts center",
       device: "Device overview",
       control: "Device control",
-      docker: "Docker",
-      processes: "Processes",
-      systemctl: "Systemctl",
-      nginx: "Nginx",
-      coolify: "Coolify",
-      databases: "Databases",
       jobs: "Jobs & Alerts",
       secrets: "Secrets Vault",
       environment: "Environment Variables",
       audit: "Audit Log",
       settings: "Settings",
+      billing: "Billing & Quotas",
+      admin: "Admin Console",
     },
     descriptions: {
       connect:
         "Enroll a device with Connector Agent and track registration and connectivity in one place.",
       hosts: "Devices connected and managed via Connector Agent.",
-      terminal:
-        "Interactive multi-tab shell over outbound Connector Agent with session history and tunnels.",
-      files:
-        "Browse, edit, upload, download, and manage remote files over outbound Connector Agent.",
       agents:
         "Manage MCP access, local integrations and the tool permissions available to agents.",
       gateway:
         "Single control layer routing AI agent calls across upstream MCP servers with encrypted auth, access policies, and unified audit logs.",
+      marketplace:
+        "Discover, scan, and bind external MCP servers and OpenAPI REST APIs into your unified MCP Gateway with one click.",
       fleet:
         "Real-time CPU, memory, disk, Agent health, and active alerts across all devices.",
       alerts:
@@ -150,18 +140,6 @@ const shellCopy: Record<
         "Real-time CPU and memory utilization, host identity and active resource alerts.",
       control:
         "Manage host identity, Connector Agent status, alert thresholds, privileged policy and guarded power actions.",
-      docker:
-        "Inspect containers and images, view live logs and perform authorized lifecycle actions.",
-      processes:
-        "Inspect active OS processes sorted by resource usage and send safe signals when needed.",
-      systemctl:
-        "Monitor systemd service units, inspect unit properties, read journalctl logs and control services.",
-      nginx:
-        "Inspect Nginx virtual hosts, discover listening services, run syntax checks and reload safely.",
-      coolify:
-        "Monitor Coolify core stack, Traefik proxy and managed application containers.",
-      databases:
-        "Review database services discovered through containers; this is not a SQL editor.",
       jobs:
         "Execute bounded remote commands with Vault secret injection and review resource alert history.",
       secrets:
@@ -169,9 +147,13 @@ const shellCopy: Record<
       environment:
         "Organize environment variables and bind them to their authorized scope.",
       audit:
-        "Search and export host operations, alerts, webhook deliveries, and Proxy Hub deploys.",
+        "Search and export host operations, alerts, and webhook deliveries.",
       settings:
         "Manage account, alert thresholds, webhook alerts, email delivery, workspace preferences and connected applications.",
+      billing:
+        "Track plan usage limits, review 7-day MCP traffic, compare plans, and manage connected official OAuth accounts.",
+      admin:
+        "Govern platform users, subscription plans, marketplace catalog, OAuth providers, and active account connections.",
     },
     groups: {
       WORKSPACE: "Workspace",
@@ -194,8 +176,6 @@ const shellCopy: Record<
     mobileNav: {
       hosts: "Devices",
       connect: "Connect",
-      terminal: "Terminal",
-      files: "Files",
       settings: "Settings",
     },
   },
@@ -203,38 +183,31 @@ const shellCopy: Record<
     titles: {
       connect: "ربط Agent",
       hosts: "الأجهزة",
-      terminal: "الطرفية",
-      files: "مدير الملفات",
       agents: "وصول MCP",
       gateway: "بوابة MCP الموحدة",
+      marketplace: "متجر التطبيقات",
       fleet: "نظرة عامة على الأسطول",
       alerts: "مركز التنبيهات",
       device: "نظرة عامة على الجهاز",
       control: "التحكم وإدارة الجهاز",
-      docker: "حاويات Docker",
-      processes: "العمليات النشطة",
-      systemctl: "خدمات Systemctl",
-      nginx: "خادم Nginx",
-      coolify: "منصة Coolify",
-      databases: "قواعد البيانات",
       jobs: "المهام والتنبيهات",
       secrets: "خزنة الأسرار",
       environment: "متغيرات البيئة",
       audit: "سجل التدقيق",
       settings: "الإعدادات",
+      billing: "الفوترة والباقات",
+      admin: "لوحة الإدارة",
     },
     descriptions: {
       connect:
         "اربط جهازاً عبر Connector Agent، وتابع حالة التسجيل والاتصال من مكان واحد.",
       hosts: "الأجهزة المرتبطة والمدارة عبر Connector Agent.",
-      terminal:
-        "طرفية تفاعلية متعددة التبويبات عبر Connector Agent مع سجل الجلسات وتحويل المنافذ.",
-      files:
-        "تصفح وتحرير ورفع وتنزيل وإدارة الملفات البعيدة عبر Connector Agent.",
       agents:
         "إدارة وصول MCP والتكاملات المحلية وصلاحيات الأدوات المتاحة للوكلاء.",
       gateway:
         "نقطة تحكم موحدة لتوجيه استدعاءات وكلاء الذكاء الاصطناعي عبر خوادم MCP مع حقن الاعتمادات، وسياسات الوصول، وسجل تدقيق موحد.",
+      marketplace:
+        "اكتشف وافحص واربط خوادم MCP وواجهات OpenAPI/REST الخارجية ببوابة MCP الموحدة بنقرة واحدة.",
       fleet:
         "استهلاك المعالج والذاكرة والقرص وحالة Connector Agent والتنبيهات النشطة لجميع الأجهزة.",
       alerts:
@@ -242,25 +215,19 @@ const shellCopy: Record<
       device: "استهلاك المعالج والذاكرة في الوقت الفعلي وهوية الجهاز والتنبيهات النشطة.",
       control:
         "إدارة هوية الجهاز وحالة Connector Agent وحدود التنبيهات والسياسات المميزة وإجراءات الطاقة المحمية.",
-      docker: "استعراض الحاويات والصور والسجلات وتنفيذ إجراءات التشغيل المصرّح بها.",
-      processes: "مراقبة عمليات النظام حسب استهلاك المعالج والذاكرة مع إمكانية إرسال إشارات آمنة.",
-      systemctl:
-        "مراقبة وحدات systemd وعرض خصائصها وسجلات journalctl وإدارة حالتها.",
-      nginx:
-        "استعراض مواقع Nginx واكتشاف الخدمات المستمعة وفحص الإعدادات وإعادة التحميل بأمان.",
-      coolify:
-        "مراقبة حزمة Coolify الأساسية وخادم Traefik وحاويات التطبيقات المدارة.",
-      databases:
-        "استعراض خدمات قواعد البيانات المكتشفة عبر الحاويات؛ لا تتضمن هذه الصفحة محرر SQL.",
       jobs:
         "تشغيل مهام عن بُعد مع حقن الأسرار من الخزنة ومتابعة سجل التنفيذ والتنبيهات.",
       secrets:
         "إدارة الأسرار مركزياً مع إظهار البيانات الوصفية دون كشف القيم المخزنة.",
       environment: "تنظيم متغيرات البيئة وربطها بنطاق الاستخدام المصرّح به.",
       audit:
-        "البحث والتصدير في عمليات الأجهزة والتنبيهات وتسليمات Webhook ونشر Proxy Hub.",
+        "البحث والتصدير في عمليات الأجهزة والتنبيهات وتسليمات Webhook.",
       settings:
         "إعدادات الحساب وحدود التنبيهات وتنبيهات Webhook وتفضيلات اللغة والمظهر والبريد والتطبيقات المتصلة.",
+      billing:
+        "متابعة حدود الباقة والاستهلاك الفعلي وحركة MCP خلال 7 أيام ومقارنة الباقات وإدارة الحسابات الرسمية المرتبطة.",
+      admin:
+        "إدارة مستخدمي المنصة والباقات وتطبيقات المتجر ومزودي OAuth والحسابات المتصلة وسجل التدقيق.",
     },
     groups: {
       WORKSPACE: "مساحة العمل",
@@ -283,8 +250,6 @@ const shellCopy: Record<
     mobileNav: {
       hosts: "الأجهزة",
       connect: "ربط",
-      terminal: "الطرفية",
-      files: "الملفات",
       settings: "الإعدادات",
     },
   },
@@ -299,10 +264,9 @@ const navGroups: {
     items: [
       { id: "connect", icon: Cloud },
       { id: "hosts", icon: Server },
-      { id: "terminal", icon: Terminal },
-      { id: "files", icon: Folder },
       { id: "agents", icon: Command },
       { id: "gateway", icon: Network },
+      { id: "marketplace", icon: Store },
     ],
   },
   {
@@ -312,12 +276,6 @@ const navGroups: {
       { id: "alerts", icon: BellRing },
       { id: "device", icon: Activity },
       { id: "control", icon: SlidersHorizontal },
-      { id: "docker", icon: Boxes },
-      { id: "processes", icon: Cpu },
-      { id: "systemctl", icon: ServerCog },
-      { id: "nginx", icon: Globe },
-      { id: "coolify", icon: Rocket },
-      { id: "databases", icon: Database },
       { id: "jobs", icon: TerminalSquare },
     ],
   },
@@ -331,7 +289,11 @@ const navGroups: {
   },
   {
     label: "ACCOUNT",
-    items: [{ id: "settings", icon: Settings }],
+    items: [
+      { id: "billing", icon: CreditCard },
+      { id: "settings", icon: Settings },
+      { id: "admin", icon: Shield },
+    ],
   },
 ];
 
@@ -347,6 +309,7 @@ export function WorkspaceShell({
   const { resolvedTheme, setTheme } = useTheme();
   const themeMounted = useHydrated();
   const { hosts, apiOnline, profile } = useWorkspace();
+  const isAdminUser = profile.role === "admin" || profile.role === "super_admin";
 
   const activeSection: WorkspaceSection =
     sectionOverride ?? getWorkspaceSectionFromURL(pathname, "") ?? "connect";
@@ -396,7 +359,8 @@ export function WorkspaceShell({
                   <SidebarMenu>
                     {group.items
                       .filter((item) =>
-                        primaryWorkspaceSections.includes(item.id),
+                        primaryWorkspaceSections.includes(item.id) &&
+                        (item.id !== "admin" || isAdminUser),
                       )
                       .map((item) => {
                         const Icon = item.icon;
@@ -568,9 +532,17 @@ export function WorkspaceShell({
                     </span>
                   </DropdownMenuLabel>
                   <DropdownMenuSeparator />
+                  <DropdownMenuItem render={<Link href="/settings/billing" />}>
+                    {t.titles.billing}
+                  </DropdownMenuItem>
                   <DropdownMenuItem render={<Link href="/settings" />}>
                     {t.titles.settings}
                   </DropdownMenuItem>
+                  {isAdminUser && (
+                    <DropdownMenuItem render={<Link href="/admin" />}>
+                      {t.titles.admin}
+                    </DropdownMenuItem>
+                  )}
                   <DropdownMenuItem
                     onClick={async () => {
                       await fetch("/api/v1/auth/logout", { method: "POST" });

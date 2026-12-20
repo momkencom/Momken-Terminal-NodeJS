@@ -50,18 +50,18 @@ const copy = {
     scopes: [
       {
         name: "read",
-        desc: "Discover devices, read metrics, inspect Docker containers, systemd services, processes, and browse files.",
-        tools: ["list_devices", "device_diagnostics", "system_metrics", "docker_list", "process_list", "systemd_services", "sftp_*"],
+        desc: "Discover devices, read CPU/memory telemetry, alert history, and browse remote files.",
+        tools: ["list_devices", "system_metrics", "monitoring_snapshot", "resource_alerts", "list_files", "read_file"],
       },
       {
         name: "write",
-        desc: "Modify remote files with checksum safeguards, upload files, and create single-use download links.",
-        tools: ["write_file", "upload_file", "download_link_create", "host_create", "host_delete"],
+        desc: "Modify remote files with checksum safeguards, upload files, and manage directories.",
+        tools: ["write_file", "upload_file", "download_link_create", "make_directory", "rename_file", "delete_file", "host_delete"],
       },
       {
         name: "exec",
-        desc: "Execute bounded commands, run container or service actions, and manage multi-host jobs with approval controls.",
-        tools: ["run_command", "ssh_exec_many", "docker_container_action", "systemd_service_action", "job_start", "mcp_approval_status"],
+        desc: "Execute bounded commands over Connector Agent and manage jobs with approval controls.",
+        tools: ["run_command", "job_start", "job_status", "job_stop", "mcp_approval_status"],
       },
     ],
     consoleTitle: "Test everything live in MyShell",
@@ -95,18 +95,18 @@ const copy = {
     scopes: [
       {
         name: "read",
-        desc: "استكشاف الأجهزة وقراءة القياسات وفحص Docker وخدمات systemd والعمليات وتصفح الملفات.",
-        tools: ["list_devices", "device_diagnostics", "system_metrics", "docker_list", "process_list", "systemd_services", "sftp_*"],
+        desc: "استكشاف الأجهزة وقراءة القياسات الحيوية وسجل التنبيهات وتصفح الملفات البعيدة.",
+        tools: ["list_devices", "system_metrics", "monitoring_snapshot", "resource_alerts", "list_files", "read_file"],
       },
       {
         name: "write",
-        desc: "تعديل الملفات البعيدة مع التحقق من بصمة المحتوى ورفع الملفات وإنشاء روابط تنزيل لمرة واحدة.",
-        tools: ["write_file", "upload_file", "download_link_create", "host_create", "host_delete"],
+        desc: "تعديل الملفات البعيدة مع التحقق من بصمة المحتوى ورفع الملفات وإدارة المجلدات.",
+        tools: ["write_file", "upload_file", "download_link_create", "make_directory", "rename_file", "delete_file", "host_delete"],
       },
       {
         name: "exec",
-        desc: "تنفيذ الأوامر المحدودة وتشغيل إجراءات الحاويات والخدمات وإدارة المهام مع ضوابط الموافقة.",
-        tools: ["run_command", "ssh_exec_many", "docker_container_action", "systemd_service_action", "job_start", "mcp_approval_status"],
+        desc: "تنفيذ الأوامر المحدودة عبر عميل Connector Agent وإدارة المهام مع ضوابط الموافقة.",
+        tools: ["run_command", "job_start", "job_status", "job_stop", "mcp_approval_status"],
       },
     ],
     consoleTitle: "اختبر كل شيء مباشرة في MyShell",

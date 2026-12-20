@@ -3,7 +3,6 @@ import { AgentsController } from "./modules/agents.controller";
 import { AgentsService } from "./modules/agents.service";
 import { AuditController } from "./modules/audit.controller";
 import { AuthController } from "./modules/auth.controller";
-import { FilesController } from "./modules/files.controller";
 import { HealthController } from "./modules/health.controller";
 import { HostsController } from "./modules/hosts.controller";
 import { LocalMcpController } from "./modules/local-mcp.controller";
@@ -14,15 +13,17 @@ import { MonitoringController } from "./modules/monitoring.controller";
 import { MonitoringService } from "./modules/monitoring.service";
 import { OAuthController } from "./modules/oauth.controller";
 import { PreferencesController } from "./modules/preferences.controller";
-import { PrivilegedController } from "./modules/privileged.controller";
 import { SchedulerService } from "./modules/scheduler.service";
 import { SecretsController } from "./modules/secrets.controller";
 import { SettingsController } from "./modules/settings.controller";
-import { TerminalController } from "./modules/terminal.controller";
-import { ProxyHubController } from "./modules/proxy-hub.controller";
-import { ProxyHubService } from "./modules/proxy-hub.service";
 import { WebhooksController } from "./modules/webhooks.controller";
 import { WebhooksService } from "./modules/webhooks.service";
+import { MarketplaceController } from "./modules/marketplace.controller";
+import { MarketplaceService } from "./modules/marketplace.service";
+import { AdminController } from "./modules/admin.controller";
+import { AdminService } from "./modules/admin.service";
+import { BillingController } from "./modules/billing.controller";
+import { QuotaService } from "./modules/quota.service";
 
 @Module({
   controllers: [
@@ -33,25 +34,27 @@ import { WebhooksService } from "./modules/webhooks.service";
     HostsController,
     SecretsController,
     AgentsController,
-    TerminalController,
-    FilesController,
-    PrivilegedController,
     MonitoringController,
     OAuthController,
     LocalMcpController,
     McpController,
     McpGatewayController,
     WebhooksController,
-    ProxyHubController,
     AuditController,
+    MarketplaceController,
+    AdminController,
+    BillingController,
   ],
   providers: [
     AgentsService,
     MonitoringService,
     SchedulerService,
     WebhooksService,
-    ProxyHubService,
     McpGatewayService,
+    MarketplaceService,
+    AdminService,
+    QuotaService,
   ],
 })
 export class AppModule {}
+

@@ -36,8 +36,8 @@ export const DEMO_ACCOUNTS: DemoAccountDefinition[] = [
       ar: "مدير البنية التحتية والأنظمة",
     },
     description: {
-      en: "Full administrative control, production bastions, secrets vault, and MCP authorization.",
-      ar: "تحكم إداري كامل، خوادم القفز للإنتاج، خزينة الأسرار، وتفويض بروتوكول MCP.",
+      en: "Full administrative control, Connector Agent fleet, secrets vault, and MCP authorization.",
+      ar: "تحكم إداري كامل، أسطول وكلاء الاتصال، خزينة الأسرار، وتفويض بروتوكول MCP.",
     },
     badge: "Admin",
     avatarInitials: "AD",
@@ -53,8 +53,8 @@ export const DEMO_ACCOUNTS: DemoAccountDefinition[] = [
       ar: "مهندس العمليات والمنصات",
     },
     description: {
-      en: "Container orchestration, CI/CD runners, automated remote jobs, and agent sessions.",
-      ar: "إدارة الحاويات، بيئات التكامل المستمر، تشغيل المهام المؤتمتة، وجلسات الوكيل.",
+      en: "Connector Agent orchestration, CI/CD runners, automated remote jobs, and agent sessions.",
+      ar: "إدارة وكلاء الاتصال، بيئات التكامل المستمر، تشغيل المهام المؤتمتة، وجلسات الوكيل.",
     },
     badge: "DevOps",
     avatarInitials: "DO",
@@ -70,8 +70,8 @@ export const DEMO_ACCOUNTS: DemoAccountDefinition[] = [
       ar: "مدقق الأمن والامتثال الرقمي",
     },
     description: {
-      en: "Audit trail inspection, host-key verification history, compliance review, and governance.",
-      ar: "فحص سجلات التدقيق، سجل موثوقية مفاتيح المضيفين، مراجعة الامتثال، والحوكمة.",
+      en: "Audit trail inspection, Connector Agent governance, compliance review, and MCP policies.",
+      ar: "فحص سجلات التدقيق، حوكمة وكلاء الاتصال، مراجعة الامتثال، وسياسات MCP.",
     },
     badge: "Auditor",
     avatarInitials: "AU",
@@ -163,50 +163,33 @@ function seedUserInfrastructure(
     const edgeFolderId = crypto.randomUUID();
     db.insert(schema.hostFolders)
       .values([
-        { id: prodFolderId, userId, name: "Production Bastions", createdAt: now },
+        { id: prodFolderId, userId, name: "Production Nodes", createdAt: now },
         { id: edgeFolderId, userId, name: "Edge Gateways & Nodes", createdAt: now },
       ])
       .run();
 
-    // 2. SSH Key
-    const sshKeyId = crypto.randomUUID();
-    const mockAdminPrivKey = `-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW\nQyNTUxOQAAACAAg8Kk7Gq23pXv8sLmQz1wP4n0l9kMomkenAdminDemoKey====\n-----END OPENSSH PRIVATE KEY-----`;
-    db.insert(schema.sshKeys)
-      .values({
-        id: sshKeyId,
-        userId,
-        name: "bastion-ed25519-primary",
-        keyType: "ssh-ed25519",
-        publicKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOm+o6Z7Q9xL2pQ8momken-admin@bastion",
-        fingerprint: "SHA256:v8U2mZ4qD8K+adminBastionKeyFingerprint",
-        privateKeyCiphertext: encryptSecret(encKey, mockAdminPrivKey),
-        createdAt: now,
-      })
-      .run();
-
-    // 3. Hosts
-    const bastionHostId = crypto.randomUUID();
+    // 2. Agent Hosts
+    const prodAgentHostId = crypto.randomUUID();
     const k8sHostId = crypto.randomUUID();
     const edgeHostId = crypto.randomUUID();
 
     db.insert(schema.hosts)
       .values([
         {
-          id: bastionHostId,
+          id: prodAgentHostId,
           userId,
           folderId: prodFolderId,
-          name: "bastion-edge-01",
+          name: "prod-core-agent-01",
           hostname: "10.0.1.5",
-          port: 22,
-          username: "admin",
-          authType: "key",
-          sshKeyId,
-          tags: ["production", "bastion", "tier-1"],
-          notes: "Primary DMZ bastion node with strict host-key verification and MFA ingress.",
-          trustedHostKeyBase64: "AAAAB3NzaC1yc2EAAAADAQABAAABAQC3BastionTrustedHostKeyBase64...",
-          trustedHostKeyFingerprint: "SHA256:4tFk6L2u8a9Pq9v7m2y1AdminBastion",
-          hostKeyTrustedAt: "2026-01-10T12:00:00.000Z",
-          connectionType: "ssh",
+          port: 0,
+          username: "agent",
+          authType: "agent",
+          tags: ["production", "agent", "tier-1"],
+          notes: "Primary production Linux node managed over outbound Momken Connector Agent.",
+          connectionType: "agent",
+          agentTokenHash: sha256Hex(`agent-token-admin-core-${userId}`),
+          agentLastSeenAt: now,
+          agentVersion: "1.4.0",
           createdAt: now,
           updatedAt: now,
         },
@@ -216,14 +199,15 @@ function seedUserInfrastructure(
           folderId: prodFolderId,
           name: "prod-app-cluster-01",
           hostname: "10.0.1.20",
-          port: 22,
-          username: "ubuntu",
-          authType: "key",
-          sshKeyId,
-          jumpHostId: bastionHostId,
+          port: 0,
+          username: "agent",
+          authType: "agent",
           tags: ["production", "k8s-node", "worker"],
-          notes: "Kubernetes production worker node routed via primary bastion.",
-          connectionType: "ssh",
+          notes: "Production worker node connected via Momken Outbound Agent.",
+          connectionType: "agent",
+          agentTokenHash: sha256Hex(`agent-token-admin-k8s-${userId}`),
+          agentLastSeenAt: now,
+          agentVersion: "1.4.0",
           createdAt: now,
           updatedAt: now,
         },
@@ -233,10 +217,9 @@ function seedUserInfrastructure(
           folderId: edgeFolderId,
           name: "edge-gateway-01",
           hostname: "192.168.10.1",
-          port: 22,
-          username: "root",
-          authType: "password",
-          credentialCiphertext: encryptSecret(encKey, "MomkenEdgePass2026!"),
+          port: 0,
+          username: "agent",
+          authType: "agent",
           tags: ["edge", "iot-gateway", "agent"],
           notes: "Industrial edge gateway running Momken Outbound Agent v1.4.",
           connectionType: "agent",
@@ -286,9 +269,9 @@ function seedUserInfrastructure(
         id: mcpServerId,
         ownerUserId: userId,
         name: "Infra Health & Metrics MCP",
-        description: "System metrics probe and container inspector for production devices",
+        description: "System metrics probe and telemetry inspector for production devices",
         target: "device",
-        hostId: bastionHostId,
+        hostId: prodAgentHostId,
         command: "momken-mcp-health",
         argsCiphertext: encryptSecret(encKey, "[]"),
         workingDirectory: "/opt/momken",
@@ -315,10 +298,10 @@ function seedUserInfrastructure(
         {
           userId,
           actorType: "user",
-          action: "host.create",
+          action: "agent.enrolled",
           resourceType: "host",
-          resourceId: bastionHostId,
-          metadata: { hostname: "10.0.1.5", name: "bastion-edge-01" },
+          resourceId: prodAgentHostId,
+          metadata: { hostname: "10.0.1.5", name: "prod-core-agent-01" },
           createdAt: now,
         },
       ])
@@ -334,26 +317,10 @@ function seedUserInfrastructure(
       ])
       .run();
 
-    // 2. SSH Key
-    const sshKeyId = crypto.randomUUID();
-    const mockDevOpsPrivKey = `-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW\nQyNTUxOQAAACAA7F2kd9LwQDevOpsLeadDeployKey====\n-----END OPENSSH PRIVATE KEY-----`;
-    db.insert(schema.sshKeys)
-      .values({
-        id: sshKeyId,
-        userId,
-        name: "ci-deployer-ed25519",
-        keyType: "ssh-ed25519",
-        publicKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOm+o6Z7Q9xL2pQ8devops@momken-ci",
-        fingerprint: "SHA256:dEvOpS9qK8LmDeployKeyFingerprint",
-        privateKeyCiphertext: encryptSecret(encKey, mockDevOpsPrivKey),
-        createdAt: now,
-      })
-      .run();
-
-    // 3. Hosts
+    // 2. Agent Hosts
     const runnerHostId = crypto.randomUUID();
     const sandboxHostId = crypto.randomUUID();
-    const hybridHostId = crypto.randomUUID();
+    const armHostId = crypto.randomUUID();
 
     db.insert(schema.hosts)
       .values([
@@ -363,13 +330,15 @@ function seedUserInfrastructure(
           folderId: stageFolderId,
           name: "stage-runner-01",
           hostname: "10.0.2.15",
-          port: 22,
-          username: "deploy",
-          authType: "key",
-          sshKeyId,
-          tags: ["staging", "ci-runner", "docker"],
-          notes: "Automated test runner and staging build executor.",
-          connectionType: "ssh",
+          port: 0,
+          username: "agent",
+          authType: "agent",
+          tags: ["staging", "ci-runner", "agent"],
+          notes: "Automated test runner and staging build executor via Outbound Agent.",
+          connectionType: "agent",
+          agentTokenHash: sha256Hex(`agent-token-devops-runner-${userId}`),
+          agentLastSeenAt: now,
+          agentVersion: "1.4.0",
           createdAt: now,
           updatedAt: now,
         },
@@ -377,25 +346,27 @@ function seedUserInfrastructure(
           id: sandboxHostId,
           userId,
           folderId: sandboxFolderId,
-          name: "sandbox-docker-node",
+          name: "sandbox-node-01",
           hostname: "10.0.2.30",
-          port: 22,
-          username: "developer",
-          authType: "key",
-          sshKeyId,
-          tags: ["sandbox", "docker-daemon", "ephemeral"],
-          notes: "Ephemeral developer sandbox with Docker daemon access.",
-          connectionType: "ssh",
+          port: 0,
+          username: "agent",
+          authType: "agent",
+          tags: ["sandbox", "staging", "ephemeral"],
+          notes: "Ephemeral developer sandbox running Momken Outbound Agent.",
+          connectionType: "agent",
+          agentTokenHash: sha256Hex(`agent-token-devops-sandbox-${userId}`),
+          agentLastSeenAt: now,
+          agentVersion: "1.4.0",
           createdAt: now,
           updatedAt: now,
         },
         {
-          id: hybridHostId,
+          id: armHostId,
           userId,
           folderId: stageFolderId,
-          name: "hybrid-build-agent-01",
+          name: "arm-build-agent-01",
           hostname: "10.0.2.45",
-          port: 22,
+          port: 0,
           username: "agent",
           authType: "agent",
           tags: ["agent", "outbound", "arm64"],
@@ -425,9 +396,9 @@ function seedUserInfrastructure(
           userId,
           tokenId: "web-console",
           hostId: runnerHostId,
-          command: "docker compose -f /opt/stage/docker-compose.yml up -d --build",
+          command: "npm run build && npm test",
           status: "success",
-          output: "Container stage_api_1 Started\nContainer stage_db_1 Healthy\nVerification test suite: 42 passed in 3.4s\nAll services operational.",
+          output: "Build complete in 2.1s\nVerification test suite: 42 passed in 3.4s\nAll checks passed.",
           exitCode: 0,
           startedAt: hourAgo,
           finishedAt: hourAgoFinished,
@@ -437,9 +408,9 @@ function seedUserInfrastructure(
           userId,
           tokenId: "web-console",
           hostId: sandboxHostId,
-          command: "docker system prune -af --volumes",
+          command: "df -h / && uptime",
           status: "success",
-          output: "Deleted Images: 14\nTotal reclaimed space: 4.82GB\nPrune operation finished successfully.",
+          output: "Filesystem      Size  Used Avail Use% Mounted on\n/dev/sda1       120G   38G   82G  32% /\nup 14 days, 03:22, load average: 0.18, 0.21, 0.19",
           exitCode: 0,
           startedAt: dayAgo,
           finishedAt: dayAgoFinished,
@@ -452,11 +423,11 @@ function seedUserInfrastructure(
       .values({
         id: crypto.randomUUID(),
         userId,
-        name: "DOCKER_REGISTRY_TOKEN",
-        description: "Read/write token for container registry pushing",
+        name: "CI_ARTIFACT_TOKEN",
+        description: "Read/write token for build artifact storage",
         type: "token",
         scope: "staging",
-        valueCiphertext: encryptSecret(encKey, "dckr_pat_staging_runner_token_488219"),
+        valueCiphertext: encryptSecret(encKey, "art_pat_staging_runner_token_488219"),
         version: 1,
         createdAt: now,
         updatedAt: now,
@@ -471,7 +442,7 @@ function seedUserInfrastructure(
         action: "job.execute",
         resourceType: "remote_job",
         resourceId: jobId1,
-        metadata: { command: "docker compose up -d" },
+        metadata: { command: "npm run build && npm test" },
         createdAt: now,
       })
       .run();
@@ -487,10 +458,9 @@ function seedUserInfrastructure(
       })
       .run();
 
-    // 2. Hosts
+    // 2. Agent Hosts
     const complianceHostId = crypto.randomUUID();
     const vaultHostId = crypto.randomUUID();
-    const hostKeyFingerprint = "SHA256:7uK8m9N0xP2qAuditorVerifiedFingerprint";
 
     db.insert(schema.hosts)
       .values([
@@ -500,16 +470,15 @@ function seedUserInfrastructure(
           folderId: auditFolderId,
           name: "compliance-audit-node-01",
           hostname: "10.0.3.100",
-          port: 22,
-          username: "auditor",
-          authType: "password",
-          credentialCiphertext: encryptSecret(encKey, "AuditReadSecPass2026!"),
+          port: 0,
+          username: "agent",
+          authType: "agent",
           tags: ["compliance", "pci-dss", "audit-scope"],
-          notes: "Regulated PCI-DSS in-scope node with strict audit-log forwarding.",
-          trustedHostKeyBase64: "AAAAB3NzaC1yc2EAAAADAQABAAABAQDComplianceAuditBase64...",
-          trustedHostKeyFingerprint: hostKeyFingerprint,
-          hostKeyTrustedAt: "2026-02-01T09:00:00.000Z",
-          connectionType: "ssh",
+          notes: "Regulated PCI-DSS in-scope node connected via Outbound Agent with strict audit forwarding.",
+          connectionType: "agent",
+          agentTokenHash: sha256Hex(`agent-token-auditor-comp-${userId}`),
+          agentLastSeenAt: now,
+          agentVersion: "1.4.0",
           createdAt: now,
           updatedAt: now,
         },
@@ -519,32 +488,22 @@ function seedUserInfrastructure(
           folderId: auditFolderId,
           name: "security-vault-monitor",
           hostname: "10.0.3.150",
-          port: 22,
-          username: "secops",
-          authType: "password",
-          credentialCiphertext: encryptSecret(encKey, "VaultMonitorPass2026!"),
+          port: 0,
+          username: "agent",
+          authType: "agent",
           tags: ["vault", "security", "hsm"],
-          notes: "Hardware Security Module gateway and KMS interface.",
-          connectionType: "ssh",
+          notes: "Security gateway monitored via Outbound Agent.",
+          connectionType: "agent",
+          agentTokenHash: sha256Hex(`agent-token-auditor-vault-${userId}`),
+          agentLastSeenAt: now,
+          agentVersion: "1.4.0",
           createdAt: now,
           updatedAt: now,
         },
       ])
       .run();
 
-    // 3. Host Key History
-    db.insert(schema.hostKeyHistory)
-      .values({
-        userId,
-        hostId: complianceHostId,
-        action: "trusted",
-        previousFingerprint: null,
-        currentFingerprint: hostKeyFingerprint,
-        createdAt: "2026-02-01T09:00:00.000Z",
-      })
-      .run();
-
-    // 4. Audit Events
+    // 3. Audit Events
     db.insert(schema.auditEvents)
       .values([
         {
@@ -558,10 +517,10 @@ function seedUserInfrastructure(
         {
           userId,
           actorType: "user",
-          action: "host_key.trust",
+          action: "agent.enrolled",
           resourceType: "host",
           resourceId: complianceHostId,
-          metadata: { fingerprint: hostKeyFingerprint },
+          metadata: { agent_version: "1.4.0" },
           createdAt: now,
         },
         {

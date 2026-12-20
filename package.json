@@ -1,16 +1,21 @@
 {
-  "name": "momken-terminal",
+  "name": "momken-platform",
   "version": "0.1.0",
   "private": true,
   "workspaces": [
-    "apps/*"
+    "apps/*",
+    "services/*"
   ],
   "scripts": {
-    "dev": "npm run build --workspace=apps/api && npm run dev --workspace=apps/web",
-    "build": "npm run build --workspace=apps/api && npm run build --workspace=apps/web",
-    "start": "npm run start --workspace=apps/web",
-    "lint": "npm run lint --workspace=apps/api && npm run lint --workspace=apps/web",
-    "test": "npm run test --workspace=apps/api && npm run test --workspace=apps/web"
+    "build": "npm run build --workspace=apps/mcp-server && npm run build --workspace=apps/api && npm run build --workspace=apps/web",
+    "dev": "node scripts/dev-web.mjs",
+    "lint": "npm run lint --workspace=apps/mcp-server && npm run lint --workspace=apps/api && npm run lint --workspace=apps/web",
+    "test": "npm run test --workspace=apps/mcp-server && npm run test --workspace=apps/api",
+    "start": "node apps/web/server.js"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "^4.3.5",
+    "typescript": "^5.7.0"
   },
   "dependencies": {
     "@nestjs/cli": "^12.0.15",
@@ -19,19 +24,13 @@
     "@nestjs/platform-express": "^12.7.2",
     "@types/better-sqlite3": "^9.6.0",
     "@types/express": "^5.0.6",
-    "@types/nodemailer": "^8.0.2",
-    "@types/ssh2": "^1.15.6",
+    "@types/pg": "^8.11.10",
     "better-sqlite3": "^13.2.0",
     "drizzle-kit": "^0.31.11",
     "drizzle-orm": "^0.45.4",
-    "nodemailer": "^10.6.7",
+    "pg": "^8.13.0",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.2",
-    "ssh2": "^1.17.0",
     "zod": "^4.6.7"
-  },
-  "devDependencies": {
-    "@playwright/test": "^1.66.0",
-    "playwright": "^1.66.0"
   }
 }

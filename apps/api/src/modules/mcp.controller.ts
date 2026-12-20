@@ -27,7 +27,6 @@ import {
   auditEvents,
   agentEnrollments,
   ephemeralDownloadLinks,
-  hostKeyHistory,
   hosts,
   localMcpServerRuntime,
   localMcpServers,
@@ -45,7 +44,7 @@ import {
   resolveSessionUser,
 } from "../common/auth.guard";
 import { randomToken, safeEqualStrings, sha256Hex } from "../common/crypto";
-import { decryptSecret, encryptSecret, getEncryptionKey } from "../common/secretbox";
+import { decryptSecret, getEncryptionKey } from "../common/secretbox";
 import {
   isPathWithinRoots,
   normalizeMCPCommands,
@@ -54,39 +53,31 @@ import {
   normalizeRemotePath,
   redactSecretValues,
   SUPPORTED_SECRET_ENVIRONMENTS,
-  validateHostInput,
 } from "../common/validation";
 import {
   isAgentOnline,
   loadOwnedHostConfig,
   recordAuditEvent,
-  selectDeviceChannel,
-  validateOwnedJumpChain,
   type RuntimeHostConfig,
 } from "../terminal-engine/host-loader";
-import { sshPublicKeyFingerprint } from "../terminal-engine/keyvault";
-import { parseSSHConfig, renderSSHConfig, type SSHConfigEntry } from "../terminal-engine/ssh-config";
-import { getSshManager, type TunnelConfigInput } from "../terminal-engine/ssh-manager";
-import { AgentsService, shouldFallbackToSSH } from "./agents.service";
+import { getTerminalSessionRegistry } from "../terminal-engine/terminal-session-registry";
+import { AgentsService } from "./agents.service";
 import { runLocalStdioMcpRpc } from "./local-mcp.controller";
 import {
-  DOCKER_LIST_COMMAND,
-  dockerActionCommand,
-  dockerInspectCommand,
-  dockerLogsCommand,
   METRICS_COMMAND,
   MonitoringService,
-  parseDockerContainers,
-  parseProcessList,
-  parseSystemdServices,
   parseSystemMetrics,
-  PROCESSES_COMMAND,
-  SYSTEMD_LIST_COMMAND,
-  systemdActionCommand,
-  systemdLogsCommand,
-  systemdShowCommand,
 } from "./monitoring.service";
 import { resolveJobSecretBindings } from "./secrets.controller";
+import {
+  buildEnhancedMcpTools,
+  ENHANCED_MCP_PROMPTS,
+  ENHANCED_MCP_RESOURCES,
+  readEnhancedResource,
+  renderEnhancedPrompt,
+  SqliteMcpPlatformDataSource,
+  type McpCallerContext,
+} from "../../../mcp-server/dist/index";
 
 const execFileAsync = promisify(execFile);
 
@@ -572,8 +563,39 @@ export class McpController {
     };
   }
 
+  static gatewayBridge: {
+    authenticateBearer: (
+      authHeader: string,
+      gatewaySlug: string,
+    ) => { gateway: unknown; caller: unknown } | null;
+    executeRpc: (input: {
+      gateway: unknown;
+      caller: unknown;
+      rpcBody: Record<string, unknown>;
+      origin: string;
+    }) => Promise<{ httpStatus: number; sessionId?: string; payload: unknown }>;
+    checkPolicyAndFirewall?: (input: {
+      userId: string;
+      toolName: string;
+      toolArgs: Record<string, unknown>;
+      scopes: string[];
+      clientTarget: string;
+    }) => { blocked: boolean; reason: string; verdict: string } | null;
+  } | null = null;
+
   @Get("mcp")
   mcpGet(@Req() req: Request, @Res() res: Response) {
+    const authHeader = String(req.headers.authorization ?? "");
+    if (authHeader.trim().toLowerCase().includes("mgw_") && McpController.gatewayBridge) {
+      const gwAuth = McpController.gatewayBridge.authenticateBearer(authHeader, "default");
+      if (!gwAuth) {
+        res.setHeader("WWW-Authenticate", 'Bearer realm="momken-mcp-gateway", scope="read"');
+        res.status(401).json({ error: "Valid Gateway API key (mgw_...) or OAuth2 MCP token required" });
+        return;
+      }
+      res.status(405).json({ error: "Use POST /mcp for JSON-RPC Streamable HTTP requests" });
+      return;
+    }
     const auth = this.authenticateBearerMcp(req, res);
     if (!auth) return;
     res.status(405).json({ error: "Use POST /mcp for JSON-RPC Streamable HTTP requests" });
@@ -585,18 +607,68 @@ export class McpController {
     @Body() rpcBody: Record<string, unknown>,
     @Res() res: Response,
   ) {
-    const auth = this.authenticateBearerMcp(req, res);
-    if (!auth) return;
-
     const origin = (process.env.MCP_PUBLIC_ORIGIN?.trim() || requestOrigin(req)).replace(/\/+$/, "");
-    const resourceMetadata = `${origin}/.well-known/oauth-protected-resource/mcp`;
-    const tools = this.buildMcpToolCatalog();
-
-    const id = (rpcBody?.id as string | number | null | undefined) ?? null;
+    const authHeader = String(req.headers.authorization ?? "");
     const method = String(rpcBody?.method ?? "");
     const params = (rpcBody?.params && typeof rpcBody.params === "object"
       ? rpcBody.params
       : {}) as Record<string, unknown>;
+
+    // Unified Gateway routing: mgw_ keys always route through the MCP Gateway control plane
+    if (authHeader.trim().toLowerCase().includes("mgw_") && McpController.gatewayBridge) {
+      const gwAuth = McpController.gatewayBridge.authenticateBearer(authHeader, "default");
+      if (!gwAuth) {
+        res.setHeader("WWW-Authenticate", 'Bearer realm="momken-mcp-gateway", scope="read"');
+        res.status(401).json({ error: "Valid Gateway API key (mgw_...) or OAuth2 MCP token required" });
+        return;
+      }
+      const outcome = await McpController.gatewayBridge.executeRpc({
+        gateway: gwAuth.gateway,
+        caller: gwAuth.caller,
+        rpcBody: rpcBody ?? {},
+        origin,
+      });
+      if (outcome.sessionId) res.setHeader("MCP-Session-Id", outcome.sessionId);
+      if (outcome.httpStatus === 204 || outcome.payload === null) {
+        res.status(204).end();
+        return;
+      }
+      res.status(outcome.httpStatus).json(outcome.payload);
+      return;
+    }
+
+    // Namespaced tool calls (e.g. github-mcp__list_repositories) on /mcp with mcp_ tokens
+    // also delegate to the user's unified MCP Gateway with full policy, firewall & audit checks
+    if (
+      method === "tools/call" &&
+      String(params?.name ?? "").includes("__") &&
+      McpController.gatewayBridge
+    ) {
+      const gwAuth = McpController.gatewayBridge.authenticateBearer(authHeader, "default");
+      if (gwAuth) {
+        const outcome = await McpController.gatewayBridge.executeRpc({
+          gateway: gwAuth.gateway,
+          caller: gwAuth.caller,
+          rpcBody: rpcBody ?? {},
+          origin,
+        });
+        if (outcome.sessionId) res.setHeader("MCP-Session-Id", outcome.sessionId);
+        if (outcome.httpStatus === 204 || outcome.payload === null) {
+          res.status(204).end();
+          return;
+        }
+        res.status(outcome.httpStatus).json(outcome.payload);
+        return;
+      }
+    }
+
+    const auth = this.authenticateBearerMcp(req, res);
+    if (!auth) return;
+
+    const resourceMetadata = `${origin}/.well-known/oauth-protected-resource/mcp`;
+    const tools = this.buildMcpToolCatalog();
+
+    const id = (rpcBody?.id as string | number | null | undefined) ?? null;
 
     if (method === "notifications/initialized" || method === "notifications/cancelled") {
       res.status(204).end();
@@ -609,15 +681,19 @@ export class McpController {
         jsonrpc: "2.0",
         id,
         result: {
-          protocolVersion: "2024-11-05",
-          capabilities: { tools: { listChanged: false } },
+          protocolVersion: "2025-11-25",
+          capabilities: {
+            tools: { listChanged: true },
+            resources: { listChanged: true },
+            prompts: { listChanged: true },
+          },
           serverInfo: {
             name: "momken-terminal",
             title: "Momken Terminal",
-            version: "0.3.0",
+            version: "0.4.0",
           },
           instructions:
-            "Only operate on devices returned by hosts_list or list_devices. Hybrid devices prefer outbound Agent while fresh and fall back to verified SSH. read scope allows discovery and reads; write scope allows changes; exec scope allows commands, jobs, and terminal sessions.",
+            "Only operate on devices returned by hosts_list or list_devices. All managed devices communicate through the outbound Momken Connector Agent. read scope allows discovery, fleet/marketplace/gateway/billing inspection, and reads; write scope allows changes and alert/circuit triage; exec scope allows commands, jobs, and terminal sessions.",
         },
       });
       return;
@@ -649,6 +725,82 @@ export class McpController {
           })),
         },
       });
+      return;
+    }
+
+    if (method === "resources/list") {
+      res.status(200).json({
+        jsonrpc: "2.0",
+        id,
+        result: { resources: ENHANCED_MCP_RESOURCES },
+      });
+      return;
+    }
+
+    if (method === "resources/read") {
+      if (!hasScope(auth.scopes, "read")) {
+        const challenge = `Bearer resource_metadata="${resourceMetadata}", error="insufficient_scope", error_description="Reading resources requires read scope"`;
+        res.status(200).json({
+          jsonrpc: "2.0",
+          id,
+          result: {
+            isError: true,
+            content: [{ type: "text", text: 'MCP token requires the "read" scope' }],
+            _meta: { "mcp/www_authenticate": [challenge] },
+          },
+        });
+        return;
+      }
+      const uri = String(params?.uri ?? "").trim();
+      const { sqlite } = getDatabase();
+      const ds = new SqliteMcpPlatformDataSource(sqlite);
+      const callerCtx: McpCallerContext = {
+        tokenId: auth.tokenId,
+        userId: auth.userId,
+        actorLabel: `mcp:${auth.tokenId}`,
+        scopes: (auth.scopes.length > 0 ? auth.scopes : ["read"]) as McpCallerContext["scopes"],
+        hostRestrictionsEnabled: auth.hostRestrictionsEnabled,
+        allowedHostIds: auth.allowedHosts,
+        requireApproval: auth.requireApproval,
+      };
+      const readPayload = readEnhancedResource(uri, callerCtx, ds);
+      if (!readPayload) {
+        res.status(200).json({
+          jsonrpc: "2.0",
+          id,
+          error: { code: -32602, message: `Unknown MCP resource "${uri}"` },
+        });
+        return;
+      }
+      res.status(200).json({ jsonrpc: "2.0", id, result: readPayload });
+      return;
+    }
+
+    if (method === "prompts/list") {
+      res.status(200).json({
+        jsonrpc: "2.0",
+        id,
+        result: { prompts: ENHANCED_MCP_PROMPTS },
+      });
+      return;
+    }
+
+    if (method === "prompts/get") {
+      const promptName = String(params?.name ?? "").trim();
+      const promptArgs =
+        params?.arguments && typeof params.arguments === "object"
+          ? (params.arguments as Record<string, unknown>)
+          : {};
+      const rendered = renderEnhancedPrompt(promptName, promptArgs);
+      if (!rendered) {
+        res.status(200).json({
+          jsonrpc: "2.0",
+          id,
+          error: { code: -32602, message: `Unknown MCP prompt "${promptName}"` },
+        });
+        return;
+      }
+      res.status(200).json({ jsonrpc: "2.0", id, result: rendered });
       return;
     }
 
@@ -804,7 +956,7 @@ export class McpController {
     });
   }
 
-  // ---------------- All 71 Registered MCP Tools ----------------
+  // ---------------- Registered MCP Tools ----------------
 
   private buildMcpToolCatalog(): McpToolDef[] {
     const hostIdProp = { type: "string", description: "Device ID from list_devices" };
@@ -839,79 +991,47 @@ export class McpController {
         .filter((r) => !rt.auth.hostRestrictionsEnabled || rt.auth.allowedHosts.includes(r.id))
         .map((r) => {
           const agentOnline = isAgentOnline(r.agentLastSeenAt);
-          const sshAvail = r.connectionType === "ssh" || r.connectionType === "hybrid";
           return {
             id: r.id,
             name: r.name,
             hostname: r.hostname,
-            port: r.port,
             username: r.username,
-            jump_host_id: r.jumpHostId || undefined,
-            connection_type: r.connectionType,
-            online: sshAvail || agentOnline,
+            connection_type: "agent",
+            online: agentOnline,
             agent_online: agentOnline,
-            ssh_available: sshAvail,
           };
         });
       rt.audit("list_devices", null, { device_count: devices.length });
       return devices;
     };
 
-    const runSftpList = async (rt: McpToolRuntime, hostId: string, remotePath: string) => {
+    const runAgentList = async (rt: McpToolRuntime, hostId: string, remotePath: string) => {
       rt.requireScope("read");
       if (remotePath) rt.checkPath(remotePath);
       const host = rt.loadHost(hostId);
-      const channel = selectDeviceChannel(host);
-      if (channel === "agent") {
-        try {
-          const { output } = await this.agents.runAgentTask(host.id, rt.auth.userId, "fs_list", {
-            path: remotePath || ".",
-          });
-          const out = { path: remotePath || ".", entries: JSON.parse(output) };
-          rt.audit("list_files", hostId, { path: out.path, entry_count: out.entries.length });
-          return out;
-        } catch (err) {
-          if (!shouldFallbackToSSH(err) || host.connectionType !== "hybrid") throw err;
-        }
-      }
-      const out = await getSshManager().listFiles(
-        host,
-        remotePath || ".",
-        rt.auth.pathRestrictionsEnabled ? rt.auth.allowedPaths : undefined,
-      );
+      const { output } = await this.agents.runAgentTask(host.id, rt.auth.userId, "fs_list", {
+        path: remotePath || ".",
+      });
+      const out = { path: remotePath || ".", entries: JSON.parse(output) };
       rt.audit("list_files", hostId, { path: out.path, entry_count: out.entries.length });
       return out;
     };
 
-    const runSftpRead = async (rt: McpToolRuntime, hostId: string, remotePath: string) => {
+    const runAgentRead = async (rt: McpToolRuntime, hostId: string, remotePath: string) => {
       rt.requireScope("read");
       rt.checkPath(remotePath);
       const host = rt.loadHost(hostId);
-      const channel = selectDeviceChannel(host);
-      if (channel === "agent") {
-        try {
-          const { output } = await this.agents.runAgentTask(host.id, rt.auth.userId, "fs_read", {
-            path: remotePath,
-            max_bytes: 2 * 1024 * 1024,
-          });
-          const parsed = JSON.parse(output) as { content_base64: string; sha256: string };
-          const content = Buffer.from(parsed.content_base64, "base64").toString("utf8");
-          rt.audit("read_file", hostId, { path: remotePath, bytes: content.length });
-          return { path: remotePath, content, sha256: parsed.sha256 };
-        } catch (err) {
-          if (!shouldFallbackToSSH(err) || host.connectionType !== "hybrid") throw err;
-        }
-      }
-      const res = await getSshManager().readTextFile(
-        host,
-        remotePath,
-        rt.auth.pathRestrictionsEnabled ? rt.auth.allowedPaths : undefined,
-      );
-      rt.audit("read_file", hostId, { path: remotePath, bytes: res.content.length });
-      return { path: remotePath, content: res.content, sha256: res.sha256 };
+      const { output } = await this.agents.runAgentTask(host.id, rt.auth.userId, "fs_read", {
+        path: remotePath,
+        max_bytes: 2 * 1024 * 1024,
+      });
+      const parsed = JSON.parse(output) as { content_base64: string; sha256: string };
+      const content = Buffer.from(parsed.content_base64, "base64").toString("utf8");
+      rt.audit("read_file", hostId, { path: remotePath, bytes: content.length });
+      return { path: remotePath, content, sha256: parsed.sha256 };
     };
 
-    const runSftpWrite = async (
+    const runAgentWrite = async (
       rt: McpToolRuntime,
       args: Record<string, unknown>,
       toolName: string,
@@ -932,44 +1052,21 @@ export class McpController {
         { path: remotePath, expected_sha256: expectedSha, content_bytes: Buffer.byteLength(content) },
       );
 
-      let res: { sha256: string; backupPath: string };
-      if (selectDeviceChannel(host) === "agent") {
-        try {
-          const { output } = await this.agents.runAgentTask(host.id, rt.auth.userId, "fs_write", {
-            path: remotePath,
-            content_base64: Buffer.from(content, "utf8").toString("base64"),
-            expected_sha256: expectedSha,
-            max_bytes: 2 * 1024 * 1024,
-          });
-          const parsed = JSON.parse(output) as { sha256: string; backup_path: string };
-          res = { sha256: parsed.sha256, backupPath: parsed.backup_path };
-        } catch (err) {
-          if (!shouldFallbackToSSH(err) || host.connectionType !== "hybrid") throw err;
-          res = await getSshManager().saveTextFile(
-            host,
-            remotePath,
-            expectedSha,
-            content,
-            rt.auth.pathRestrictionsEnabled ? rt.auth.allowedPaths : undefined,
-          );
-        }
-      } else {
-        res = await getSshManager().saveTextFile(
-          host,
-          remotePath,
-          expectedSha,
-          content,
-          rt.auth.pathRestrictionsEnabled ? rt.auth.allowedPaths : undefined,
-        );
-      }
+      const { output } = await this.agents.runAgentTask(host.id, rt.auth.userId, "fs_write", {
+        path: remotePath,
+        content_base64: Buffer.from(content, "utf8").toString("base64"),
+        expected_sha256: expectedSha,
+        max_bytes: 2 * 1024 * 1024,
+      });
+      const parsed = JSON.parse(output) as { sha256: string; backup_path: string };
 
       rt.audit(toolName, hostId, {
         path: remotePath,
         bytes: Buffer.byteLength(content),
-        sha256: res.sha256,
-        backup_path: res.backupPath,
+        sha256: parsed.sha256,
+        backup_path: parsed.backup_path,
       });
-      return { sha256: res.sha256, backup_path: res.backupPath };
+      return { sha256: parsed.sha256, backup_path: parsed.backup_path };
     };
 
     const runExecCommand = async (
@@ -1002,37 +1099,16 @@ export class McpController {
       );
 
       const started = Date.now();
-      let output = "";
-      let exitCode = 0;
-      let truncated = false;
-      if (selectDeviceChannel(host) === "agent") {
-        try {
-          const r = await this.agents.runAgentCommand(host.id, rt.auth.userId, command, timeoutSec * 1000);
-          output = r.output;
-          exitCode = r.exitCode;
-        } catch (err) {
-          if (!shouldFallbackToSSH(err) || host.connectionType !== "hybrid") throw err;
-          const r = await getSshManager().runCommand(host, command, timeoutSec * 1000);
-          output = r.output;
-          exitCode = r.exitCode;
-          truncated = r.truncated;
-        }
-      } else {
-        const r = await getSshManager().runCommand(host, command, timeoutSec * 1000);
-        output = r.output;
-        exitCode = r.exitCode;
-        truncated = r.truncated;
-      }
-
+      const r = await this.agents.runAgentCommand(host.id, rt.auth.userId, command, timeoutSec * 1000);
       const durationMs = Date.now() - started;
       rt.audit(toolName, hostId, {
         command_sha256: sha256Hex(command),
-        exit_code: exitCode,
-        output_bytes: Buffer.byteLength(output),
+        exit_code: r.exitCode,
+        output_bytes: Buffer.byteLength(r.output),
         duration_ms: durationMs,
-        truncated,
+        truncated: false,
       });
-      return { output, exit_code: exitCode, truncated, duration_ms: durationMs };
+      return { output: r.output, exit_code: r.exitCode, truncated: false, duration_ms: durationMs };
     };
 
     const previewRoot = process.env.MOMKEN_HEALTH_ANDROID_PROJECT?.trim() || "";
@@ -1095,100 +1171,9 @@ export class McpController {
         },
       ),
 
-      // Device discovery & diagnostics
-      tool("list_devices", "List devices", "List each device identity once with its SSH and Agent channel availability.", "read", { properties: {} }, listDevicesHandler),
-      tool("hosts_list", "List connected devices", "List each device identity once with its SSH and Agent channel availability.", "read", { properties: {} }, listDevicesHandler),
-      tool(
-        "device_diagnostics",
-        "Diagnose SSH device",
-        "Check DNS, TCP, pinned SSH host key and authentication.",
-        "read",
-        { properties: { host_id: hostIdProp }, required: ["host_id"] },
-        async (rt, args) => {
-          rt.requireScope("read");
-          const host = rt.loadHost(strArg(args, "host_id"));
-          const res = await getSshManager().diagnose(host);
-          rt.audit("device_diagnostics", host.id, { host_key: res.host_key, auth: res.auth });
-          return res;
-        },
-      ),
-      tool(
-        "host_create",
-        "Add SSH device",
-        "Save an SSH device owned by this account. Requires unrestricted write scope.",
-        "write",
-        {
-          properties: {
-            name: { type: "string" },
-            hostname: { type: "string" },
-            port: { type: "integer" },
-            username: { type: "string" },
-            auth_type: { type: "string" },
-            key_id: { type: "string" },
-            jump_host_id: { type: "string" },
-            credential: { type: "string" },
-            notes: { type: "string" },
-          },
-          required: ["name", "hostname", "username", "auth_type"],
-        },
-        async (rt, args) => {
-          rt.requireScope("write");
-          if (rt.auth.hostRestrictionsEnabled) {
-            throw new Error("host creation requires an unrestricted MCP token");
-          }
-          const validated = validateHostInput({
-            name: strArg(args, "name"),
-            hostname: strArg(args, "hostname"),
-            port: numArg(args, "port", 22),
-            username: strArg(args, "username"),
-            auth_type: strArg(args, "auth_type"),
-            key_id: strArg(args, "key_id"),
-            jump_host_id: strArg(args, "jump_host_id"),
-            credential: strArg(args, "credential"),
-            notes: strArg(args, "notes"),
-          });
-          if (validated.auth_type === "agent") {
-            throw new Error("use agent_enrollment_create to add an outbound Agent");
-          }
-          if (validated.jump_host_id) {
-            validateOwnedJumpChain(rt.auth.userId, validated.jump_host_id);
-          }
-          const { db } = getDatabase();
-          const id = crypto.randomUUID();
-          const now = new Date().toISOString();
-          const encKey = getEncryptionKey();
-          db.insert(hosts)
-            .values({
-              id,
-              userId: rt.auth.userId,
-              name: validated.name,
-              hostname: validated.hostname,
-              port: validated.port,
-              username: validated.username,
-              authType: validated.auth_type,
-              credentialCiphertext: validated.credential ? encryptSecret(encKey, validated.credential) : null,
-              sshKeyId: validated.auth_type === "vault_key" ? validated.key_id : null,
-              jumpHostId: validated.jump_host_id || null,
-              notes: validated.notes,
-              connectionType: "ssh",
-              createdAt: now,
-              updatedAt: now,
-            })
-            .run();
-          rt.audit("host_create", id, { name: validated.name, hostname: validated.hostname });
-          return {
-            id,
-            name: validated.name,
-            hostname: validated.hostname,
-            port: validated.port,
-            username: validated.username,
-            connection_type: "ssh",
-            online: true,
-            agent_online: false,
-            ssh_available: true,
-          };
-        },
-      ),
+      // Device discovery
+      tool("list_devices", "List devices", "List each connected Connector Agent device identity.", "read", { properties: {} }, listDevicesHandler),
+      tool("hosts_list", "List connected devices", "List each connected Connector Agent device identity.", "read", { properties: {} }, listDevicesHandler),
       tool(
         "host_delete",
         "Delete saved device",
@@ -1250,8 +1235,8 @@ export class McpController {
       ),
       tool(
         "monitoring_snapshot",
-        "Collect full device monitoring snapshot",
-        "Collect and persist a combined read-only snapshot including metrics, processes, containers, and services.",
+        "Collect device metrics snapshot",
+        "Collect and persist a read-only device metrics snapshot via Connector Agent.",
         "read",
         { properties: { host_id: hostIdProp }, required: ["host_id"] },
         async (rt, args) => {
@@ -1278,170 +1263,11 @@ export class McpController {
           return out;
         },
       ),
-      tool(
-        "process_list",
-        "List running processes",
-        "Read-only list of up to 20 Linux processes sorted by CPU usage.",
-        "read",
-        { properties: { host_id: hostIdProp }, required: ["host_id"] },
-        async (rt, args) => {
-          rt.requireScope("read");
-          const host = rt.loadHost(strArg(args, "host_id"));
-          const res = await this.monitoring.runMonitoringCommand(host, PROCESSES_COMMAND, 10_000);
-          if (res.exitCode !== 0) throw new Error("process listing failed");
-          const items = parseProcessList(res.output);
-          rt.audit("process_list", host.id, { count: items.length });
-          return items;
-        },
-      ),
-      tool(
-        "docker_list",
-        "List Docker containers",
-        "Read-only list of up to 30 Docker containers.",
-        "read",
-        { properties: { host_id: hostIdProp }, required: ["host_id"] },
-        async (rt, args) => {
-          rt.requireScope("read");
-          const host = rt.loadHost(strArg(args, "host_id"));
-          const res = await this.monitoring.runMonitoringCommand(host, DOCKER_LIST_COMMAND, 10_000);
-          if (res.exitCode !== 0) throw new Error("Docker listing failed");
-          const items = parseDockerContainers(res.output);
-          rt.audit("docker_list", host.id, { count: items.length });
-          return items;
-        },
-      ),
-      tool(
-        "systemd_services",
-        "List systemd services",
-        "Read-only list of up to 30 running or failed systemd services.",
-        "read",
-        { properties: { host_id: hostIdProp }, required: ["host_id"] },
-        async (rt, args) => {
-          rt.requireScope("read");
-          const host = rt.loadHost(strArg(args, "host_id"));
-          const res = await this.monitoring.runMonitoringCommand(host, SYSTEMD_LIST_COMMAND, 10_000);
-          if (res.exitCode !== 0) throw new Error("systemd service listing failed");
-          const items = parseSystemdServices(res.output);
-          rt.audit("systemd_services", host.id, { count: items.length });
-          return items;
-        },
-      ),
-      tool(
-        "docker_inspect",
-        "Inspect Docker container",
-        "Read selected Docker container metadata without exposing environment variables or secrets.",
-        "read",
-        { properties: { host_id: hostIdProp, resource: { type: "string" } }, required: ["host_id", "resource"] },
-        async (rt, args) => {
-          rt.requireScope("read");
-          const host = rt.loadHost(strArg(args, "host_id"));
-          const cmd = dockerInspectCommand(strArg(args, "resource"));
-          const res = await this.monitoring.runMonitoringCommand(host, cmd, 15_000);
-          if (res.exitCode !== 0) throw new Error("docker_inspect failed");
-          rt.audit("docker_inspect", host.id, { resource: strArg(args, "resource") });
-          return res.output;
-        },
-      ),
-      tool(
-        "docker_logs",
-        "Read Docker container logs",
-        "Read timestamped Docker logs with up to 300-line tail.",
-        "read",
-        { properties: { host_id: hostIdProp, resource: { type: "string" }, tail: { type: "integer" } }, required: ["host_id", "resource"] },
-        async (rt, args) => {
-          rt.requireScope("read");
-          const host = rt.loadHost(strArg(args, "host_id"));
-          const cmd = dockerLogsCommand(strArg(args, "resource"), numArg(args, "tail", 100));
-          const res = await this.monitoring.runMonitoringCommand(host, cmd, 15_000);
-          if (res.exitCode !== 0) throw new Error("docker_logs failed");
-          rt.audit("docker_logs", host.id, { resource: strArg(args, "resource") });
-          return res.output;
-        },
-      ),
-      tool(
-        "systemd_service_show",
-        "Show systemd service details",
-        "Read allowlisted systemd service details.",
-        "read",
-        { properties: { host_id: hostIdProp, resource: { type: "string" } }, required: ["host_id", "resource"] },
-        async (rt, args) => {
-          rt.requireScope("read");
-          const host = rt.loadHost(strArg(args, "host_id"));
-          const cmd = systemdShowCommand(strArg(args, "resource"));
-          const res = await this.monitoring.runMonitoringCommand(host, cmd, 15_000);
-          if (res.exitCode !== 0) throw new Error("systemd_service_show failed");
-          return res.output;
-        },
-      ),
-      tool(
-        "systemd_service_logs",
-        "Read systemd service logs",
-        "Read journal logs for an allowlisted systemd service.",
-        "read",
-        { properties: { host_id: hostIdProp, resource: { type: "string" }, tail: { type: "integer" } }, required: ["host_id", "resource"] },
-        async (rt, args) => {
-          rt.requireScope("read");
-          const host = rt.loadHost(strArg(args, "host_id"));
-          const cmd = systemdLogsCommand(strArg(args, "resource"), numArg(args, "tail", 100));
-          const res = await this.monitoring.runMonitoringCommand(host, cmd, 15_000);
-          if (res.exitCode !== 0) throw new Error("systemd_service_logs failed");
-          return res.output;
-        },
-      ),
-      tool(
-        "docker_container_action",
-        "Manage Docker container",
-        "Start, stop or restart one validated Docker container. Requires exec scope.",
-        "exec",
-        { properties: { host_id: hostIdProp, resource: { type: "string" }, action: { type: "string" }, approval_id: { type: "string" } }, required: ["host_id", "resource", "action"] },
-        async (rt, args) => {
-          rt.requireScope("exec");
-          const resource = strArg(args, "resource");
-          const action = strArg(args, "action");
-          const cmd = dockerActionCommand(resource, action);
-          if (rt.auth.commandRestrictionsEnabled && !rt.auth.allowedCommands.includes(cmd)) {
-            throw new Error("MCP token command policy does not allow this Docker operation");
-          }
-          const host = rt.loadHost(strArg(args, "host_id"));
-          rt.authorizeMutation("docker_container_action", host.id, strArg(args, "approval_id"), { resource, action }, { resource, action });
-          const started = Date.now();
-          const res = await this.monitoring.runMonitoringCommand(host, cmd, 20_000);
-          rt.audit("docker_container_action", host.id, { resource, action, exit_code: res.exitCode });
-          if (res.exitCode !== 0) throw new Error(`docker_container_action failed (exit ${res.exitCode}): ${res.output}`);
-          return { output: res.output, exit_code: res.exitCode, duration_ms: Date.now() - started };
-        },
-      ),
-      tool(
-        "systemd_service_action",
-        "Manage systemd service",
-        "Start, stop or restart one validated systemd service. Requires exec scope.",
-        "exec",
-        { properties: { host_id: hostIdProp, resource: { type: "string" }, action: { type: "string" }, approval_id: { type: "string" } }, required: ["host_id", "resource", "action"] },
-        async (rt, args) => {
-          rt.requireScope("exec");
-          const resource = strArg(args, "resource");
-          const action = strArg(args, "action");
-          const cmd = systemdActionCommand(resource, action);
-          if (rt.auth.commandRestrictionsEnabled && !rt.auth.allowedCommands.includes(cmd)) {
-            throw new Error("MCP token command policy does not allow this systemd operation");
-          }
-          const host = rt.loadHost(strArg(args, "host_id"));
-          rt.authorizeMutation("systemd_service_action", host.id, strArg(args, "approval_id"), { resource, action }, { resource, action });
-          const started = Date.now();
-          const res = await this.monitoring.runMonitoringCommand(host, cmd, 20_000);
-          rt.audit("systemd_service_action", host.id, { resource, action, exit_code: res.exitCode });
-          if (res.exitCode !== 0) throw new Error(`systemd_service_action failed (exit ${res.exitCode}): ${res.output}`);
-          return { output: res.output, exit_code: res.exitCode, duration_ms: Date.now() - started };
-        },
-      ),
 
       // File tools
-      tool("list_files", "List device files", "List remote directory entries.", "read", { properties: { host_id: hostIdProp, path: { type: "string" } }, required: ["host_id"] }, (rt, args) => runSftpList(rt, strArg(args, "host_id"), strArg(args, "path"))),
-      tool("sftp_list", "List remote files", "List remote directory entries.", "read", { properties: { host_id: hostIdProp, path: { type: "string" } }, required: ["host_id"] }, (rt, args) => runSftpList(rt, strArg(args, "host_id"), strArg(args, "path"))),
-      tool("read_file", "Read remote text file", "Read UTF-8 text file up to 2 MiB.", "read", { properties: { host_id: hostIdProp, path: { type: "string" } }, required: ["host_id", "path"] }, (rt, args) => runSftpRead(rt, strArg(args, "host_id"), strArg(args, "path"))),
-      tool("sftp_read", "Read remote file", "Read UTF-8 text file up to 2 MiB.", "read", { properties: { host_id: hostIdProp, path: { type: "string" } }, required: ["host_id", "path"] }, (rt, args) => runSftpRead(rt, strArg(args, "host_id"), strArg(args, "path"))),
-      tool("write_file", "Write remote text file", "Write UTF-8 text file with optimistic SHA-256 and backup.", "write", { properties: { host_id: hostIdProp, path: { type: "string" }, content: { type: "string" }, expected_sha256: { type: "string" }, approval_id: { type: "string" } }, required: ["host_id", "path", "content", "expected_sha256"] }, (rt, args) => runSftpWrite(rt, args, "write_file")),
-      tool("sftp_write", "Write remote file", "Write UTF-8 text file with optimistic SHA-256 and backup.", "write", { properties: { host_id: hostIdProp, path: { type: "string" }, content: { type: "string" }, expected_sha256: { type: "string" }, approval_id: { type: "string" } }, required: ["host_id", "path", "content", "expected_sha256"] }, (rt, args) => runSftpWrite(rt, args, "sftp_write")),
+      tool("list_files", "List device files", "List remote directory entries.", "read", { properties: { host_id: hostIdProp, path: { type: "string" } }, required: ["host_id"] }, (rt, args) => runAgentList(rt, strArg(args, "host_id"), strArg(args, "path"))),
+      tool("read_file", "Read remote text file", "Read UTF-8 text file up to 2 MiB.", "read", { properties: { host_id: hostIdProp, path: { type: "string" } }, required: ["host_id", "path"] }, (rt, args) => runAgentRead(rt, strArg(args, "host_id"), strArg(args, "path"))),
+      tool("write_file", "Write remote text file", "Write UTF-8 text file with optimistic SHA-256 and backup.", "write", { properties: { host_id: hostIdProp, path: { type: "string" }, content: { type: "string" }, expected_sha256: { type: "string" }, approval_id: { type: "string" } }, required: ["host_id", "path", "content", "expected_sha256"] }, (rt, args) => runAgentWrite(rt, args, "write_file")),
       tool(
         "download_link_create",
         "Create one-time file download link",
@@ -1455,25 +1281,10 @@ export class McpController {
           rt.checkPath(remotePath);
           const host = rt.loadHost(hostId);
           const mins = Math.min(Math.max(numArg(args, "expires_minutes", 30), 1), 1440);
-          let data: Buffer;
-          let fileName: string;
-          if (selectDeviceChannel(host) === "agent") {
-            try {
-              const { output } = await this.agents.runAgentTask(host.id, rt.auth.userId, "fs_download", { path: remotePath, max_bytes: MAX_EPHEMERAL_BYTES }, 300_000);
-              const parsed = JSON.parse(output) as { content_base64: string };
-              data = Buffer.from(parsed.content_base64, "base64");
-              fileName = posixPath.basename(normalizeRemotePath(remotePath));
-            } catch (err) {
-              if (!shouldFallbackToSSH(err) || host.connectionType !== "hybrid") throw err;
-              const res = await getSshManager().downloadFile(host, remotePath);
-              data = res.data;
-              fileName = res.fileName;
-            }
-          } else {
-            const res = await getSshManager().downloadFile(host, remotePath);
-            data = res.data;
-            fileName = res.fileName;
-          }
+          const { output } = await this.agents.runAgentTask(host.id, rt.auth.userId, "fs_download", { path: remotePath, max_bytes: MAX_EPHEMERAL_BYTES }, 300_000);
+          const parsed = JSON.parse(output) as { content_base64: string };
+          const data = Buffer.from(parsed.content_base64, "base64");
+          const fileName = posixPath.basename(normalizeRemotePath(remotePath));
 
           const token = randomToken("", 24);
           const tokenHash = sha256Hex(token);
@@ -1524,24 +1335,15 @@ export class McpController {
           const host = rt.loadHost(hostId);
           const sum = sha256Hex(data);
           rt.authorizeMutation("upload_file", hostId, strArg(args, "approval_id"), { path: remotePath, sha256: sum, bytes: data.length }, { path: remotePath, content_sha256: sum, content_bytes: data.length });
-          if (selectDeviceChannel(host) === "agent") {
-            try {
-              await this.agents.runAgentTask(host.id, rt.auth.userId, "fs_upload", { path: remotePath, content_base64: b64, max_bytes: MAX_MCP_UPLOAD_BYTES }, 300_000);
-            } catch (err) {
-              if (!shouldFallbackToSSH(err) || host.connectionType !== "hybrid") throw err;
-              await getSshManager().uploadFile(host, remotePath, data, rt.auth.pathRestrictionsEnabled ? rt.auth.allowedPaths : undefined);
-            }
-          } else {
-            await getSshManager().uploadFile(host, remotePath, data, rt.auth.pathRestrictionsEnabled ? rt.auth.allowedPaths : undefined);
-          }
+          await this.agents.runAgentTask(host.id, rt.auth.userId, "fs_upload", { path: remotePath, content_base64: b64, max_bytes: MAX_MCP_UPLOAD_BYTES }, 300_000);
           rt.audit("upload_file", hostId, { path: remotePath, bytes: data.length, sha256: sum });
           return { path: remotePath, bytes: data.length, sha256: sum };
         },
       ),
       tool(
-        "sftp_delete",
+        "delete_file",
         "Delete remote file",
-        "Delete a remote file or empty directory.",
+        "Delete a remote file or empty directory via Connector Agent.",
         "write",
         { properties: { host_id: hostIdProp, path: { type: "string" }, approval_id: { type: "string" } }, required: ["host_id", "path"] },
         async (rt, args) => {
@@ -1550,25 +1352,16 @@ export class McpController {
           const remotePath = strArg(args, "path");
           rt.checkPath(remotePath);
           const host = rt.loadHost(hostId);
-          rt.authorizeMutation("sftp_delete", hostId, strArg(args, "approval_id"), remotePath, { path: remotePath });
-          if (selectDeviceChannel(host) === "agent") {
-            try {
-              await this.agents.runAgentTask(host.id, rt.auth.userId, "fs_delete", { path: remotePath });
-            } catch (err) {
-              if (!shouldFallbackToSSH(err) || host.connectionType !== "hybrid") throw err;
-              await getSshManager().deleteFile(host, remotePath);
-            }
-          } else {
-            await getSshManager().deleteFile(host, remotePath);
-          }
-          rt.audit("sftp_delete", hostId, { path: remotePath });
+          rt.authorizeMutation("delete_file", hostId, strArg(args, "approval_id"), remotePath, { path: remotePath });
+          await this.agents.runAgentTask(host.id, rt.auth.userId, "fs_delete", { path: remotePath });
+          rt.audit("delete_file", hostId, { path: remotePath });
           return { status: "deleted", path: remotePath };
         },
       ),
       tool(
-        "sftp_rename",
+        "rename_file",
         "Move or rename remote file",
-        "Rename or move a remote file or directory.",
+        "Rename or move a remote file or directory via Connector Agent.",
         "write",
         { properties: { host_id: hostIdProp, from: { type: "string" }, to: { type: "string" }, approval_id: { type: "string" } }, required: ["host_id", "from", "to"] },
         async (rt, args) => {
@@ -1579,25 +1372,16 @@ export class McpController {
           rt.checkPath(from);
           rt.checkPath(to);
           const host = rt.loadHost(hostId);
-          rt.authorizeMutation("sftp_rename", hostId, strArg(args, "approval_id"), { from, to }, { from, to });
-          if (selectDeviceChannel(host) === "agent") {
-            try {
-              await this.agents.runAgentTask(host.id, rt.auth.userId, "fs_rename", { path: from, to });
-            } catch (err) {
-              if (!shouldFallbackToSSH(err) || host.connectionType !== "hybrid") throw err;
-              await getSshManager().renameFile(host, from, to);
-            }
-          } else {
-            await getSshManager().renameFile(host, from, to);
-          }
-          rt.audit("sftp_rename", hostId, { from, to });
+          rt.authorizeMutation("rename_file", hostId, strArg(args, "approval_id"), { from, to }, { from, to });
+          await this.agents.runAgentTask(host.id, rt.auth.userId, "fs_rename", { path: from, to });
+          rt.audit("rename_file", hostId, { from, to });
           return { status: "renamed", from, to };
         },
       ),
       tool(
-        "sftp_mkdir",
+        "make_directory",
         "Create remote directory",
-        "Create a directory on the remote device.",
+        "Create a directory on the remote device via Connector Agent.",
         "write",
         { properties: { host_id: hostIdProp, path: { type: "string" }, approval_id: { type: "string" } }, required: ["host_id", "path"] },
         async (rt, args) => {
@@ -1606,93 +1390,15 @@ export class McpController {
           const remotePath = strArg(args, "path");
           rt.checkPath(remotePath);
           const host = rt.loadHost(hostId);
-          rt.authorizeMutation("sftp_mkdir", hostId, strArg(args, "approval_id"), remotePath, { path: remotePath });
-          if (selectDeviceChannel(host) === "agent") {
-            try {
-              await this.agents.runAgentTask(host.id, rt.auth.userId, "fs_mkdir", { path: remotePath });
-            } catch (err) {
-              if (!shouldFallbackToSSH(err) || host.connectionType !== "hybrid") throw err;
-              await getSshManager().makeDirectory(host, remotePath);
-            }
-          } else {
-            await getSshManager().makeDirectory(host, remotePath);
-          }
-          rt.audit("sftp_mkdir", hostId, { path: remotePath });
+          rt.authorizeMutation("make_directory", hostId, strArg(args, "approval_id"), remotePath, { path: remotePath });
+          await this.agents.runAgentTask(host.id, rt.auth.userId, "fs_mkdir", { path: remotePath });
+          rt.audit("make_directory", hostId, { path: remotePath });
           return { status: "created", path: remotePath };
         },
       ),
 
       // Command Execution & Jobs
-      tool("run_command", "Run remote command", "Execute a bounded command on the selected device. Requires exec scope.", "exec", { properties: { host_id: hostIdProp, command: { type: "string" }, timeout_seconds: { type: "integer" }, approval_id: { type: "string" } }, required: ["host_id", "command"] }, (rt, args) => runExecCommand(rt, args, "run_command")),
-      tool("ssh_exec", "Execute SSH command", "Execute a bounded command on the selected device. Requires exec scope.", "exec", { properties: { host_id: hostIdProp, command: { type: "string" }, timeout_seconds: { type: "integer" }, approval_id: { type: "string" } }, required: ["host_id", "command"] }, (rt, args) => runExecCommand(rt, args, "ssh_exec")),
-      tool(
-        "ssh_exec_many",
-        "Run SSH command on multiple devices",
-        "Run the same command on up to 10 selected devices. Requires exec scope.",
-        "exec",
-        {
-          properties: {
-            host_ids: { type: "array", items: { type: "string" } },
-            command: { type: "string" },
-            timeout_seconds: { type: "integer" },
-            approval_ids: { type: "object" },
-          },
-          required: ["host_ids", "command"],
-        },
-        async (rt, args) => {
-          rt.requireScope("exec");
-          const hostIds = Array.isArray(args.host_ids) ? args.host_ids.map(String) : [];
-          const command = strArg(args, "command");
-          const timeoutSec = numArg(args, "timeout_seconds", 15);
-          const approvalIds = (args.approval_ids && typeof args.approval_ids === "object"
-            ? args.approval_ids
-            : {}) as Record<string, string>;
-
-          if (hostIds.length === 0 || hostIds.length > 10) {
-            throw new Error("host_ids must contain between 1 and 10 devices");
-          }
-          if (!command || Buffer.byteLength(command) > 16384 || command.includes("\0")) {
-            throw new Error("command must be non-empty and at most 16 KiB");
-          }
-          if (rt.auth.commandRestrictionsEnabled && !rt.auth.allowedCommands.includes(command)) {
-            throw new Error("MCP token is not allowed to execute this exact command");
-          }
-          const loadedHosts = hostIds.map((hid) => rt.loadHost(hid));
-          const pending: Record<string, string> = {};
-          if (rt.auth.requireApproval) {
-            for (const h of loadedHosts) {
-              if (!approvalIds[h.id]) {
-                try {
-                  rt.authorizeMutation("run_command", h.id, undefined, { command, timeout_seconds: timeoutSec }, { command, batch: true });
-                } catch (e) {
-                  const m = e instanceof Error ? e.message.match(/approval_id=([a-f0-9-]+)/i) : null;
-                  if (m) pending[h.id] = m[1];
-                }
-              }
-            }
-            if (Object.keys(pending).length > 0) return { pending_approvals: pending };
-            for (const h of loadedHosts) {
-              rt.authorizeMutation("run_command", h.id, approvalIds[h.id], { command, timeout_seconds: timeoutSec }, { command, batch: true });
-            }
-          }
-
-          const results = [];
-          for (const host of loadedHosts) {
-            const started = Date.now();
-            try {
-              const r =
-                selectDeviceChannel(host) === "agent"
-                  ? await this.agents.runAgentCommand(host.id, rt.auth.userId, command, timeoutSec * 1000)
-                  : await getSshManager().runCommand(host, command, timeoutSec * 1000);
-              results.push({ host_id: host.id, output: r.output, exit_code: r.exitCode, duration_ms: Date.now() - started });
-            } catch (err) {
-              results.push({ host_id: host.id, exit_code: 1, error: err instanceof Error ? err.message : "Failed", duration_ms: Date.now() - started });
-            }
-            rt.audit("ssh_exec_many", host.id, { command_sha256: sha256Hex(command), batch_size: loadedHosts.length });
-          }
-          return { results };
-        },
-      ),
+      tool("run_command", "Run remote command", "Execute a bounded command on the selected device via Connector Agent. Requires exec scope.", "exec", { properties: { host_id: hostIdProp, command: { type: "string" }, timeout_seconds: { type: "integer" }, approval_id: { type: "string" } }, required: ["host_id", "command"] }, (rt, args) => runExecCommand(rt, args, "run_command")),
       tool(
         "job_start",
         "Start remote background job",
@@ -1770,10 +1476,7 @@ export class McpController {
 
           void (async () => {
             try {
-              const r =
-                selectDeviceChannel(host) === "agent"
-                  ? await this.agents.runAgentTask(hostId, rt.auth.userId, "job_exec", { command, environment: envName }, timeoutSec * 1000)
-                  : await getSshManager().runCommand(host, command, timeoutSec * 1000, secretEnv);
+              const r = await this.agents.runAgentTask(hostId, rt.auth.userId, "job_exec", { command, environment: envName }, timeoutSec * 1000);
               jobObj.output = redactSecretValues(r.output, secretEnv).slice(0, 65536);
               jobObj.exitCode = r.exitCode;
               jobObj.status = controller.signal.aborted ? "stopped" : "finished";
@@ -1881,7 +1584,7 @@ export class McpController {
           const sessionId = crypto.randomUUID();
           const now = new Date().toISOString();
           const { db } = getDatabase();
-          let transport = selectDeviceChannel(host);
+          const transport = "agent";
           db.insert(terminalSessions)
             .values({
               id: sessionId,
@@ -1895,11 +1598,7 @@ export class McpController {
             })
             .run();
 
-          if (transport === "agent") {
-            await this.agents.runAgentTask(host.id, rt.auth.userId, "terminal_open", { session_id: sessionId, cols: 120, rows: 40 }, 15_000);
-          } else {
-            await getSshManager().startTerminalSession(sessionId, host, 120, 40);
-          }
+          await this.agents.runAgentTask(host.id, rt.auth.userId, "terminal_open", { session_id: sessionId, cols: 120, rows: 40 }, 15_000);
           db.update(terminalSessions).set({ state: "active", transportType: transport }).where(eq(terminalSessions.id, sessionId)).run();
           mcpSessionOwners.set(sessionId, rt.auth.tokenId);
           mcpSessionCursors.set(sessionId, 0);
@@ -1923,29 +1622,19 @@ export class McpController {
           const { db } = getDatabase();
           const row = db.select().from(terminalSessions).where(and(eq(terminalSessions.id, sessionId), eq(terminalSessions.userId, rt.auth.userId))).get();
           if (!row || row.state !== "active") throw new Error("session is not active");
-          if (row.transportType === "agent") {
-            db.insert(agentTerminalIo).values({ sessionId, direction: "input", data: Buffer.from(`${cmd}\n`, "utf8").toString("base64"), createdAt: new Date().toISOString() }).run();
-            await new Promise((r) => setTimeout(r, 600));
-            const cur = mcpSessionCursors.get(sessionId) ?? 0;
-            const outRows = db.select().from(agentTerminalIo).where(and(eq(agentTerminalIo.sessionId, sessionId), eq(agentTerminalIo.direction, "output"), gt(agentTerminalIo.id, cur))).all();
-            let text = "";
-            let nextCur = cur;
-            for (const o of outRows) {
-              text += Buffer.from(o.data, "base64").toString("utf8");
-              nextCur = o.id;
-            }
-            mcpSessionCursors.set(sessionId, nextCur);
-            return { session_id: sessionId, host_id: row.hostId, output: text, status: "completed" };
+          db.insert(agentTerminalIo).values({ sessionId, direction: "input", data: Buffer.from(`${cmd}\n`, "utf8").toString("base64"), createdAt: new Date().toISOString() }).run();
+          await new Promise((r) => setTimeout(r, 600));
+          const cur = mcpSessionCursors.get(sessionId) ?? 0;
+          const outRows = db.select().from(agentTerminalIo).where(and(eq(agentTerminalIo.sessionId, sessionId), eq(agentTerminalIo.direction, "output"), gt(agentTerminalIo.id, cur))).all();
+          let text = "";
+          let nextCur = cur;
+          for (const o of outRows) {
+            text += Buffer.from(o.data, "base64").toString("utf8");
+            nextCur = o.id;
           }
-          const mgr = getSshManager();
-          const active = mgr.getSession(sessionId);
-          if (!active) throw new Error("SSH session is closed");
-          const beforeCursor = active.nextSeq - 1;
-          active.writeInput(Buffer.from(`${cmd}\n`, "utf8"));
-          await new Promise((r) => setTimeout(r, 500));
-          const read = mgr.readOutputSince(active, beforeCursor, 65536);
+          mcpSessionCursors.set(sessionId, nextCur);
           rt.audit("session_exec", row.hostId, { session_id: sessionId });
-          return { session_id: sessionId, host_id: row.hostId, output: read.output, status: "completed" };
+          return { session_id: sessionId, host_id: row.hostId, output: text, status: "completed" };
         },
       ),
       tool(
@@ -1962,7 +1651,7 @@ export class McpController {
           }
           mcpSessionOwners.delete(sessionId);
           mcpSessionCursors.delete(sessionId);
-          getSshManager().getSession(sessionId)?.close();
+          getTerminalSessionRegistry().getSession(sessionId)?.close();
           const { db } = getDatabase();
           db.update(terminalSessions).set({ state: "closed", endedAt: new Date().toISOString() }).where(eq(terminalSessions.id, sessionId)).run();
           rt.audit("session_close", null, { session_id: sessionId });
@@ -2033,13 +1722,8 @@ export class McpController {
           const sessionId = crypto.randomUUID();
           const now = new Date().toISOString();
           const { db } = getDatabase();
-          const transport = selectDeviceChannel(host);
-          db.insert(terminalSessions).values({ id: sessionId, userId: rt.auth.userId, hostId: host.id, state: "connecting", cols, rows, transportType: transport, startedAt: now }).run();
-          if (transport === "agent") {
-            await this.agents.runAgentTask(host.id, rt.auth.userId, "terminal_open", { session_id: sessionId, cols, rows }, 15_000);
-          } else {
-            await getSshManager().startTerminalSession(sessionId, host, cols, rows);
-          }
+          db.insert(terminalSessions).values({ id: sessionId, userId: rt.auth.userId, hostId: host.id, state: "connecting", cols, rows, transportType: "agent", startedAt: now }).run();
+          await this.agents.runAgentTask(host.id, rt.auth.userId, "terminal_open", { session_id: sessionId, cols, rows }, 15_000);
           db.update(terminalSessions).set({ state: "active" }).where(eq(terminalSessions.id, sessionId)).run();
           rt.audit("terminal_session_open", host.id, { session_id: sessionId, cols, rows });
           return { session_id: sessionId, host_id: host.id, status: "active", stream_url: `/api/v1/terminal/sessions/${sessionId}/stream` };
@@ -2061,12 +1745,10 @@ export class McpController {
           if (!row || row.state !== "active") throw new Error("active terminal session not found");
           rt.loadHost(row.hostId);
           rt.authorizeMutation("terminal_session_write", row.hostId, strArg(args, "approval_id"), { session_id: sessionId, sha256: sha256Hex(data), bytes: data.length }, { session_id: sessionId, input_bytes: data.length });
-          const active = getSshManager().getSession(sessionId);
+          const active = getTerminalSessionRegistry().getSession(sessionId);
           if (active) active.writeInput(Buffer.from(data, "utf8"));
-          else if (row.transportType === "agent") {
+          else {
             db.insert(agentTerminalIo).values({ sessionId, direction: "input", data: Buffer.from(data, "utf8").toString("base64"), createdAt: new Date().toISOString() }).run();
-          } else {
-            throw new Error("terminal session is not writable");
           }
           rt.audit("terminal_session_write", row.hostId, { session_id: sessionId, input_bytes: data.length });
           return { status: "sent" };
@@ -2087,24 +1769,15 @@ export class McpController {
           const row = db.select().from(terminalSessions).where(and(eq(terminalSessions.id, sessionId), eq(terminalSessions.userId, rt.auth.userId))).get();
           if (!row) throw new Error("terminal session not found");
           rt.loadHost(row.hostId);
-          if (row.transportType === "agent") {
-            if (waitMs > 0) await new Promise((r) => setTimeout(r, waitMs));
-            const outRows = db.select().from(agentTerminalIo).where(and(eq(agentTerminalIo.sessionId, sessionId), eq(agentTerminalIo.direction, "output"), gt(agentTerminalIo.id, cursor))).limit(256).all();
-            let output = "";
-            let nextCur = cursor;
-            for (const o of outRows) {
-              output += Buffer.from(o.data, "base64").toString("utf8");
-              nextCur = o.id;
-            }
-            return { session_id: sessionId, output, cursor: nextCur, state: row.state };
+          if (waitMs > 0) await new Promise((r) => setTimeout(r, waitMs));
+          const outRows = db.select().from(agentTerminalIo).where(and(eq(agentTerminalIo.sessionId, sessionId), eq(agentTerminalIo.direction, "output"), gt(agentTerminalIo.id, cursor))).limit(256).all();
+          let output = "";
+          let nextCur = cursor;
+          for (const o of outRows) {
+            output += Buffer.from(o.data, "base64").toString("utf8");
+            nextCur = o.id;
           }
-          const active = getSshManager().getSession(sessionId);
-          if (!active) return { session_id: sessionId, output: "", cursor, state: "closed" };
-          if (waitMs > 0 && active.nextSeq - 1 <= cursor) {
-            await new Promise((r) => setTimeout(r, waitMs));
-          }
-          const res = getSshManager().readOutputSince(active, cursor, 65536);
-          return { session_id: sessionId, output: res.output, cursor: res.cursor, state: active.state };
+          return { session_id: sessionId, output, cursor: nextCur, state: row.state };
         },
       ),
       tool(
@@ -2123,7 +1796,7 @@ export class McpController {
           if (!row || row.state !== "active") throw new Error("active terminal session not found");
           rt.loadHost(row.hostId);
           rt.authorizeMutation("terminal_session_resize", row.hostId, strArg(args, "approval_id"), { session_id: sessionId, cols, rows }, { session_id: sessionId, cols, rows });
-          getSshManager().getSession(sessionId)?.resize(cols, rows);
+          getTerminalSessionRegistry().getSession(sessionId)?.resize(cols, rows);
           db.update(terminalSessions).set({ cols, rows }).where(eq(terminalSessions.id, sessionId)).run();
           rt.audit("terminal_session_resize", row.hostId, { session_id: sessionId, cols, rows });
           return { status: "resized" };
@@ -2143,186 +1816,10 @@ export class McpController {
           if (!row) throw new Error("terminal session not found");
           rt.loadHost(row.hostId);
           rt.authorizeMutation("terminal_session_close", row.hostId, strArg(args, "approval_id"), { session_id: sessionId }, { session_id: sessionId });
-          getSshManager().getSession(sessionId)?.close();
+          getTerminalSessionRegistry().getSession(sessionId)?.close();
           db.update(terminalSessions).set({ state: "closed", endedAt: new Date().toISOString() }).where(eq(terminalSessions.id, sessionId)).run();
           rt.audit("terminal_session_close", row.hostId, { session_id: sessionId });
           return { status: "closed" };
-        },
-      ),
-      tool(
-        "terminal_tunnels_list",
-        "List terminal port forwards",
-        "List active port-forwarding tunnels for an active terminal session.",
-        "read",
-        { properties: { session_id: { type: "string" } }, required: ["session_id"] },
-        async (rt, args) => {
-          rt.requireScope("read");
-          const sessionId = strArg(args, "session_id");
-          const { db } = getDatabase();
-          const row = db.select().from(terminalSessions).where(and(eq(terminalSessions.id, sessionId), eq(terminalSessions.userId, rt.auth.userId))).get();
-          if (!row) throw new Error("terminal session not found");
-          rt.loadHost(row.hostId);
-          return getSshManager().listTunnels(sessionId);
-        },
-      ),
-      tool(
-        "terminal_tunnel_create",
-        "Create terminal port forward",
-        "Create a local, remote, or dynamic SOCKS tunnel on an active session.",
-        "exec",
-        { properties: { session_id: { type: "string" }, config: { type: "object" }, approval_id: { type: "string" } }, required: ["session_id", "config"] },
-        async (rt, args) => {
-          rt.requireScope("exec");
-          const sessionId = strArg(args, "session_id");
-          const { db } = getDatabase();
-          const row = db.select().from(terminalSessions).where(and(eq(terminalSessions.id, sessionId), eq(terminalSessions.userId, rt.auth.userId), eq(terminalSessions.state, "active"))).get();
-          if (!row) throw new Error("active terminal session not found");
-          rt.loadHost(row.hostId);
-          const cfg = (args.config ?? {}) as TunnelConfigInput;
-          rt.authorizeMutation("terminal_tunnel_create", row.hostId, strArg(args, "approval_id"), { session_id: sessionId, config: cfg }, { session_id: sessionId, config: cfg });
-          const info = await getSshManager().addTunnel(sessionId, cfg);
-          rt.audit("terminal_tunnel_create", row.hostId, { session_id: sessionId, tunnel_id: info.id });
-          return info;
-        },
-      ),
-      tool(
-        "terminal_tunnel_close",
-        "Close terminal port forward",
-        "Close an active port-forwarding tunnel.",
-        "exec",
-        { properties: { session_id: { type: "string" }, tunnel_id: { type: "string" }, approval_id: { type: "string" } }, required: ["session_id", "tunnel_id"] },
-        async (rt, args) => {
-          rt.requireScope("exec");
-          const sessionId = strArg(args, "session_id");
-          const tunnelId = strArg(args, "tunnel_id");
-          const { db } = getDatabase();
-          const row = db.select().from(terminalSessions).where(and(eq(terminalSessions.id, sessionId), eq(terminalSessions.userId, rt.auth.userId))).get();
-          if (!row) throw new Error("terminal session not found");
-          rt.loadHost(row.hostId);
-          rt.authorizeMutation("terminal_tunnel_close", row.hostId, strArg(args, "approval_id"), { session_id: sessionId, tunnel_id: tunnelId }, { session_id: sessionId, tunnel_id: tunnelId });
-          if (!getSshManager().closeTunnel(sessionId, tunnelId)) throw new Error("tunnel not found");
-          rt.audit("terminal_tunnel_close", row.hostId, { session_id: sessionId, tunnel_id: tunnelId });
-          return { status: "closed" };
-        },
-      ),
-
-      // Host Keys & Config
-      tool(
-        "host_key_probe",
-        "Probe SSH host key",
-        "Retrieve currently presented SSH host public key and SHA256 fingerprint without trusting it.",
-        "read",
-        { properties: { host_id: hostIdProp }, required: ["host_id"] },
-        async (rt, args) => {
-          rt.requireScope("read");
-          const host = rt.loadHost(strArg(args, "host_id"));
-          const res = await getSshManager().probeHostKey(host);
-          rt.audit("host_key_probe", host.id, { fingerprint: res.fingerprint });
-          return { algorithm: res.algorithm, fingerprint: res.fingerprint, public_key_base64: res.public_key, status: res.status };
-        },
-      ),
-      tool(
-        "host_key_trust",
-        "Trust SSH host key",
-        "Pin the exact SSH host public key returned by host_key_probe.",
-        "write",
-        { properties: { host_id: hostIdProp, public_key_base64: { type: "string" }, fingerprint: { type: "string" }, approval_id: { type: "string" } }, required: ["host_id", "public_key_base64", "fingerprint"] },
-        async (rt, args) => {
-          rt.requireScope("write");
-          const host = rt.loadHost(strArg(args, "host_id"));
-          const pubB64 = strArg(args, "public_key_base64");
-          const fp = strArg(args, "fingerprint");
-          const wire = Buffer.from(pubB64, "base64");
-          if (wire.length < 16 || sshPublicKeyFingerprint(wire) !== fp) {
-            throw new Error("public key and fingerprint do not match");
-          }
-          rt.authorizeMutation("host_key_trust", host.id, strArg(args, "approval_id"), { fingerprint: fp, public_key_sha256: sha256Hex(wire) }, { fingerprint: fp });
-          const { db } = getDatabase();
-          const now = new Date().toISOString();
-          const action = host.trustedHostKeyFingerprint && host.trustedHostKeyFingerprint !== fp ? "rotated" : "trusted";
-          db.update(hosts).set({ trustedHostKeyBase64: pubB64, trustedHostKeyFingerprint: fp, hostKeyTrustedAt: now, updatedAt: now }).where(eq(hosts.id, host.id)).run();
-          db.insert(hostKeyHistory).values({ userId: rt.auth.userId, hostId: host.id, action, previousFingerprint: host.trustedHostKeyFingerprint ?? null, currentFingerprint: fp, createdAt: now }).run();
-          rt.audit("host_key_trust", host.id, { fingerprint: fp, action });
-          return { status: "trusted", action, fingerprint: fp };
-        },
-      ),
-      tool(
-        "host_key_untrust",
-        "Remove trusted SSH host key",
-        "Remove the pinned SSH host key.",
-        "write",
-        { properties: { host_id: hostIdProp, approval_id: { type: "string" } }, required: ["host_id"] },
-        async (rt, args) => {
-          rt.requireScope("write");
-          const host = rt.loadHost(strArg(args, "host_id"));
-          rt.authorizeMutation("host_key_untrust", host.id, strArg(args, "approval_id"), { host_id: host.id, action: "untrust" }, { host_id: host.id, action: "untrust" });
-          const { db } = getDatabase();
-          const now = new Date().toISOString();
-          db.update(hosts).set({ trustedHostKeyBase64: null, trustedHostKeyFingerprint: null, hostKeyTrustedAt: null, updatedAt: now }).where(eq(hosts.id, host.id)).run();
-          db.insert(hostKeyHistory).values({ userId: rt.auth.userId, hostId: host.id, action: "untrusted", previousFingerprint: host.trustedHostKeyFingerprint ?? null, currentFingerprint: null, createdAt: now }).run();
-          rt.audit("host_key_untrust", host.id, {});
-          return { status: "untrusted" };
-        },
-      ),
-      tool(
-        "host_key_history",
-        "Read SSH host-key history",
-        "Read trusted, rotated, and removed SSH host-key history for an authorized device.",
-        "read",
-        { properties: { host_id: hostIdProp }, required: ["host_id"] },
-        async (rt, args) => {
-          rt.requireScope("read");
-          const host = rt.loadHost(strArg(args, "host_id"));
-          const { db } = getDatabase();
-          return db.select().from(hostKeyHistory).where(and(eq(hostKeyHistory.userId, rt.auth.userId), eq(hostKeyHistory.hostId, host.id))).orderBy(desc(hostKeyHistory.createdAt)).limit(50).all();
-        },
-      ),
-      tool(
-        "host_security_events",
-        "Read SSH host security events",
-        "Read recent SSH host-key and connection diagnostic security events.",
-        "read",
-        { properties: { host_id: hostIdProp }, required: ["host_id"] },
-        async (rt, args) => {
-          rt.requireScope("read");
-          const host = rt.loadHost(strArg(args, "host_id"));
-          const { db } = getDatabase();
-          return db.select().from(hostKeyHistory).where(and(eq(hostKeyHistory.userId, rt.auth.userId), eq(hostKeyHistory.hostId, host.id))).orderBy(desc(hostKeyHistory.createdAt)).limit(50).all();
-        },
-      ),
-      tool(
-        "ssh_config_parse",
-        "Parse OpenSSH client config",
-        "Parse a safe subset of OpenSSH config into structured entries.",
-        "read",
-        { properties: { config: { type: "string" } }, required: ["config"] },
-        async (rt, args) => {
-          rt.requireScope("read");
-          const entries = parseSSHConfig(strArg(args, "config"));
-          rt.audit("ssh_config_parse", null, { host_count: entries.length });
-          return entries;
-        },
-      ),
-      tool(
-        "ssh_config_export",
-        "Export authorized SSH config",
-        "Render a safe OpenSSH config for authorized saved devices.",
-        "read",
-        { properties: {} },
-        async (rt) => {
-          rt.requireScope("read");
-          const { db } = getDatabase();
-          const allHosts = db.select().from(hosts).where(eq(hosts.userId, rt.auth.userId)).all();
-          const selected = allHosts.filter((h) => !rt.auth.hostRestrictionsEnabled || rt.auth.allowedHosts.includes(h.id));
-          const entries: SSHConfigEntry[] = selected.map((h) => ({
-            alias: h.name.replace(/[^A-Za-z0-9._-]+/g, "-") || "host",
-            hostname: h.hostname,
-            port: h.port,
-            username: h.username,
-          }));
-          const content = renderSSHConfig(entries);
-          rt.audit("ssh_config_export", null, { host_count: entries.length });
-          return { content, host_count: entries.length };
         },
       ),
 
@@ -2394,22 +1891,15 @@ export class McpController {
       tool(
         "agent_revoke",
         "Revoke enrolled Agent device",
-        "Revoke only the Agent channel, preserving SSH for hybrid devices.",
+        "Revoke the enrolled Connector Agent device and remove it from the fleet.",
         "write",
         { properties: { host_id: hostIdProp, approval_id: { type: "string" } }, required: ["host_id"] },
         async (rt, args) => {
           rt.requireScope("write");
           const host = rt.loadHost(strArg(args, "host_id"));
-          if (host.connectionType !== "agent" && host.connectionType !== "hybrid") {
-            throw new Error("selected device does not have an enrolled Agent channel");
-          }
           rt.authorizeMutation("agent_revoke", host.id, strArg(args, "approval_id"), { host_id: host.id, action: "revoke" }, { host_id: host.id, action: "revoke" });
           const { db } = getDatabase();
-          if (host.connectionType === "hybrid") {
-            db.update(hosts).set({ connectionType: "ssh", agentTokenHash: null, agentLastSeenAt: null, agentVersion: null }).where(eq(hosts.id, host.id)).run();
-          } else {
-            db.delete(hosts).where(eq(hosts.id, host.id)).run();
-          }
+          db.delete(hosts).where(eq(hosts.id, host.id)).run();
           rt.audit("agent_revoke", host.id, { revoked: true });
           return { status: "revoked" };
         },
@@ -2580,6 +2070,30 @@ export class McpController {
           rt.audit("local_mcp_server_tools_refresh", srv.hostId, { server_id: serverId, discovered_count: toolsList.length });
           return { server_id: serverId, discovered_count: toolsList.length, tools_require_owner_allowlist: true };
         },
+      ),
+      ...buildEnhancedMcpTools().map((enhanced) =>
+        tool(
+          enhanced.name,
+          enhanced.title,
+          enhanced.description,
+          enhanced.requiredScope,
+          enhanced.inputSchema,
+          async (rt, args) => {
+            rt.requireScope(enhanced.requiredScope);
+            const { sqlite } = getDatabase();
+            const dataSource = new SqliteMcpPlatformDataSource(sqlite);
+            const caller: McpCallerContext = {
+              tokenId: rt.auth.tokenId,
+              userId: rt.auth.userId,
+              actorLabel: `mcp:${rt.auth.tokenId}`,
+              scopes: (rt.auth.scopes.length > 0 ? rt.auth.scopes : ["read"]) as McpCallerContext["scopes"],
+              hostRestrictionsEnabled: rt.auth.hostRestrictionsEnabled,
+              allowedHostIds: rt.auth.allowedHosts,
+              requireApproval: rt.auth.requireApproval,
+            };
+            return enhanced.handler({ caller, origin: rt.origin, dataSource }, args);
+          },
+        ),
       ),
     ];
   }

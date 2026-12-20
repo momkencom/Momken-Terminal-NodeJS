@@ -626,6 +626,109 @@ CREATE TABLE IF NOT EXISTS mcp_gateway_audit_logs (
 );
 CREATE INDEX IF NOT EXISTS mcp_gateway_audit_gateway_idx ON mcp_gateway_audit_logs(gateway_id, created_at);
 CREATE INDEX IF NOT EXISTS mcp_gateway_audit_user_idx ON mcp_gateway_audit_logs(user_id, created_at);
+
+CREATE TABLE IF NOT EXISTS app_marketplace_items (
+  id TEXT PRIMARY KEY,
+  publisher_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  slug TEXT NOT NULL,
+  category TEXT NOT NULL DEFAULT 'developer_tools',
+  app_type TEXT NOT NULL DEFAULT 'mcp',
+  description TEXT NOT NULL DEFAULT '',
+  manifest_url TEXT NOT NULL DEFAULT '',
+  endpoint_url TEXT NOT NULL DEFAULT '',
+  auth_type TEXT NOT NULL DEFAULT 'api_key',
+  auth_header_name TEXT NOT NULL DEFAULT '',
+  capabilities TEXT NOT NULL DEFAULT '["tools", "resources"]',
+  discovered_tools TEXT NOT NULL DEFAULT '[]',
+  openapi_spec_json TEXT NOT NULL DEFAULT '',
+  verified INTEGER NOT NULL DEFAULT 0,
+  is_public INTEGER NOT NULL DEFAULT 1,
+  downloads_count INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS app_marketplace_slug_unique ON app_marketplace_items(slug);
+CREATE INDEX IF NOT EXISTS app_marketplace_category_idx ON app_marketplace_items(category);
+
+CREATE TABLE IF NOT EXISTS marketplace_oauth_providers (
+  id TEXT PRIMARY KEY,
+  app_id TEXT NOT NULL REFERENCES app_marketplace_items(id) ON DELETE CASCADE,
+  provider_key TEXT NOT NULL,
+  provider_kind TEXT NOT NULL DEFAULT 'oauth2',
+  authorize_url TEXT NOT NULL,
+  token_url TEXT NOT NULL,
+  revoke_url TEXT NOT NULL DEFAULT '',
+  userinfo_url TEXT NOT NULL DEFAULT '',
+  client_id TEXT NOT NULL DEFAULT '',
+  client_secret_ciphertext TEXT NOT NULL DEFAULT '',
+  env_prefix TEXT NOT NULL DEFAULT '',
+  default_scopes TEXT NOT NULL DEFAULT '[]',
+  use_pkce INTEGER NOT NULL DEFAULT 1,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS marketplace_oauth_providers_app_unique ON marketplace_oauth_providers(app_id);
+CREATE INDEX IF NOT EXISTS marketplace_oauth_providers_key_idx ON marketplace_oauth_providers(provider_key);
+
+CREATE TABLE IF NOT EXISTS app_connections (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  app_id TEXT NOT NULL REFERENCES app_marketplace_items(id) ON DELETE CASCADE,
+  label TEXT NOT NULL DEFAULT 'Primary account',
+  external_account_id TEXT NOT NULL DEFAULT '',
+  external_account_label TEXT NOT NULL DEFAULT '',
+  granted_scopes TEXT NOT NULL DEFAULT '[]',
+  access_token_ciphertext TEXT NOT NULL DEFAULT '',
+  refresh_token_ciphertext TEXT NOT NULL DEFAULT '',
+  expires_at TEXT,
+  status TEXT NOT NULL DEFAULT 'active',
+  last_refreshed_at TEXT,
+  last_error TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS app_connections_user_app_idx ON app_connections(user_id, app_id);
+CREATE INDEX IF NOT EXISTS app_connections_status_idx ON app_connections(status);
+
+CREATE TABLE IF NOT EXISTS app_marketplace_installs (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  app_id TEXT NOT NULL REFERENCES app_marketplace_items(id) ON DELETE CASCADE,
+  upstream_id TEXT REFERENCES mcp_gateway_upstreams(id) ON DELETE SET NULL,
+  gateway_id TEXT REFERENCES mcp_gateways(id) ON DELETE SET NULL,
+  connection_id TEXT REFERENCES app_connections(id) ON DELETE SET NULL,
+  status TEXT NOT NULL DEFAULT 'installed',
+  credentials_ciphertext TEXT NOT NULL DEFAULT '',
+  installed_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS app_marketplace_user_app_unique ON app_marketplace_installs(user_id, app_id);
+CREATE INDEX IF NOT EXISTS app_marketplace_installs_user_idx ON app_marketplace_installs(user_id);
+
+CREATE TABLE IF NOT EXISTS subscription_plans (
+  id TEXT PRIMARY KEY,
+  slug TEXT NOT NULL,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  monthly_price_cents INTEGER NOT NULL DEFAULT 0,
+  max_devices INTEGER NOT NULL DEFAULT 5,
+  max_gateways INTEGER NOT NULL DEFAULT 2,
+  max_upstreams INTEGER NOT NULL DEFAULT 5,
+  max_calls_per_min INTEGER NOT NULL DEFAULT 60,
+  is_active INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS subscription_plans_slug_unique ON subscription_plans(slug);
+
+CREATE TABLE IF NOT EXISTS user_subscriptions (
+  user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  plan_id TEXT NOT NULL REFERENCES subscription_plans(id) ON DELETE RESTRICT,
+  status TEXT NOT NULL DEFAULT 'active',
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS user_subscriptions_plan_idx ON user_subscriptions(plan_id);
 `;
 
 export function defaultSqlitePath(): string {
@@ -732,6 +835,43 @@ export function createSqliteDatabase(dbPath = defaultSqlitePath()): DbInstance {
     sqlite.exec("ALTER TABLE mcp_gateway_audit_logs ADD COLUMN firewall_flags TEXT NOT NULL DEFAULT '[]'");
   }
 
+  const marketCols = tableColumns("app_marketplace_items");
+  if (!marketCols.has("app_type")) {
+    sqlite.exec("ALTER TABLE app_marketplace_items ADD COLUMN app_type TEXT NOT NULL DEFAULT 'mcp'");
+  }
+  if (!marketCols.has("auth_header_name")) {
+    sqlite.exec("ALTER TABLE app_marketplace_items ADD COLUMN auth_header_name TEXT NOT NULL DEFAULT ''");
+  }
+  if (!marketCols.has("discovered_tools")) {
+    sqlite.exec("ALTER TABLE app_marketplace_items ADD COLUMN discovered_tools TEXT NOT NULL DEFAULT '[]'");
+  }
+  if (!marketCols.has("openapi_spec_json")) {
+    sqlite.exec("ALTER TABLE app_marketplace_items ADD COLUMN openapi_spec_json TEXT NOT NULL DEFAULT ''");
+  }
+  if (!marketCols.has("is_public")) {
+    sqlite.exec("ALTER TABLE app_marketplace_items ADD COLUMN is_public INTEGER NOT NULL DEFAULT 1");
+  }
+  if (!marketCols.has("source_type")) {
+    sqlite.exec("ALTER TABLE app_marketplace_items ADD COLUMN source_type TEXT NOT NULL DEFAULT 'official'");
+  }
+  if (!marketCols.has("auth_mode")) {
+    sqlite.exec("ALTER TABLE app_marketplace_items ADD COLUMN auth_mode TEXT NOT NULL DEFAULT 'manual_token'");
+  }
+  if (!marketCols.has("requested_scopes")) {
+    sqlite.exec("ALTER TABLE app_marketplace_items ADD COLUMN requested_scopes TEXT NOT NULL DEFAULT '[]'");
+  }
+
+  const installCols = tableColumns("app_marketplace_installs");
+  if (!installCols.has("gateway_id")) {
+    sqlite.exec("ALTER TABLE app_marketplace_installs ADD COLUMN gateway_id TEXT REFERENCES mcp_gateways(id) ON DELETE SET NULL");
+  }
+  if (!installCols.has("connection_id")) {
+    sqlite.exec("ALTER TABLE app_marketplace_installs ADD COLUMN connection_id TEXT REFERENCES app_connections(id) ON DELETE SET NULL");
+  }
+  if (!installCols.has("status")) {
+    sqlite.exec("ALTER TABLE app_marketplace_installs ADD COLUMN status TEXT NOT NULL DEFAULT 'installed'");
+  }
+
   const db = drizzle(sqlite, { schema });
   const now = new Date().toISOString();
 
@@ -784,6 +924,453 @@ export function createSqliteDatabase(dbPath = defaultSqlitePath()): DbInstance {
         })
         .run();
     }
+  }
+
+  // Seed default subscription plans & starter Marketplace catalog idempotently
+  try {
+    const defaultPlans = [
+      {
+        id: "plan_free",
+        slug: "free",
+        name: "Free Tier",
+        description: "For solo operators exploring Connector Agent and unified MCP routing.",
+        monthlyPriceCents: 0,
+        maxDevices: 3,
+        maxGateways: 1,
+        maxUpstreams: 3,
+        maxCallsPerMin: 60,
+      },
+      {
+        id: "plan_team",
+        slug: "team",
+        name: "Team Pro",
+        description: "For engineering teams managing fleets, policies, and shared integrations.",
+        monthlyPriceCents: 9900,
+        maxDevices: 25,
+        maxGateways: 5,
+        maxUpstreams: 20,
+        maxCallsPerMin: 300,
+      },
+      {
+        id: "plan_enterprise",
+        slug: "enterprise",
+        name: "Enterprise",
+        description: "High-throughput gateways, audit governance, and priority SLA.",
+        monthlyPriceCents: 29900,
+        maxDevices: 250,
+        maxGateways: 25,
+        maxUpstreams: 100,
+        maxCallsPerMin: 2000,
+      },
+    ];
+    for (const plan of defaultPlans) {
+      db.insert(schema.subscriptionPlans)
+        .values({ ...plan, isActive: true, createdAt: now, updatedAt: now })
+        .onConflictDoNothing()
+        .run();
+    }
+
+    const allUsers = db.select({ id: schema.users.id, role: schema.users.role }).from(schema.users).all();
+    for (const u of allUsers) {
+      const assignedPlan = u.role === "admin" || u.role === "super_admin" ? "plan_enterprise" : "plan_team";
+      db.insert(schema.userSubscriptions)
+        .values({ userId: u.id, planId: assignedPlan, status: "active", updatedAt: now })
+        .onConflictDoNothing()
+        .run();
+    }
+
+    const publisher = allUsers.find((u) => u.role === "admin" || u.role === "super_admin") ?? allUsers[0];
+    if (publisher) {
+      const starterApps = [
+        {
+          id: "mkt_github_mcp",
+          slug: "github-mcp",
+          name: "GitHub MCP Server",
+          category: "developer_tools",
+          appType: "mcp",
+          description: "Repositories, pull requests, issues, and workflow runs over Streamable HTTP MCP.",
+          endpointUrl: "https://api.githubcopilot.com/mcp/",
+          authType: "bearer",
+          authHeaderName: "Authorization",
+          capabilities: ["tools", "resources"],
+          discoveredTools: [
+            { name: "list_repositories", title: "List Repositories", description: "List accessible repositories.", readOnly: true, requiredScope: "read" as const },
+            { name: "create_issue", title: "Create Issue", description: "Open a new repository issue.", readOnly: false, requiredScope: "write" as const },
+            { name: "get_pull_request", title: "Get Pull Request", description: "Inspect pull request metadata and diff.", readOnly: true, requiredScope: "read" as const },
+          ],
+          openapiSpecJson: "",
+          verified: true,
+          downloadsCount: 842,
+        },
+        {
+          id: "mkt_slack_mcp",
+          slug: "slack-mcp",
+          name: "Slack Messaging MCP",
+          category: "communication",
+          appType: "mcp",
+          description: "Send alerts, inspect channels, and search workspace threads through one OAuth2/Bearer upstream.",
+          endpointUrl: "https://mcp.slack.com/sse",
+          authType: "oauth2",
+          authHeaderName: "Authorization",
+          capabilities: ["tools"],
+          discoveredTools: [
+            { name: "list_channels", title: "List Channels", description: "List public and joined channels.", readOnly: true, requiredScope: "read" as const },
+            { name: "post_message", title: "Post Message", description: "Send a notification message to a channel.", readOnly: false, requiredScope: "write" as const },
+          ],
+          openapiSpecJson: "",
+          verified: true,
+          downloadsCount: 519,
+        },
+        {
+          id: "mkt_brave_search",
+          slug: "brave-search-api",
+          name: "Brave Search REST API",
+          category: "search",
+          appType: "openapi",
+          description: "Web and news search REST API auto-converted into policy-gated MCP tools via OpenAPI.",
+          endpointUrl: "https://api.search.brave.com/res/v1",
+          authType: "api_key",
+          authHeaderName: "X-Subscription-Token",
+          capabilities: ["tools", "openapi"],
+          discoveredTools: [
+            {
+              name: "web_search",
+              title: "GET /web/search",
+              description: "Search the public web with Brave Search API.",
+              readOnly: true,
+              requiredScope: "read" as const,
+              inputSchema: {
+                type: "object",
+                properties: {
+                  q: { type: "string", description: "Search query string" },
+                  count: { type: "integer", description: "Number of results (1-20)" },
+                },
+                required: ["q"],
+                _http: { method: "GET", path: "/web/search", paramLocations: { q: "query", count: "query" } },
+              },
+            },
+          ],
+          openapiSpecJson: JSON.stringify({
+            openapi: "3.0.3",
+            info: { title: "Brave Search API", version: "1.0.0" },
+            servers: [{ url: "https://api.search.brave.com/res/v1" }],
+            paths: {
+              "/web/search": {
+                get: {
+                  operationId: "web_search",
+                  summary: "Search the public web with Brave Search API.",
+                  parameters: [
+                    { name: "q", in: "query", required: true, schema: { type: "string" }, description: "Search query string" },
+                    { name: "count", in: "query", required: false, schema: { type: "integer" }, description: "Number of results (1-20)" },
+                  ],
+                },
+              },
+            },
+          }),
+          verified: true,
+          downloadsCount: 394,
+        },
+        {
+          id: "mkt_linear_mcp",
+          slug: "linear-mcp",
+          name: "Linear Issues MCP",
+          category: "productivity",
+          appType: "mcp",
+          description: "Track sprints, create issues, and triage engineering bugs with API Key or OAuth2.",
+          endpointUrl: "https://mcp.linear.app/mcp",
+          authType: "api_key",
+          authHeaderName: "Authorization",
+          capabilities: ["tools", "resources"],
+          discoveredTools: [
+            { name: "list_issues", title: "List Issues", description: "Fetch issues by team or status.", readOnly: true, requiredScope: "read" as const },
+            { name: "update_issue", title: "Update Issue", description: "Update issue state, priority, or assignee.", readOnly: false, requiredScope: "write" as const },
+          ],
+          openapiSpecJson: "",
+          verified: true,
+          downloadsCount: 276,
+        },
+        {
+          id: "mkt_notion_mcp",
+          slug: "notion-mcp",
+          name: "Notion Workspace MCP",
+          category: "productivity",
+          appType: "mcp",
+          description: "Search pages, query databases, and update team documentation through official Notion OAuth.",
+          endpointUrl: "https://mcp.notion.com/mcp",
+          authType: "oauth2",
+          authHeaderName: "Authorization",
+          capabilities: ["tools", "resources"],
+          discoveredTools: [
+            { name: "search_pages", title: "Search Pages", description: "Search pages and databases in the connected Notion workspace.", readOnly: true, requiredScope: "read" as const },
+            { name: "create_page", title: "Create Page", description: "Create a new page inside a Notion database or parent page.", readOnly: false, requiredScope: "write" as const },
+          ],
+          openapiSpecJson: "",
+          verified: true,
+          downloadsCount: 618,
+        },
+        {
+          id: "mkt_jira_mcp",
+          slug: "jira-atlassian-mcp",
+          name: "Jira & Confluence MCP",
+          category: "developer_tools",
+          appType: "mcp",
+          description: "Manage Jira issues, sprints, and Confluence docs via official Atlassian OAuth 2.0 (3LO).",
+          endpointUrl: "https://mcp.atlassian.com/v1/mcp",
+          authType: "oauth2",
+          authHeaderName: "Authorization",
+          capabilities: ["tools", "resources"],
+          discoveredTools: [
+            { name: "search_jira_issues", title: "Search Jira Issues", description: "Run JQL queries across accessible Jira projects.", readOnly: true, requiredScope: "read" as const },
+            { name: "create_jira_issue", title: "Create Jira Issue", description: "Create a new bug, story, or task in Jira.", readOnly: false, requiredScope: "write" as const },
+            { name: "search_confluence", title: "Search Confluence", description: "Search engineering runbooks and documentation.", readOnly: true, requiredScope: "read" as const },
+          ],
+          openapiSpecJson: "",
+          verified: true,
+          downloadsCount: 485,
+        },
+        {
+          id: "mkt_google_mcp",
+          slug: "google-workspace-mcp",
+          name: "Google Workspace MCP",
+          category: "productivity",
+          appType: "mcp",
+          description: "Access Google Drive files, Docs, and Calendar events through official Google OAuth 2.0.",
+          endpointUrl: "https://www.googleapis.com/drive/v3",
+          authType: "oauth2",
+          authHeaderName: "Authorization",
+          capabilities: ["tools", "resources"],
+          discoveredTools: [
+            { name: "list_drive_files", title: "List Drive Files", description: "Search and list files in Google Drive.", readOnly: true, requiredScope: "read" as const },
+            { name: "list_calendar_events", title: "List Calendar Events", description: "Read upcoming Google Calendar events.", readOnly: true, requiredScope: "read" as const },
+          ],
+          openapiSpecJson: "",
+          verified: true,
+          downloadsCount: 734,
+        },
+        {
+          id: "mkt_figma_mcp",
+          slug: "figma-design-mcp",
+          name: "Figma Design MCP",
+          category: "design",
+          appType: "mcp",
+          description: "Inspect design files, components, and comments using official Figma OAuth 2.0.",
+          endpointUrl: "https://api.figma.com/v1",
+          authType: "oauth2",
+          authHeaderName: "Authorization",
+          capabilities: ["tools", "resources"],
+          discoveredTools: [
+            { name: "get_file_components", title: "Get File Components", description: "Read design system components and metadata from a Figma file.", readOnly: true, requiredScope: "read" as const },
+            { name: "list_file_comments", title: "List Comments", description: "Fetch review comments on a Figma design file.", readOnly: true, requiredScope: "read" as const },
+          ],
+          openapiSpecJson: "",
+          verified: true,
+          downloadsCount: 312,
+        },
+        {
+          id: "mkt_cloudflare_api",
+          slug: "cloudflare-dns-api",
+          name: "Cloudflare DNS REST API",
+          category: "infrastructure",
+          appType: "openapi",
+          description: "List zones and DNS records securely through Basic/Bearer/Custom header injection.",
+          endpointUrl: "https://api.cloudflare.com/client/v4",
+          authType: "custom_headers",
+          authHeaderName: "Authorization",
+          capabilities: ["tools", "openapi"],
+          discoveredTools: [
+            {
+              name: "list_zones",
+              title: "GET /zones",
+              description: "List Cloudflare DNS zones.",
+              readOnly: true,
+              requiredScope: "read" as const,
+              inputSchema: {
+                type: "object",
+                properties: {
+                  name: { type: "string", description: "Filter by domain name" },
+                },
+                _http: { method: "GET", path: "/zones", paramLocations: { name: "query" } },
+              },
+            },
+          ],
+          openapiSpecJson: JSON.stringify({
+            openapi: "3.0.3",
+            info: { title: "Cloudflare DNS API", version: "4.0.0" },
+            servers: [{ url: "https://api.cloudflare.com/client/v4" }],
+            paths: {
+              "/zones": {
+                get: {
+                  operationId: "list_zones",
+                  summary: "List Cloudflare DNS zones.",
+                  parameters: [{ name: "name", in: "query", required: false, schema: { type: "string" } }],
+                },
+              },
+            },
+          }),
+          verified: true,
+          downloadsCount: 211,
+        },
+      ];
+      const managedOAuthScopes: Record<string, string[]> = {
+        mkt_github_mcp: ["read:user", "repo"],
+        mkt_slack_mcp: ["channels:read", "chat:write"],
+        mkt_linear_mcp: ["read", "write"],
+        mkt_notion_mcp: ["read_content", "update_content"],
+        mkt_jira_mcp: ["read:jira-work", "write:jira-work", "offline_access"],
+        mkt_google_mcp: ["openid", "email", "https://www.googleapis.com/auth/drive.readonly"],
+        mkt_figma_mcp: ["file_read"],
+      };
+      for (const app of starterApps) {
+        const scopes = managedOAuthScopes[app.id];
+        db.insert(schema.appMarketplaceItems)
+          .values({
+            ...app,
+            publisherId: publisher.id,
+            sourceType: "official",
+            authMode: scopes ? "managed_oauth" : "api_key",
+            requestedScopes: scopes ?? [],
+            manifestUrl: app.appType === "mcp" ? `${app.endpointUrl.replace(/\/+$/, "")}/.well-known/mcp.json` : "",
+            isPublic: true,
+            createdAt: now,
+            updatedAt: now,
+          })
+          .onConflictDoNothing()
+          .run();
+      }
+
+      // Upgrade previously seeded official apps to managed_oauth idempotently
+      sqlite
+        .prepare(
+          `UPDATE app_marketplace_items
+           SET source_type='official', auth_mode='managed_oauth', auth_type='oauth2', requested_scopes=?
+           WHERE id='mkt_github_mcp'`,
+        )
+        .run(JSON.stringify(["read:user", "repo"]));
+      sqlite
+        .prepare(
+          `UPDATE app_marketplace_items
+           SET source_type='official', auth_mode='managed_oauth', auth_type='oauth2', requested_scopes=?
+           WHERE id='mkt_slack_mcp'`,
+        )
+        .run(JSON.stringify(["channels:read", "chat:write"]));
+      sqlite
+        .prepare(
+          `UPDATE app_marketplace_items
+           SET source_type='official', auth_mode='managed_oauth', auth_type='oauth2', requested_scopes=?
+           WHERE id='mkt_linear_mcp'`,
+        )
+        .run(JSON.stringify(["read", "write"]));
+
+      // Seed official platform-managed OAuth providers (secrets stay empty until admin configures them or sets env vars)
+      const oauthProviders = [
+        {
+          id: "oauthp_github",
+          appId: "mkt_github_mcp",
+          providerKey: "github",
+          providerKind: "github_app",
+          authorizeUrl: "https://github.com/login/oauth/authorize",
+          tokenUrl: "https://github.com/login/oauth/access_token",
+          revokeUrl: "",
+          userinfoUrl: "https://api.github.com/user",
+          envPrefix: "GITHUB",
+          defaultScopes: ["read:user", "repo"],
+          usePkce: true,
+        },
+        {
+          id: "oauthp_slack",
+          appId: "mkt_slack_mcp",
+          providerKey: "slack",
+          providerKind: "oauth2",
+          authorizeUrl: "https://slack.com/oauth/v2/authorize",
+          tokenUrl: "https://slack.com/api/oauth.v2.access",
+          revokeUrl: "https://slack.com/api/auth.revoke",
+          userinfoUrl: "https://slack.com/api/auth.test",
+          envPrefix: "SLACK",
+          defaultScopes: ["channels:read", "chat:write"],
+          usePkce: false,
+        },
+        {
+          id: "oauthp_linear",
+          appId: "mkt_linear_mcp",
+          providerKey: "linear",
+          providerKind: "oauth2_pkce",
+          authorizeUrl: "https://linear.app/oauth/authorize",
+          tokenUrl: "https://api.linear.app/oauth/token",
+          revokeUrl: "https://api.linear.app/oauth/revoke",
+          userinfoUrl: "https://api.linear.app/graphql",
+          envPrefix: "LINEAR",
+          defaultScopes: ["read", "write"],
+          usePkce: true,
+        },
+        {
+          id: "oauthp_notion",
+          appId: "mkt_notion_mcp",
+          providerKey: "notion",
+          providerKind: "oauth2",
+          authorizeUrl: "https://api.notion.com/v1/oauth/authorize",
+          tokenUrl: "https://api.notion.com/v1/oauth/token",
+          revokeUrl: "",
+          userinfoUrl: "https://api.notion.com/v1/users/me",
+          envPrefix: "NOTION",
+          defaultScopes: ["read_content", "update_content"],
+          usePkce: false,
+        },
+        {
+          id: "oauthp_jira",
+          appId: "mkt_jira_mcp",
+          providerKey: "jira",
+          providerKind: "oauth2_pkce",
+          authorizeUrl: "https://auth.atlassian.com/authorize",
+          tokenUrl: "https://auth.atlassian.com/oauth/token",
+          revokeUrl: "",
+          userinfoUrl: "https://api.atlassian.com/me",
+          envPrefix: "ATLASSIAN",
+          defaultScopes: ["read:jira-work", "write:jira-work", "offline_access"],
+          usePkce: true,
+        },
+        {
+          id: "oauthp_google",
+          appId: "mkt_google_mcp",
+          providerKey: "google",
+          providerKind: "oauth2_pkce",
+          authorizeUrl: "https://accounts.google.com/o/oauth2/v2/auth",
+          tokenUrl: "https://oauth2.googleapis.com/token",
+          revokeUrl: "https://oauth2.googleapis.com/revoke",
+          userinfoUrl: "https://openidconnect.googleapis.com/v1/userinfo",
+          envPrefix: "GOOGLE",
+          defaultScopes: ["openid", "email", "https://www.googleapis.com/auth/drive.readonly"],
+          usePkce: true,
+        },
+        {
+          id: "oauthp_figma",
+          appId: "mkt_figma_mcp",
+          providerKey: "figma",
+          providerKind: "oauth2_pkce",
+          authorizeUrl: "https://www.figma.com/oauth",
+          tokenUrl: "https://api.figma.com/v1/oauth/token",
+          revokeUrl: "",
+          userinfoUrl: "https://api.figma.com/v1/me",
+          envPrefix: "FIGMA",
+          defaultScopes: ["file_read"],
+          usePkce: true,
+        },
+      ];
+      for (const provider of oauthProviders) {
+        db.insert(schema.marketplaceOauthProviders)
+          .values({
+            ...provider,
+            clientId: "",
+            clientSecretCiphertext: "",
+            enabled: true,
+            createdAt: now,
+            updatedAt: now,
+          })
+          .onConflictDoNothing()
+          .run();
+      }
+    }
+  } catch (err) {
+    console.error("[db] marketplace/plans seed error:", err);
   }
 
   return { sqlite, db, dbPath };

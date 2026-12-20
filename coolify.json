@@ -1,0 +1,7 @@
+{
+  "name": "Momken Cloud Platform",
+  "type": "docker-compose",
+  "docker_compose_location": "deploy/docker-compose.prod.yml",
+  "branches": ["main"],
+  "build_pack": "dockercompose"
+}

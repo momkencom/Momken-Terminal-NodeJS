@@ -38,7 +38,7 @@ type WorkspaceContextValue = {
   hostFolders: HostFolder[];
   loadingHosts: boolean;
   apiOnline: boolean;
-  profile: { name: string; email: string };
+  profile: { name: string; email: string; role: string };
   preferredDeviceHost: string;
   setPreferredDeviceHost: (id: string) => void;
   refreshWorkspace: () => void;
@@ -65,9 +65,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [hostFolders, setHostFolders] = useState<HostFolder[]>([]);
   const [loadingHosts, setLoadingHosts] = useState(true);
   const [apiOnline, setApiOnline] = useState(false);
-  const [profile, setProfile] = useState<{ name: string; email: string }>({
+  const [profile, setProfile] = useState<{ name: string; email: string; role: string }>({
     name: "",
     email: "",
+    role: "user",
   });
   const [preferredDeviceHost, setPreferredDeviceHost] = useState("");
 
@@ -115,10 +116,15 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         const current = (await response.json()) as {
           name?: string;
           email?: string;
+          role?: string;
           preferences?: Partial<UserPreferences>;
         };
         if (!cancelled) {
-          setProfile({ name: current.name ?? "", email: current.email ?? "" });
+          setProfile({
+            name: current.name ?? "",
+            email: current.email ?? "",
+            role: current.role ?? "user",
+          });
           void hydrateRef.current(current.preferences ?? null, {
             currentTheme: themeRef.current,
             applyTheme: (nextTheme) => setThemeRef.current(nextTheme),

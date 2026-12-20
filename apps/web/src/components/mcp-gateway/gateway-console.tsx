@@ -39,6 +39,7 @@ import {
   EditUpstreamDialog,
   TraceDetailDialog,
 } from "@/components/mcp-gateway/gateway-dialogs";
+import { ToolTesterPanel } from "@/components/mcp-gateway/tool-tester-panel";
 import { WorkspaceStatCard } from "@/components/workspace-components";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -427,7 +428,7 @@ export function GatewayConsole() {
   const effectiveVirtualSlug = endpointUpstreamSlug === "__unified__" ? null : endpointUpstreamSlug;
   const endpointUrl = buildGatewayEndpointUrl(origin, activeGw?.slug ?? "default", effectiveVirtualSlug);
   const oauthDiscoveryUrl = `${origin || ""}/.well-known/oauth-protected-resource${
-    activeGw?.slug && activeGw.slug !== "default" ? `/mcp/gateway/${activeGw.slug}` : "/mcp/gateway"
+    activeGw?.slug && activeGw.slug !== "default" ? `/mcp/g/${activeGw.slug}` : "/mcp"
   }`;
 
   const clientConfigSnippet = buildGatewayClientConfig(
@@ -1049,41 +1050,45 @@ export function GatewayConsole() {
 
       {/* Main Control Plane Tabs */}
       <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-4">
-        <TabsList className="flex h-auto w-full flex-wrap justify-start gap-1 bg-muted/70 p-1">
-          <TabsTrigger value="upstreams" className="gap-1.5 px-3 py-1.5 text-xs sm:text-sm">
+        <TabsList className="flex h-auto w-full flex-nowrap justify-start gap-1 overflow-x-auto bg-muted/70 p-1">
+          <TabsTrigger value="upstreams" className="shrink-0 gap-1.5 whitespace-nowrap px-2.5 py-1.5 text-xs">
             <Server className="size-3.5" />
             {ar ? "الخوادم المتصلة" : "Upstreams"}
             <Badge variant="secondary" className="ms-1 h-4 px-1.5 text-[10px]">
               {overview?.upstreams.length ?? 0}
             </Badge>
           </TabsTrigger>
-          <TabsTrigger value="tools" className="gap-1.5 px-3 py-1.5 text-xs sm:text-sm">
+          <TabsTrigger value="tools" className="shrink-0 gap-1.5 whitespace-nowrap px-2.5 py-1.5 text-xs">
             <Wrench className="size-3.5" />
-            {ar ? "كتالوج الأدوات والموارد" : "Tools & Resources"}
+            {ar ? "الأدوات والموارد" : "Tools & Resources"}
             <Badge variant="secondary" className="ms-1 h-4 px-1.5 text-[10px]">
               {(overview?.aggregated_tools.length ?? 0) + (overview?.aggregated_resources.length ?? 0)}
             </Badge>
           </TabsTrigger>
-          <TabsTrigger value="policies" className="gap-1.5 px-3 py-1.5 text-xs sm:text-sm">
+          <TabsTrigger value="policies" className="shrink-0 gap-1.5 whitespace-nowrap px-2.5 py-1.5 text-xs">
             <Shield className="size-3.5" />
-            {ar ? "السياسات وجدار الحماية" : "Policies & Firewall"}
+            {ar ? "السياسات والجدار" : "Policies"}
             {(overview?.stats.pending_approvals ?? 0) > 0 && (
               <Badge variant="destructive" className="ms-1 h-4 px-1.5 text-[10px]">
                 {overview?.stats.pending_approvals}
               </Badge>
             )}
           </TabsTrigger>
-          <TabsTrigger value="keys" className="gap-1.5 px-3 py-1.5 text-xs sm:text-sm">
+          <TabsTrigger value="keys" className="shrink-0 gap-1.5 whitespace-nowrap px-2.5 py-1.5 text-xs">
             <KeyRound className="size-3.5" />
-            {ar ? "مفاتيح البوابة وOAuth2" : "Keys & OAuth2"}
+            {ar ? "المفاتيح وOAuth" : "Keys & OAuth"}
           </TabsTrigger>
-          <TabsTrigger value="audit" className="gap-1.5 px-3 py-1.5 text-xs sm:text-sm">
+          <TabsTrigger value="audit" className="shrink-0 gap-1.5 whitespace-nowrap px-2.5 py-1.5 text-xs">
             <Activity className="size-3.5" />
-            {ar ? "سجل التدقيق والتتبع" : "Unified Audit & Traces"}
+            {ar ? "التدقيق والتتبع" : "Audit & Traces"}
           </TabsTrigger>
-          <TabsTrigger value="lab" className="gap-1.5 px-3 py-1.5 text-xs sm:text-sm">
+          <TabsTrigger value="tester" className="shrink-0 gap-1.5 whitespace-nowrap px-2.5 py-1.5 text-xs">
+            <Wrench className="size-3.5" />
+            {ar ? "اختبار الأدوات" : "Tool Tester"}
+          </TabsTrigger>
+          <TabsTrigger value="lab" className="shrink-0 gap-1.5 whitespace-nowrap px-2.5 py-1.5 text-xs">
             <Play className="size-3.5" />
-            {ar ? "مختبر التوجيه المباشر" : "Live Router Lab"}
+            {ar ? "مختبر التوجيه" : "Router Lab"}
           </TabsTrigger>
         </TabsList>
 
@@ -1092,8 +1097,8 @@ export function GatewayConsole() {
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="text-sm text-muted-foreground">
               {ar
-                ? "كل خادم متصل يضيف أدواته وموارده باسم معزول، أو بنقطة نهاية افتراضية /s/<slug> مع قاطع دائرة تلقائي."
-                : "Upstreams expose isolated <slug>__* namespaces and /s/<slug> virtual endpoints with per-upstream rate limits & circuit breakers."}
+                ? "كل خادم متصل يضيف أدواته وموارده باسم معزول، أو بنقطة نهاية افتراضية /mcp/s/<slug> مع قاطع دائرة تلقائي."
+                : "Upstreams expose isolated <slug>__* namespaces and /mcp/s/<slug> virtual endpoints with per-upstream rate limits & circuit breakers."}
             </p>
             <Button size="sm" onClick={() => setUpstreamModalOpen(true)}>
               <Plus className="size-3.5" />
@@ -1824,8 +1829,8 @@ export function GatewayConsole() {
                 {(overview?.oauth_clients.length ?? 0) === 0 && (
                   <p className="p-6 text-center text-sm text-muted-foreground">
                     {ar
-                      ? "لا توجد تطبيقات OAuth2 متصلة حالياً. يكتشف العملاء الإعداد عبر /.well-known/oauth-protected-resource/mcp/gateway."
-                      : "No OAuth2 PKCE clients connected yet. Clients auto-discover metadata at /.well-known/oauth-protected-resource/mcp/gateway."}
+                      ? "لا توجد تطبيقات OAuth2 متصلة حالياً. يكتشف العملاء الإعداد عبر /.well-known/oauth-protected-resource/mcp."
+                      : "No OAuth2 PKCE clients connected yet. Clients auto-discover metadata at /.well-known/oauth-protected-resource/mcp."}
                   </p>
                 )}
               </CardContent>
@@ -1983,6 +1988,18 @@ export function GatewayConsole() {
               )}
             </CardContent>
           </Card>
+        </TabsContent>
+
+        {/* Live Tool Tester Tab */}
+        <TabsContent value="tester" className="space-y-4">
+          {activeGw && (
+            <ToolTesterPanel
+              gatewayId={activeGw.id}
+              tools={overview?.aggregated_tools ?? []}
+              ar={ar}
+              onCompleted={() => void loadOverview(activeGw.id)}
+            />
+          )}
         </TabsContent>
 
         {/* Live Router Lab Tab */}

@@ -76,8 +76,8 @@ export type Device = {
   port: number;
   username: string;
   auth_type: string;
-  created_at: string;
-  connection_type?: "ssh" | "agent" | "hybrid";
+  created_at?: string;
+  connection_type?: "agent" | "ssh" | "hybrid";
   agent_online?: boolean;
   folder_id?: string | null;
   tags?: string[];
@@ -276,8 +276,8 @@ export function DeviceOverview(props: Props) {
             <>
               <div className="divide-y divide-border md:hidden">
                 {props.filteredDevices.map((device) => {
-                  const agent = device.connection_type === "agent";
-                  const online = device.connection_type === "ssh" || Boolean(device.agent_online);
+                  const agent = true;
+                  const online = Boolean(device.agent_online);
                   const connectionLabel = getDeviceConnectionLabel(device);
                   const connectionStatus = getDeviceConnectionStatus(device, props.locale);
                   return (
@@ -405,8 +405,8 @@ export function DeviceOverview(props: Props) {
                   </TableHeader>
                   <TableBody>
                     {props.filteredDevices.map((device) => {
-                      const agent = device.connection_type === "agent";
-                      const online = device.connection_type === "ssh" || Boolean(device.agent_online);
+                      const agent = true;
+                      const online = Boolean(device.agent_online);
                       const connectionLabel = getDeviceConnectionLabel(device);
                       const connectionStatus = getDeviceConnectionStatus(device, props.locale);
                       return (
@@ -582,7 +582,7 @@ export function DeviceOverview(props: Props) {
                 id="device-tags-input"
                 value={organizeTagsText}
                 onChange={(event) => setOrganizeTagsText(event.target.value)}
-                placeholder="prod, eu-west, docker"
+                placeholder="prod, eu-west, edge"
                 dir="ltr"
                 className="font-mono text-xs"
               />

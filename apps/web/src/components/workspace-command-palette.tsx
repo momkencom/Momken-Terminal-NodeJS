@@ -6,24 +6,17 @@ import {
   Activity,
   BellRing,
   BookOpenCheck,
-  Boxes,
   Cloud,
   Command as CommandIcon,
-  Cpu,
-  Database,
-  Folder,
-  Globe,
   KeyRound,
   LayoutGrid,
   Network,
-  Rocket,
   Search,
   Server,
-  ServerCog,
   Settings,
   ShieldAlert,
   SlidersHorizontal,
-  Terminal,
+  Store,
   TerminalSquare,
   Variable,
 } from "lucide-react";
@@ -53,21 +46,14 @@ type NavEntry = {
 const pages: NavEntry[] = [
   { href: "/connect", labelEn: "Connect device (Agent)", labelAr: "إضافة جهاز عبر Agent", keywords: "enroll agent connector add", icon: Cloud },
   { href: "/devices", labelEn: "Devices", labelAr: "الأجهزة", keywords: "hosts servers list inventory", icon: Server },
-  { href: "/terminal", labelEn: "Terminal", labelAr: "الطرفية", keywords: "shell pty console agent", icon: Terminal },
-  { href: "/files", labelEn: "Files & editor", labelAr: "الملفات والمحرر", keywords: "browser edit upload agent", icon: Folder },
   { href: "/agents", labelEn: "AI agents & MCP", labelAr: "وكلاء الذكاء الاصطناعي وMCP", keywords: "tokens oauth scopes", icon: CommandIcon },
   { href: "/agents/gateway", labelEn: "MCP Gateway control plane", labelAr: "لوحة تحكم بوابة MCP", keywords: "gateway policy proxy upstreams router audit", icon: Network },
+  { href: "/marketplace", labelEn: "App Marketplace", labelAr: "متجر التطبيقات", keywords: "marketplace openapi rest mcp install scan", icon: Store },
   { href: "/agents/myshell", labelEn: "MyShell MCP docs & console", labelAr: "توثيق ومختبر MyShell MCP", keywords: "mcp test oauth2 pkce jsonrpc", icon: BookOpenCheck },
   { href: "/operations/fleet", labelEn: "Fleet overview", labelAr: "نظرة عامة على الأسطول", keywords: "fleet cpu memory disk overview summary", icon: LayoutGrid },
   { href: "/operations/alerts", labelEn: "Alerts center", labelAr: "مركز التنبيهات", keywords: "alerts acknowledge resolve offline csv", icon: BellRing },
   { href: "/operations/device", labelEn: "Device overview", labelAr: "نظرة عامة على الجهاز", keywords: "cpu memory charts metrics alerts", icon: Activity },
   { href: "/operations/control", labelEn: "Device control & thresholds", labelAr: "التحكم في الجهاز والحدود", keywords: "reboot policy override thresholds", icon: SlidersHorizontal },
-  { href: "/operations/docker", labelEn: "Docker containers", labelAr: "حاويات Docker", keywords: "containers logs inspect", icon: Boxes },
-  { href: "/operations/processes", labelEn: "Processes", labelAr: "العمليات", keywords: "ps pid cpu memory kill", icon: Cpu },
-  { href: "/operations/systemctl", labelEn: "systemd services", labelAr: "خدمات systemd", keywords: "units journalctl restart", icon: ServerCog },
-  { href: "/operations/nginx", labelEn: "Nginx & Proxy Hub", labelAr: "Nginx وProxy Hub", keywords: "reverse proxy discovery deploy", icon: Globe },
-  { href: "/operations/coolify", labelEn: "Coolify", labelAr: "Coolify", keywords: "paas deploy apps", icon: Rocket },
-  { href: "/operations/databases", labelEn: "Databases", labelAr: "قواعد البيانات", keywords: "postgres mysql redis", icon: Database },
   { href: "/operations/jobs", labelEn: "Background jobs", labelAr: "المهام الخلفية", keywords: "scripts history", icon: TerminalSquare },
   { href: "/security/secrets", labelEn: "Secrets vault", labelAr: "خزنة الأسرار", keywords: "credentials keys encrypted", icon: KeyRound },
   { href: "/security/environment", labelEn: "Environment variables", labelAr: "متغيرات البيئة", keywords: "env config", icon: Variable },
@@ -157,34 +143,7 @@ export function WorkspaceCommandPalette() {
                     </CommandItem>
                   ))}
                 </CommandGroup>
-                <CommandGroup heading={ar ? "إجراءات سريعة للأجهزة" : "Quick device actions"}>
-                  {hosts.slice(0, 6).map((host) => (
-                    <CommandItem
-                      key={`${host.id}-term`}
-                      value={`terminal ssh shell ${host.name} ${host.hostname}`}
-                      onSelect={() => navigate(`/terminal?host=${encodeURIComponent(host.id)}`, host.id)}
-                    >
-                      <Terminal className="size-4 text-muted-foreground" />
-                      <span>
-                        {ar ? `فتح طرفية ${host.name}` : `Open Terminal — ${host.name}`}
-                      </span>
-                      <CommandShortcut>AGENT</CommandShortcut>
-                    </CommandItem>
-                  ))}
-                  {hosts.slice(0, 6).map((host) => (
-                    <CommandItem
-                      key={`${host.id}-files`}
-                      value={`files editor ${host.name} ${host.hostname}`}
-                      onSelect={() => navigate(`/files?host=${encodeURIComponent(host.id)}`, host.id)}
-                    >
-                      <Folder className="size-4 text-muted-foreground" />
-                      <span>
-                        {ar ? `فتح ملفات ${host.name}` : `Open Files — ${host.name}`}
-                      </span>
-                      <CommandShortcut>FILES</CommandShortcut>
-                    </CommandItem>
-                  ))}
-                </CommandGroup>
+                  {/* Terminal & files actions removed */}
                 <CommandSeparator />
               </>
             )}

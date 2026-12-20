@@ -150,6 +150,24 @@ test("removed SSH host creation, host-key, diagnostics, and ssh-config endpoints
 
   const secEventsRes = await apiFetch("/api/v1/hosts/any-id/security-events");
   assert.equal(secEventsRes.status, 404);
+
+  const dockerRes = await apiFetch("/api/v1/hosts/any-id/docker/action", { method: "POST" });
+  assert.equal(dockerRes.status, 404);
+
+  const procRes = await apiFetch("/api/v1/hosts/any-id/processes");
+  assert.equal(procRes.status, 404);
+
+  const sysRes = await apiFetch("/api/v1/hosts/any-id/systemd");
+  assert.equal(sysRes.status, 404);
+
+  const nginxRes = await apiFetch("/api/v1/hosts/any-id/nginx");
+  assert.equal(nginxRes.status, 404);
+
+  const coolifyRes = await apiFetch("/api/v1/hosts/any-id/coolify");
+  assert.equal(coolifyRes.status, 404);
+
+  const proxyRes = await apiFetch("/api/v1/hosts/any-id/proxy-hub/discovery");
+  assert.equal(proxyRes.status, 404);
 });
 
 test("SSH key vault endpoints are removed (404), and secrets vault encrypts values", async () => {
@@ -342,7 +360,7 @@ test("MCP tokens, /mcp JSON-RPC 2.0 scope checks, approvals, privileged envelope
   });
   assert.equal(toolsRes.status, 200);
   const toolsJson = (await toolsRes.json()) as { result: { tools: Array<{ name: string }> } };
-  assert.ok(toolsJson.result.tools.length >= 60);
+  assert.ok(toolsJson.result.tools.length >= 35);
   assert.ok(toolsJson.result.tools.some((t) => t.name === "list_devices"));
 
   const callList = await apiFetch("/mcp", {
@@ -405,7 +423,7 @@ test("MCP tokens, /mcp JSON-RPC 2.0 scope checks, approvals, privileged envelope
     body: JSON.stringify({
       enabled: true,
       read_only_enabled: true,
-      allowed_operations: ["systemd.unit.restart"],
+      allowed_operations: ["agent.config.update"],
     }),
   });
   assert.equal(putPolicy.status, 200);
@@ -416,8 +434,8 @@ test("MCP tokens, /mcp JSON-RPC 2.0 scope checks, approvals, privileged envelope
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       actor_id: execTokJson.item.id,
-      operation: "systemd.unit.restart",
-      arguments: { unit: "momken-terminal-agent.service" },
+      operation: "agent.config.update",
+      arguments: { field: "server_url", value: "https://example.momken.dev" },
     }),
   });
   assert.equal(reqApproval.status, 201);
@@ -639,126 +657,34 @@ test("parseSystemMetrics supports optional cpu_percent and validates range", asy
   assert.throws(() => parseSystemMetrics([...baseLines, "cpu_percent=125"].join("\n")));
 });
 
-test("extended process, systemd, nginx, coolify parsers and command validators enforce safety", async () => {
+test("devicePowerCommand validates power action and removed custom service endpoints return 404", async () => {
   // @ts-expect-error Compiled JS output has declarations disabled
   const mod = (await import("../dist/modules/monitoring.service.js")) as typeof import("../src/modules/monitoring.service");
 
-  const procs = mod.parseExtendedProcessList(
-    "  142     1 www-data S    12.5  3.1 04:12 nginx: worker process\n  991   142 postgres Ss    4.0  8.4 10:00 /usr/lib/postgresql/16/bin/postgres\n",
-  );
-  assert.equal(procs.length, 2);
-  assert.equal(procs[0].pid, 142);
-  assert.equal(procs[0].elapsed, "04:12");
-  assert.equal(procs[0].command, "nginx: worker process");
-
-  assert.equal(mod.processSignalCommand(142, "SIGTERM"), "kill -s SIGTERM 142");
-  assert.throws(() => mod.processSignalCommand(1, "SIGTERM"));
-  assert.throws(() => mod.processSignalCommand(0, "SIGTERM"));
-  assert.throws(() => mod.processSignalCommand(142, "SIGKILL"));
-
-  assert.equal(mod.validateSystemdUnit("nginx"), "nginx.service");
-  assert.equal(mod.hostSystemdActionCommand("nginx", "reload"), "systemctl reload --no-block -- 'nginx.service'");
-  assert.throws(() => mod.validateSystemdUnit("-bad-flag"));
-  assert.throws(() => mod.validateSystemdUnit("nginx;rm -rf /"));
-  assert.throws(() => mod.hostSystemdActionCommand("nginx", "mask"));
-
-  const nginx = mod.parseNginxInspection(
-    [
-      "__NGINX_META__",
-      "installed=true",
-      "version=nginx version: nginx/1.24.0",
-      "service_status=active",
-      "__NGINX_TEST__",
-      "nginx: configuration file /etc/nginx/nginx.conf test is successful",
-      "__TEST_EXIT__=0",
-      "__NGINX_SITES__",
-      "momken.conf\t/etc/nginx/sites-available/momken.conf\ttrue\tmomken.local www.momken.local\t80,443 ssl\thttp://127.0.0.1:3000",
-      "__NGINX_LOGS__",
-      "2026/12/17 10:00:00 [warn] upstream delayed",
-    ].join("\n"),
-  );
-  assert.equal(nginx.installed, true);
-  assert.equal(nginx.config_valid, true);
-  assert.equal(nginx.sites.length, 1);
-  assert.deepEqual(nginx.sites[0].server_names, ["momken.local", "www.momken.local"]);
-  assert.deepEqual(nginx.sites[0].upstreams, ["http://127.0.0.1:3000"]);
-  assert.equal(mod.nginxActionCommand("reload"), "nginx -t 2>&1 && systemctl reload nginx");
-  assert.throws(() => mod.nginxActionCommand("purge"));
-
-  const coolify = mod.parseCoolifyInspection(
-    [
-      "__COOLIFY_META__",
-      "data_dir=true",
-      "__COOLIFY_CONTAINERS__",
-      "c1\tghcr.io/coollabsio/coolify:latest\tcoolify\tUp 4 hours\t8000->8080/tcp\t\t\t",
-      "c2\ttraefik:v3.0\tcoolify-proxy\tUp 4 hours\t80,443/tcp\t\t\t",
-      "c3\tnode:22-alpine\tmy-web-app\tUp 1 hour\t3000/tcp\ttrue\tapp-42\tapplication",
-    ].join("\n"),
-  );
-  assert.equal(coolify.installed, true);
-  assert.equal(coolify.proxy_running, true);
-  assert.equal(coolify.core_containers.length, 2);
-  assert.equal(coolify.managed_containers.length, 1);
-  assert.equal(coolify.managed_containers[0].application_id, "app-42");
-
   assert.equal(mod.devicePowerCommand("reboot"), "systemctl reboot --no-wall || reboot");
   assert.throws(() => mod.devicePowerCommand("shutdown"));
-});
 
-test("proxy hub discovery parser and nginx reverse proxy generator enforce safety", async () => {
-  // @ts-expect-error Compiled JS output has declarations disabled
-  const proxyMod = (await import("../dist/modules/proxy-hub.service.js")) as typeof import("../src/modules/proxy-hub.service");
-
-  const sampleRaw = [
-    "__DISCOVER_PORTS__",
-    "LISTEN 0 128 0.0.0.0:3000 0.0.0.0:* users:((\"node\",pid=4100,fd=18))",
-    "LISTEN 0 128 127.0.0.1:5432 0.0.0.0:* users:((\"postgres\",pid=1020,fd=5))",
-    "LISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:((\"sshd\",pid=800,fd=3))",
-    "__DISCOVER_DOCKER__",
-    "c1\tcoolify-web\tnode:22\t0.0.0.0:3000->3000/tcp\tUp 2 hours",
-    "c2\tredis-cache\tredis:7\t6379/tcp\tUp 2 hours",
-    "__DISCOVER_NGINX__",
-    "app.conf\t/etc/nginx/sites-available/app.conf\ttrue\tapp.momken.dev\t80\thttp://127.0.0.1:3000",
-  ].join("\n");
-
-  const parsed = proxyMod.parseProxyHubDiscovery(sampleRaw);
-  assert.equal(parsed.total_listening >= 3, true);
-
-  const nodeSrv = parsed.services.find((s) => s.port === 3000);
-  assert.ok(nodeSrv);
-  assert.equal(nodeSrv.is_proxied, true);
-  assert.equal(nodeSrv.proxy_domain, "app.momken.dev");
-  assert.equal(nodeSrv.category, "control_plane");
-
-  const pgSrv = parsed.services.find((s) => s.port === 5432);
-  assert.ok(pgSrv);
-  assert.equal(pgSrv.is_proxied, false);
-  assert.equal(pgSrv.category, "database");
-
-  const snippet = proxyMod.generateNginxReverseProxyConfig({
-    domain: "portal.example.com",
-    port: 3000,
-    websocket: true,
+  const adminLogin = await apiFetch("/api/demo-login", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ role: "admin" }),
   });
-  assert.ok(snippet.config.includes("server_name portal.example.com;"));
-  assert.ok(snippet.config.includes("proxy_pass http://127.0.0.1:3000;"));
-  assert.ok(snippet.config.includes("proxy_set_header Upgrade $http_upgrade;"));
+  const cookie = extractSessionCookie(adminLogin);
 
-  assert.throws(() =>
-    proxyMod.generateNginxReverseProxyConfig({ domain: "", port: 3000 }),
-  );
-  assert.throws(() =>
-    proxyMod.generateNginxReverseProxyConfig({ domain: "test.com", port: 99999 }),
-  );
-  assert.throws(() =>
-    proxyMod.generateNginxReverseProxyConfig({ domain: "test.com; return 200;", port: 3000 }),
-  );
-  assert.throws(() =>
-    proxyMod.generateNginxReverseProxyConfig({ domain: "test.com", port: 3000, upstreamHost: "127.0.0.1; include /etc/passwd;" }),
-  );
-  assert.throws(() =>
-    proxyMod.generateNginxReverseProxyConfig({ domain: "test.com", port: 3000, maxBodySize: "50M;\nadd_header X 1" }),
-  );
+  const dockerRes = await apiFetch("/api/v1/hosts/dummy-host/docker/action", { method: "POST", cookie });
+  assert.equal(dockerRes.status, 404);
+
+  const procRes = await apiFetch("/api/v1/hosts/dummy-host/processes", { cookie });
+  assert.equal(procRes.status, 404);
+
+  const sysRes = await apiFetch("/api/v1/hosts/dummy-host/systemd", { cookie });
+  assert.equal(sysRes.status, 404);
+
+  const nginxRes = await apiFetch("/api/v1/hosts/dummy-host/nginx", { cookie });
+  assert.equal(nginxRes.status, 404);
+
+  const coolifyRes = await apiFetch("/api/v1/hosts/dummy-host/coolify", { cookie });
+  assert.equal(coolifyRes.status, 404);
 });
 
 test("webhooks API handles endpoint creation, secret masking, SSRF blocking, test dispatch, deliveries, and deletion", async () => {
@@ -965,48 +891,24 @@ test("alert thresholds API supports global defaults, validation, per-device over
   assert.equal(resetJson.effective.cpu_percent, 78);
 });
 
-test("proxy hub deploy script enforces validation, base64 staging, nginx -t, and rollback", async () => {
-  // @ts-expect-error Compiled JS output has declarations disabled
-  const proxyHub = (await import("../dist/modules/proxy-hub.service.js")) as typeof import("../src/modules/proxy-hub.service");
-
-  const built = proxyHub.buildNginxDeployScript({
-    domain: "app.example.com",
-    port: 3000,
-    upstreamHost: "127.0.0.1",
-    websocket: true,
-    maxBodySize: "25M",
-    nonce: "abc123",
+test("proxy hub endpoints return 404 as custom proxy-hub services are removed", async () => {
+  const adminLogin = await apiFetch("/api/demo-login", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ role: "admin" }),
   });
-  assert.equal(built.filePath, "/etc/nginx/sites-available/app.example.com.conf");
-  assert.equal(built.enabledPath, "/etc/nginx/sites-enabled/app.example.com.conf");
-  assert.ok(built.script.includes("base64 -d"));
-  assert.ok(built.script.includes("nginx -t"));
-  assert.ok(built.script.includes("__DEPLOY_STATUS__=rolled_back"));
-  assert.ok(built.script.includes("__DEPLOY_STATUS__=deployed"));
+  const cookie = extractSessionCookie(adminLogin);
 
-  // Rejects path traversal / injection attempts
-  assert.throws(() =>
-    proxyHub.buildNginxDeployScript({
-      domain: "../evil.conf",
-      port: 3000,
-    }),
-  );
-  assert.throws(() =>
-    proxyHub.buildNginxDeployScript({
-      domain: "ok.example.com; id",
-      port: 3000,
-    }),
-  );
+  const deployRes = await apiFetch("/api/v1/hosts/dummy-host/proxy-hub/deploy", {
+    method: "POST",
+    cookie,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ domain: "app.example.com", port: 3000 }),
+  });
+  assert.equal(deployRes.status, 404);
 
-  // Output parser accurately reports rollback vs deployed
-  const rb = proxyHub.parseNginxDeployOutput("__DEPLOY_STATUS__=rolled_back\nsyntax error", 1);
-  assert.equal(rb.status, "rolled_back");
-  assert.equal(rb.rolled_back, true);
-  assert.equal(rb.output, "syntax error");
-
-  const ok = proxyHub.parseNginxDeployOutput("__DEPLOY_STATUS__=deployed\nnginx: configuration file ok", 0);
-  assert.equal(ok.status, "deployed");
-  assert.equal(ok.rolled_back, false);
+  const discoveryRes = await apiFetch("/api/v1/hosts/dummy-host/proxy-hub/discovery", { cookie });
+  assert.equal(discoveryRes.status, 404);
 });
 
 test("unified audit endpoint filters results and omits sensitive fields", async () => {
@@ -1785,13 +1687,21 @@ test("MCP Gateway routes single-endpoint calls, injects upstream auth, enforces 
   // 0. Unauthenticated requests are rejected
   const unauthOverview = await apiFetch("/api/v1/mcp/gateway/overview", { cookie: "" });
   assert.equal(unauthOverview.status, 401);
-  const unauthPublic = await apiFetch("/mcp/gateway", {
+  const unauthPublic = await apiFetch("/mcp", {
     method: "POST",
     cookie: "",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
   });
   assert.equal(unauthPublic.status, 401);
+
+  const apiMcpMissing = await apiFetch("/api/mcp", {
+    method: "POST",
+    cookie: "",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+  });
+  assert.equal(apiMcpMissing.status, 404);
 
   const login = await apiFetch("/api/demo-login", {
     method: "POST",
@@ -1812,11 +1722,13 @@ test("MCP Gateway routes single-endpoint calls, injects upstream auth, enforces 
     aggregated_tools: Array<{ namespaced_name: string }>;
   };
   assert.equal(overview.active_gateway.slug, "default");
-  assert.equal(overview.active_gateway.endpoint_path, "/mcp/gateway");
+  assert.equal(overview.active_gateway.endpoint_path, "/mcp");
   const builtinUpstream = overview.upstreams.find((u) => u.transport === "builtin");
   assert.ok(builtinUpstream);
-  assert.ok(builtinUpstream.tool_count >= 10);
+  assert.ok(builtinUpstream.tool_count >= 50);
   assert.ok(overview.aggregated_tools.some((t) => t.namespaced_name === "momken__list_devices"));
+  assert.ok(overview.aggregated_tools.some((t) => t.namespaced_name === "momken__fleet_overview"));
+  assert.ok(overview.aggregated_tools.some((t) => t.namespaced_name === "momken__billing_quota_status"));
 
   // 2. Reject SSRF private / metadata upstream targets by default
   for (const badUrl of [
@@ -2081,7 +1993,7 @@ test("MCP Gateway routes single-endpoint calls, injects upstream auth, enforces 
     const keyData = (await keyRes.json()) as { id: string; key: string };
     assert.ok(keyData.key.startsWith("mgw_"));
 
-    const initRes = await apiFetch("/mcp/gateway", {
+    const initRes = await apiFetch("/mcp", {
       method: "POST",
       cookie: "",
       headers: {
@@ -2093,7 +2005,7 @@ test("MCP Gateway routes single-endpoint calls, injects upstream auth, enforces 
     assert.equal(initRes.status, 200);
     assert.ok(initRes.headers.get("mcp-session-id"));
 
-    const listRes = await apiFetch("/mcp/gateway", {
+    const listRes = await apiFetch("/mcp", {
       method: "POST",
       cookie: "",
       headers: {
@@ -2108,8 +2020,39 @@ test("MCP Gateway routes single-endpoint calls, injects upstream auth, enforces 
     };
     assert.ok(listRpc.result.tools.some((t) => t.name === "github__search_issues"));
     assert.ok(listRpc.result.tools.some((t) => t.name === "momken__list_devices"));
+    assert.ok(listRpc.result.tools.some((t) => t.name === "momken__fleet_overview"));
+    assert.ok(listRpc.result.tools.some((t) => t.name === "momken__gateway_list"));
 
-    const deniedCall = await apiFetch("/mcp/gateway", {
+    const promptsListRes = await apiFetch("/mcp", {
+      method: "POST",
+      cookie: "",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${keyData.key}` },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 201, method: "prompts/list" }),
+    });
+    assert.equal(promptsListRes.status, 200);
+    const promptsListJson = (await promptsListRes.json()) as {
+      result: { prompts: Array<{ name: string }> };
+    };
+    assert.ok(promptsListJson.result.prompts.some((p) => p.name === "incident_triage"));
+
+    const promptGetRes = await apiFetch("/mcp", {
+      method: "POST",
+      cookie: "",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${keyData.key}` },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 202,
+        method: "prompts/get",
+        params: { name: "gateway_policy_check", arguments: { gateway_slug: "default" } },
+      }),
+    });
+    assert.equal(promptGetRes.status, 200);
+    const promptGetJson = (await promptGetRes.json()) as {
+      result: { messages: Array<{ content: { text: string } }> };
+    };
+    assert.ok(promptGetJson.result.messages[0].content.text.includes("/mcp"));
+
+    const deniedCall = await apiFetch("/mcp", {
       method: "POST",
       cookie: "",
       headers: {
@@ -2133,7 +2076,7 @@ test("MCP Gateway routes single-endpoint calls, injects upstream auth, enforces 
     assert.equal(deniedJson.result.isError, true);
     assert.ok(deniedJson.result.content[0].text.includes("Blocked by policy"));
 
-    const pendingCall = await apiFetch("/mcp/gateway", {
+    const pendingCall = await apiFetch("/mcp", {
       method: "POST",
       cookie: "",
       headers: {
@@ -2166,7 +2109,7 @@ test("MCP Gateway routes single-endpoint calls, injects upstream auth, enforces 
     });
     assert.equal(approveRes.status, 200);
 
-    const approvedCall = await apiFetch("/mcp/gateway", {
+    const approvedCall = await apiFetch("/mcp", {
       method: "POST",
       cookie: "",
       headers: {
@@ -2194,7 +2137,7 @@ test("MCP Gateway routes single-endpoint calls, injects upstream auth, enforces 
     assert.ok(approvedJson.result.content[0].text.includes("Executed search_issues"));
     assert.equal(observedUpstreamAuth, "Bearer upstream_secret_xyz_999");
 
-    const builtinCall = await apiFetch("/mcp/gateway/default", {
+    const builtinCall = await apiFetch("/mcp/g/default", {
       method: "POST",
       cookie: "",
       headers: {
@@ -2266,7 +2209,7 @@ test("MCP Gateway routes single-endpoint calls, injects upstream auth, enforces 
     assert.equal(editedUp.circuit_breaker_threshold, 2);
 
     // 5. Payload Firewall blocks outbound credential leak and SSRF target in tool arguments
-    const fwLeakCall = await apiFetch("/mcp/gateway", {
+    const fwLeakCall = await apiFetch("/mcp", {
       method: "POST",
       cookie: "",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${keyData.key}` },
@@ -2289,7 +2232,7 @@ test("MCP Gateway routes single-endpoint calls, injects upstream auth, enforces 
     assert.equal(fwLeakJson.result.isError, true);
     assert.equal(fwLeakJson.result._meta?.gateway_decision, "blocked_firewall");
 
-    const fwSsrfCall = await apiFetch("/mcp/gateway", {
+    const fwSsrfCall = await apiFetch("/mcp", {
       method: "POST",
       cookie: "",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${keyData.key}` },
@@ -2311,11 +2254,11 @@ test("MCP Gateway routes single-endpoint calls, injects upstream auth, enforces 
     assert.ok(fwSsrfJson.result._meta?.firewall_flags?.some((f) => f.includes("ssrf")));
 
     // 6. Edit policy -> convert search_issues approval rule to client-targeted allow rule for OAuth2 PKCE testing
-    // Also test OAuth2 Protected Resource metadata & OAuth2 PKCE token on /mcp/gateway + per-client policy
-    const metaRes = await apiFetch("/.well-known/oauth-protected-resource/mcp/gateway", { cookie: "" });
+    // Also test OAuth2 Protected Resource metadata & OAuth2 PKCE token on /mcp + legacy /mcp/gateway alias
+    const metaRes = await apiFetch("/.well-known/oauth-protected-resource/mcp", { cookie: "" });
     assert.equal(metaRes.status, 200);
     const metaJson = (await metaRes.json()) as { resource: string; authorization_servers: string[] };
-    assert.ok(metaJson.resource.endsWith("/mcp/gateway"));
+    assert.ok(metaJson.resource.endsWith("/mcp"));
     assert.ok(metaJson.authorization_servers.length >= 1);
 
     const dcrGw = await apiFetch("/oauth/register", {
@@ -2381,7 +2324,7 @@ test("MCP Gateway routes single-endpoint calls, injects upstream auth, enforces 
     assert.equal(editedPol.effect, "deny");
 
     // PKCE client can call tools/list and resources/list, is blocked on search_issues by client-targeted rule
-    const oauthDeniedCall = await apiFetch("/mcp/gateway", {
+    const oauthDeniedCall = await apiFetch("/mcp", {
       method: "POST",
       cookie: "",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${gwOauthAccessToken}` },
@@ -2398,8 +2341,8 @@ test("MCP Gateway routes single-endpoint calls, injects upstream auth, enforces 
     assert.equal(oauthDeniedJson.result.isError, true);
     assert.equal(oauthDeniedJson.result._meta?.gateway_decision, "deny");
 
-    // 7. Federated resources/list & resources/read (including inbound response secret redaction!)
-    const resListCall = await apiFetch("/mcp/gateway", {
+    // 7. Federated resources/list & resources/read (including inbound response secret redaction + billing/quotas!)
+    const resListCall = await apiFetch("/mcp", {
       method: "POST",
       cookie: "",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${keyData.key}` },
@@ -2409,10 +2352,11 @@ test("MCP Gateway routes single-endpoint calls, injects upstream auth, enforces 
       result: { resources: Array<{ uri: string }> };
     };
     assert.ok(resListJson.result.resources.some((r) => r.uri.startsWith("gw://momken/")));
+    assert.ok(resListJson.result.resources.some((r) => r.uri.includes("billing")));
     assert.ok(resListJson.result.resources.some((r) => r.uri.startsWith("gw://github/")));
 
     const githubResUri = resListJson.result.resources.find((r) => r.uri.startsWith("gw://github/"))!.uri;
-    const resReadCall = await apiFetch("/mcp/gateway", {
+    const resReadCall = await apiFetch("/mcp", {
       method: "POST",
       cookie: "",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${keyData.key}` },
@@ -2429,8 +2373,8 @@ test("MCP Gateway routes single-endpoint calls, injects upstream auth, enforces 
     assert.ok(resReadJson.result.contents[0].text.includes("[REDACTED_GITHUB_TOKEN]"));
     assert.ok(!resReadJson.result.contents[0].text.includes("ghp_abcdefghijklmnopqrstuvwxyz0123456789"));
 
-    // 8. Virtual per-server endpoint (/mcp/gateway/default/s/github) exposes unprefixed tools and redacts responses
-    const virtualListCall = await apiFetch("/mcp/gateway/default/s/github", {
+    // 8. Virtual per-server endpoint (/mcp/s/github) exposes unprefixed tools and redacts responses
+    const virtualListCall = await apiFetch("/mcp/s/github", {
       method: "POST",
       cookie: "",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${keyData.key}` },
@@ -2442,7 +2386,7 @@ test("MCP Gateway routes single-endpoint calls, injects upstream auth, enforces 
     assert.ok(virtualListJson.result.tools.some((t) => t.name === "search_issues"));
     assert.ok(!virtualListJson.result.tools.some((t) => t.name.startsWith("momken__")));
 
-    const virtualCall = await apiFetch("/mcp/gateway/default/s/github", {
+    const virtualCall = await apiFetch("/mcp/s/github", {
       method: "POST",
       cookie: "",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${keyData.key}` },
@@ -2459,9 +2403,18 @@ test("MCP Gateway routes single-endpoint calls, injects upstream auth, enforces 
     assert.ok(virtualCallJson.result.content[0].text.includes("Executed search_issues"));
     assert.ok(virtualCallJson.result.content[0].text.includes("[REDACTED_GITHUB_TOKEN]"));
 
+    // Legacy /mcp/gateway backward-compatibility alias still routes cleanly
+    const legacyAliasCall = await apiFetch("/mcp/gateway", {
+      method: "POST",
+      cookie: "",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${keyData.key}` },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 131, method: "ping" }),
+    });
+    assert.equal(legacyAliasCall.status, 200);
+
     // 9. Circuit breaker opens after threshold failures and recovers via reset-circuit endpoint
     for (let attempt = 0; attempt < 2; attempt++) {
-      await apiFetch("/mcp/gateway/default/s/github", {
+      await apiFetch("/mcp/s/github", {
         method: "POST",
         cookie: "",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${keyData.key}` },
@@ -2473,7 +2426,7 @@ test("MCP Gateway routes single-endpoint calls, injects upstream auth, enforces 
         }),
       });
     }
-    const circuitBlockedCall = await apiFetch("/mcp/gateway/default/s/github", {
+    const circuitBlockedCall = await apiFetch("/mcp/s/github", {
       method: "POST",
       cookie: "",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${keyData.key}` },
@@ -2527,7 +2480,772 @@ test("MCP Gateway routes single-endpoint calls, injects upstream auth, enforces 
   }
 });
 
+test("Marketplace catalog, OpenAPI scan-register, multi-auth install/unbind, and Admin RBAC/CRUD work end-to-end", async () => {
+  // Login as admin and non-admin (devops)
+  const adminLogin = await apiFetch("/api/demo-login", {
+    method: "POST",
+    cookie: "",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ account: "admin" }),
+  });
+  assert.equal(adminLogin.status, 200);
+  const adminCookie = extractSessionCookie(adminLogin);
 
+  const devopsLogin = await apiFetch("/api/demo-login", {
+    method: "POST",
+    cookie: "",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ account: "devops" }),
+  });
+  assert.equal(devopsLogin.status, 200);
+  const devopsCookie = extractSessionCookie(devopsLogin);
 
+  // 1. Admin RBAC: 401 unauthenticated, 403 non-admin, 200 admin
+  const unauthAdmin = await apiFetch("/api/v1/admin/overview", { cookie: "" });
+  assert.equal(unauthAdmin.status, 401);
 
+  const forbiddenAdmin = await apiFetch("/api/v1/admin/overview", { cookie: devopsCookie });
+  assert.equal(forbiddenAdmin.status, 403);
 
+  const okAdmin = await apiFetch("/api/v1/admin/overview", { cookie: adminCookie });
+  assert.equal(okAdmin.status, 200);
+  const overview = (await okAdmin.json()) as {
+    users_total: number;
+    plans_count: number;
+    marketplace_apps_total: number;
+    gateways_total: number;
+  };
+  assert.ok(overview.users_total >= 3);
+  assert.ok(overview.plans_count >= 3);
+  assert.ok(overview.marketplace_apps_total >= 5);
+
+  // 2. Admin Plans CRUD
+  const createPlanRes = await apiFetch("/api/v1/admin/plans", {
+    method: "POST",
+    cookie: adminCookie,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      name: "Scale Test",
+      slug: "scale-test",
+      description: "Temporary scale plan",
+      monthly_price_cents: 4900,
+      max_gateways: 10,
+      max_upstreams: 40,
+      max_keys: 25,
+      is_active: true,
+    }),
+  });
+  assert.equal(createPlanRes.status, 201);
+  const createdPlan = (await createPlanRes.json()) as { id: string; slug: string; monthly_price_cents: number };
+  assert.equal(createdPlan.slug, "scale-test");
+  assert.equal(createdPlan.monthly_price_cents, 4900);
+
+  const updatePlanRes = await apiFetch(`/api/v1/admin/plans/${createdPlan.id}`, {
+    method: "PUT",
+    cookie: adminCookie,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ monthly_price_cents: 5900, max_upstreams: 50 }),
+  });
+  assert.equal(updatePlanRes.status, 200);
+  const updatedPlan = (await updatePlanRes.json()) as { monthly_price_cents: number; max_upstreams: number };
+  assert.equal(updatedPlan.monthly_price_cents, 5900);
+  assert.equal(updatedPlan.max_upstreams, 50);
+
+  // 3. Admin Users list & role/plan/status update
+  const usersRes = await apiFetch("/api/v1/admin/users", { cookie: adminCookie });
+  assert.equal(usersRes.status, 200);
+  const usersList = (await usersRes.json()) as Array<{
+    id: string;
+    email: string;
+    role: string;
+    is_active: boolean;
+    plan_id: string | null;
+  }>;
+  const devopsUser = usersList.find((u) => u.email === "devops@momken.local");
+  assert.ok(devopsUser);
+
+  const patchUserRes = await apiFetch(`/api/v1/admin/users/${devopsUser.id}`, {
+    method: "PUT",
+    cookie: adminCookie,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ plan_id: createdPlan.id }),
+  });
+  assert.equal(patchUserRes.status, 200);
+
+  // Restore devops plan back to free before deleting temp plan
+  await apiFetch(`/api/v1/admin/users/${devopsUser.id}`, {
+    method: "PUT",
+    cookie: adminCookie,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ plan_id: "plan_free" }),
+  });
+
+  const delPlanRes = await apiFetch(`/api/v1/admin/plans/${createdPlan.id}`, {
+    method: "DELETE",
+    cookie: adminCookie,
+  });
+  assert.equal(delPlanRes.status, 200);
+
+  // Admin gateways and audit list
+  const adminGwRes = await apiFetch("/api/v1/admin/gateways", { cookie: adminCookie });
+  assert.equal(adminGwRes.status, 200);
+  const adminAuditRes = await apiFetch("/api/v1/admin/audit", { cookie: adminCookie });
+  assert.equal(adminAuditRes.status, 200);
+
+  // 4. Admin Marketplace CRUD
+  const adminMktCreate = await apiFetch("/api/v1/admin/marketplace", {
+    method: "POST",
+    cookie: adminCookie,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      name: "Admin Test API",
+      slug: "admin-test-api",
+      category: "Utilities",
+      app_type: "openapi",
+      endpoint_url: "https://api.example.com/v1",
+      auth_type: "api_key",
+      auth_header_name: "X-API-Key",
+      is_public: true,
+    }),
+  });
+  assert.equal(adminMktCreate.status, 201);
+  const adminMktApp = (await adminMktCreate.json()) as { id: string; slug: string };
+
+  const adminMktDel = await apiFetch(`/api/v1/admin/marketplace/${adminMktApp.id}`, {
+    method: "DELETE",
+    cookie: adminCookie,
+  });
+  assert.equal(adminMktDel.status, 200);
+
+  // 5. Marketplace seeded catalog + OpenAPI 3.0 scan-preview & scan-register
+  const mktListRes = await apiFetch("/api/v1/marketplace/apps", { cookie: adminCookie });
+  assert.equal(mktListRes.status, 200);
+  const mktList = (await mktListRes.json()) as {
+    apps: Array<{ id: string; slug: string; auth_type: string; app_type: string }>;
+  };
+  assert.ok(mktList.apps.length >= 5);
+  assert.ok(mktList.apps.some((a) => a.id === "mkt_github_mcp"));
+
+  const openapiSpec = {
+    openapi: "3.0.3",
+    info: { title: "Acme Billing API", version: "1.0.0" },
+    servers: [{ url: "https://billing.example.com" }],
+    paths: {
+      "/invoices": {
+        get: {
+          operationId: "listInvoices",
+          summary: "List billing invoices",
+          parameters: [
+            { name: "status", in: "query", schema: { type: "string" } },
+          ],
+        },
+      },
+      "/invoices/{id}": {
+        delete: {
+          summary: "Delete invoice",
+          parameters: [
+            { name: "id", in: "path", required: true, schema: { type: "string" } },
+          ],
+        },
+      },
+    },
+  };
+
+  const previewRes = await apiFetch("/api/v1/marketplace/scan-preview", {
+    method: "POST",
+    cookie: adminCookie,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      app_type: "openapi",
+      endpoint_url: "https://billing.example.com",
+      openapi_spec: JSON.stringify(openapiSpec),
+    }),
+  });
+  assert.equal(previewRes.status, 201);
+  const previewJson = (await previewRes.json()) as {
+    tools: Array<{ name: string }>;
+    tool_count: number;
+  };
+  assert.equal(previewJson.tool_count, 2);
+  assert.ok(previewJson.tools.some((t) => t.name === "listinvoices"));
+
+  const regRes = await apiFetch("/api/v1/marketplace/scan-register", {
+    method: "POST",
+    cookie: adminCookie,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      name: "Acme Billing",
+      category: "Finance",
+      app_type: "openapi",
+      auth_type: "basic",
+      endpoint_url: "https://billing.example.com",
+      openapi_spec: JSON.stringify(openapiSpec),
+    }),
+  });
+  assert.equal(regRes.status, 201);
+  const regJson = (await regRes.json()) as {
+    app: { id: string; slug: string; auth_type: string; app_type: string; tool_count: number };
+    upstream: { id: string };
+    gateway_id: string;
+  };
+  assert.equal(regJson.app.auth_type, "basic");
+  assert.equal(regJson.app.app_type, "openapi");
+  assert.equal(regJson.app.tool_count, 2);
+  assert.ok(regJson.upstream.id);
+
+  // 6. Re-install with Basic auth & bind to gateway, plus OAuth2 auth type install on a seeded app
+  const installBasicRes = await apiFetch(`/api/v1/marketplace/apps/${regJson.app.id}/install`, {
+    method: "POST",
+    cookie: adminCookie,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      auth_type: "basic",
+      username: "billing_svc",
+      password: "super-secret-password",
+      bind_to_gateway: true,
+    }),
+  });
+  assert.equal(installBasicRes.status, 201);
+  const installedBasic = (await installBasicRes.json()) as {
+    installed: boolean;
+    upstream: { id: string };
+    gateway_id: string;
+  };
+  assert.equal(installedBasic.installed, true);
+  assert.ok(installedBasic.upstream.id);
+  assert.ok(installedBasic.gateway_id);
+
+  const installOauthRes = await apiFetch("/api/v1/marketplace/apps/mkt_linear_mcp/install", {
+    method: "POST",
+    cookie: adminCookie,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      auth_type: "oauth2",
+      oauth_access_token: "oauth_access_token_xyz_123",
+      manual_override: true,
+      bind_to_gateway: true,
+    }),
+  });
+  assert.equal(installOauthRes.status, 201);
+  const installedOauth = (await installOauthRes.json()) as { installed: boolean; upstream: { id: string } };
+  assert.equal(installedOauth.installed, true);
+  assert.ok(installedOauth.upstream.id);
+
+  // 7. Unified /mcp endpoint accepts mgw_ Gateway API keys and returns aggregated gateway tools
+  const gwOverviewRes = await apiFetch("/api/v1/mcp/gateway/overview", { cookie: adminCookie });
+  assert.equal(gwOverviewRes.status, 200);
+  const gwOverview = (await gwOverviewRes.json()) as { active_gateway: { id: string } };
+
+  const keyCreateRes = await apiFetch(`/api/v1/mcp/gateway/gateways/${gwOverview.active_gateway.id}/keys`, {
+    method: "POST",
+    cookie: adminCookie,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      name: "Unified /mcp Key",
+      scopes: ["read", "write"],
+    }),
+  });
+  assert.equal(keyCreateRes.status, 201);
+  const keyData = (await keyCreateRes.json()) as { id: string; key: string };
+  assert.ok(keyData.key.startsWith("mgw_"));
+
+  const unifiedToolsRes = await apiFetch("/mcp", {
+    method: "POST",
+    cookie: "",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${keyData.key}`,
+    },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+  });
+  assert.equal(unifiedToolsRes.status, 200);
+  const unifiedToolsJson = (await unifiedToolsRes.json()) as {
+    result: { tools: Array<{ name: string }> };
+  };
+  assert.ok(unifiedToolsJson.result.tools.some((t) => t.name.startsWith("momken__")));
+  assert.ok(unifiedToolsJson.result.tools.some((t) => t.name.includes("__listinvoices")));
+
+  // Cleanup
+  await apiFetch(`/api/v1/mcp/gateway/keys/${keyData.id}`, { method: "DELETE", cookie: adminCookie });
+  await apiFetch("/api/v1/marketplace/apps/mkt_linear_mcp/install", { method: "DELETE", cookie: adminCookie });
+  await apiFetch(`/api/v1/marketplace/apps/${regJson.app.id}/install`, { method: "DELETE", cookie: adminCookie });
+  await apiFetch(`/api/v1/marketplace/apps/${regJson.app.id}`, { method: "DELETE", cookie: adminCookie });
+});
+
+test("Platform-managed Official OAuth Apps flow: admin registry, 1-click install, PKCE popup callback, bind, and revoke", async () => {
+  const prevAllowLocal = process.env.MCP_GATEWAY_ALLOW_LOCAL_UPSTREAMS;
+  const prevAppUrl = process.env.APP_URL;
+  process.env.MCP_GATEWAY_ALLOW_LOCAL_UPSTREAMS = "true";
+
+  let revokeCalledWith = "";
+  let capturedCodeChallenge = "";
+  const mockOAuthServer = http.createServer(async (req, res) => {
+    const reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
+    if (req.method === "POST" && reqUrl.pathname === "/oauth/token") {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(chunk as Buffer);
+      const bodyStr = Buffer.concat(chunks).toString("utf8");
+      const params = new URLSearchParams(bodyStr);
+      const verifier = params.get("code_verifier") ?? "";
+      const expectedChallenge = crypto.createHash("sha256").update(verifier).digest("base64url");
+      if (!verifier || (capturedCodeChallenge && expectedChallenge !== capturedCodeChallenge)) {
+        res.writeHead(400, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "invalid_grant", error_description: "PKCE mismatch" }));
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          access_token: "gho_test_access_token_secret_999",
+          refresh_token: "ghr_test_refresh_token_secret_888",
+          expires_in: 3600,
+          scope: "read:user repo",
+          token_type: "bearer",
+        }),
+      );
+      return;
+    }
+    if (req.method === "GET" && reqUrl.pathname === "/user") {
+      const auth = req.headers.authorization ?? "";
+      if (auth !== "Bearer gho_test_access_token_secret_999") {
+        res.writeHead(401, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "unauthorized" }));
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ id: "42001", login: "octo-operator" }));
+      return;
+    }
+    if (req.method === "POST" && reqUrl.pathname === "/oauth/revoke") {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(chunk as Buffer);
+      revokeCalledWith = Buffer.concat(chunks).toString("utf8");
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ revoked: true }));
+      return;
+    }
+    res.writeHead(404);
+    res.end("not found");
+  });
+
+  await new Promise<void>((resolve) => mockOAuthServer.listen(0, "127.0.0.1", () => resolve()));
+  const oauthAddr = mockOAuthServer.address() as { port: number };
+  const oauthBase = `http://127.0.0.1:${oauthAddr.port}`;
+  process.env.APP_URL = baseUrl;
+
+  try {
+    const adminLogin = await apiFetch("/api/demo-login", {
+      method: "POST",
+      cookie: "",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ account: "admin" }),
+    });
+    assert.equal(adminLogin.status, 200);
+    const adminCookie = extractSessionCookie(adminLogin);
+
+    // 1. Seeded OAuth providers exist and never expose client_secret
+    const listProvRes = await apiFetch("/api/v1/admin/oauth-providers", { cookie: adminCookie });
+    assert.equal(listProvRes.status, 200);
+    const providers = (await listProvRes.json()) as Array<{
+      app_id: string;
+      provider_key: string;
+      provider_kind: string;
+      callback_url: string;
+      client_secret?: string;
+    }>;
+    assert.ok(providers.some((p) => p.app_id === "mkt_github_mcp" && p.provider_kind === "github_app"));
+    assert.ok(providers.some((p) => p.app_id === "mkt_slack_mcp"));
+    assert.ok(providers.some((p) => p.app_id === "mkt_linear_mcp"));
+    assert.ok(providers.every((p) => p.client_secret === undefined));
+
+    const origGithub = providers.find((p) => p.app_id === "mkt_github_mcp")!;
+
+    // 2. Admin configures GitHub provider with encrypted secret pointing at local mock OAuth server
+    const putProvRes = await apiFetch("/api/v1/admin/oauth-providers/mkt_github_mcp", {
+      method: "PUT",
+      cookie: adminCookie,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        provider_kind: "github_app",
+        client_id: "Iv1.test_github_client_id",
+        client_secret: "gh_client_secret_never_returned",
+        authorize_url: `${oauthBase}/login/oauth/authorize`,
+        token_url: `${oauthBase}/oauth/token`,
+        userinfo_url: `${oauthBase}/user`,
+        revoke_url: `${oauthBase}/oauth/revoke`,
+        default_scopes: ["read:user", "repo"],
+        use_pkce: true,
+        enabled: true,
+      }),
+    });
+    assert.equal(putProvRes.status, 200);
+    const savedProv = (await putProvRes.json()) as {
+      configured: boolean;
+      source: string;
+      has_client_secret: boolean;
+      client_secret?: string;
+      callback_url: string;
+    };
+    assert.equal(savedProv.configured, true);
+    assert.equal(savedProv.source, "database");
+    assert.equal(savedProv.has_client_secret, true);
+    assert.equal(savedProv.client_secret, undefined);
+    assert.equal(savedProv.callback_url, `${baseUrl}/api/v1/marketplace/oauth/callback`);
+
+    // 3. Official app 1-click install works WITHOUT manual credentials
+    const installRes = await apiFetch("/api/v1/marketplace/apps/mkt_github_mcp/install", {
+      method: "POST",
+      cookie: adminCookie,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    });
+    assert.equal(installRes.status, 201);
+    const installJson = (await installRes.json()) as {
+      installed: boolean;
+      status: string;
+      auth_mode: string;
+    };
+    assert.equal(installJson.installed, true);
+    assert.equal(installJson.status, "installed");
+    assert.equal(installJson.auth_mode, "managed_oauth");
+
+    // 4. Start OAuth popup flow -> returns authorize URL with PKCE & sets nonce cookie
+    const startRes = await apiFetch("/api/v1/marketplace/apps/mkt_github_mcp/oauth/start", {
+      method: "POST",
+      cookie: adminCookie,
+      headers: { "Content-Type": "application/json", Origin: baseUrl },
+      body: JSON.stringify({}),
+    });
+    assert.equal(startRes.status, 201);
+    const startJson = (await startRes.json()) as { url: string; callback_url: string };
+    const authUrl = new URL(startJson.url);
+    const oauthState = authUrl.searchParams.get("state") ?? "";
+    assert.ok(oauthState.length > 10);
+    assert.equal(authUrl.origin, oauthBase);
+    assert.equal(authUrl.searchParams.get("client_id"), "Iv1.test_github_client_id");
+    assert.equal(authUrl.searchParams.get("redirect_uri"), `${baseUrl}/api/v1/marketplace/oauth/callback`);
+    capturedCodeChallenge = authUrl.searchParams.get("code_challenge") ?? "";
+    assert.ok(capturedCodeChallenge.length > 20);
+    const nonceCookieLine = startRes.headers.getSetCookie().find((c) => c.startsWith("mkt_oauth_nonce="));
+    assert.ok(nonceCookieLine);
+    const nonceCookie = nonceCookieLine.split(";")[0];
+
+    // 5. Reject callback without matching browser nonce cookie (returns 400 HTML error)
+    const badCb = await apiFetch(
+      `/api/v1/marketplace/oauth/callback?code=fake&state=${encodeURIComponent(oauthState)}`,
+      { cookie: "" },
+    );
+    assert.equal(badCb.status, 400);
+    const badHtml = await badCb.text();
+    assert.ok(badHtml.includes("OAUTH_AUTH_ERROR"));
+
+    // 6. Valid callback exchanges code with PKCE, fetches userinfo, creates connection, binds upstream, never leaks tokens
+    const okCb = await apiFetch(
+      `/api/v1/marketplace/oauth/callback?code=valid_code_123&state=${encodeURIComponent(oauthState)}`,
+      { cookie: nonceCookie },
+    );
+    assert.equal(okCb.status, 200);
+    assert.ok(okCb.headers.get("content-type")?.includes("text/html"));
+    const okHtml = await okCb.text();
+    assert.ok(okHtml.includes("OAUTH_AUTH_SUCCESS"));
+    assert.equal(okHtml.includes("gho_test_access_token_secret_999"), false);
+    assert.equal(okHtml.includes("ghr_test_refresh_token_secret_888"), false);
+
+    // 7. Catalog reflects connected GitHub account (no secret tokens exposed)
+    const catalogRes = await apiFetch("/api/v1/marketplace/apps", { cookie: adminCookie });
+    assert.equal(catalogRes.status, 200);
+    const catalog = (await catalogRes.json()) as {
+      apps: Array<{
+        id: string;
+        source_type: string;
+        auth_mode: string;
+        install_status: string;
+        connections: Array<{
+          id: string;
+          external_account_label: string;
+          status: string;
+          access_token?: string;
+        }>;
+      }>;
+    };
+    const ghApp = catalog.apps.find((a) => a.id === "mkt_github_mcp");
+    assert.ok(ghApp);
+    assert.equal(ghApp.source_type, "official");
+    assert.equal(ghApp.auth_mode, "managed_oauth");
+    assert.equal(ghApp.install_status, "connected");
+    assert.equal(ghApp.connections.length, 1);
+    assert.equal(ghApp.connections[0].external_account_label, "@octo-operator");
+    assert.equal(ghApp.connections[0].status, "active");
+    assert.equal(ghApp.connections[0].access_token, undefined);
+
+    // 8. Disconnect revokes token remotely and removes connection
+    const connId = ghApp.connections[0].id;
+    const discRes = await apiFetch(`/api/v1/marketplace/apps/mkt_github_mcp/connections/${connId}`, {
+      method: "DELETE",
+      cookie: adminCookie,
+    });
+    assert.equal(discRes.status, 200);
+    assert.ok(revokeCalledWith.includes("gho_test_access_token_secret_999"));
+
+    // 9. Reset secret clears stored ciphertext
+    const resetRes = await apiFetch("/api/v1/admin/oauth-providers/mkt_github_mcp/reset-secret", {
+      method: "POST",
+      cookie: adminCookie,
+    });
+    assert.ok(resetRes.status === 200 || resetRes.status === 201);
+    const resetProv = (await resetRes.json()) as { has_client_secret: boolean; configured: boolean };
+    assert.equal(resetProv.has_client_secret, false);
+    assert.equal(resetProv.configured, false);
+
+    // Restore original GitHub provider URLs and uninstall
+    await apiFetch("/api/v1/admin/oauth-providers/mkt_github_mcp", {
+      method: "PUT",
+      cookie: adminCookie,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        provider_kind: origGithub.provider_kind,
+        client_id: "",
+        authorize_url: "https://github.com/login/oauth/authorize",
+        token_url: "https://github.com/login/oauth/access_token",
+        userinfo_url: "https://api.github.com/user",
+        revoke_url: "",
+        default_scopes: ["read:user", "repo"],
+        use_pkce: true,
+        enabled: true,
+      }),
+    });
+    await apiFetch("/api/v1/marketplace/apps/mkt_github_mcp/install", {
+      method: "DELETE",
+      cookie: adminCookie,
+    });
+  } finally {
+    if (prevAllowLocal === undefined) {
+      delete process.env.MCP_GATEWAY_ALLOW_LOCAL_UPSTREAMS;
+    } else {
+      process.env.MCP_GATEWAY_ALLOW_LOCAL_UPSTREAMS = prevAllowLocal;
+    }
+    if (prevAppUrl === undefined) {
+      delete process.env.APP_URL;
+    } else {
+      process.env.APP_URL = prevAppUrl;
+    }
+    await new Promise<void>((resolve) => mockOAuthServer.close(() => resolve()));
+  }
+});
+
+test("Quotas enforce hard blocks, billing APIs work, new official OAuth apps exist, admin creates users & force-disconnects, and test-tool executes", async () => {
+  const adminLogin = await apiFetch("/api/demo-login", {
+    method: "POST",
+    cookie: "",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ account: "admin" }),
+  });
+  assert.equal(adminLogin.status, 200);
+  const adminCookie = extractSessionCookie(adminLogin);
+
+  // 1. Newly seeded official OAuth apps exist in marketplace & admin OAuth providers
+  const provRes = await apiFetch("/api/v1/admin/oauth-providers", { cookie: adminCookie });
+  assert.equal(provRes.status, 200);
+  const providers = (await provRes.json()) as Array<{ app_id: string; env_prefix: string }>;
+  for (const appId of [
+    "mkt_github_mcp",
+    "mkt_slack_mcp",
+    "mkt_linear_mcp",
+    "mkt_notion_mcp",
+    "mkt_jira_mcp",
+    "mkt_google_mcp",
+    "mkt_figma_mcp",
+  ]) {
+    assert.ok(providers.some((p) => p.app_id === appId), `Missing seeded OAuth provider for ${appId}`);
+  }
+
+  // 2. Admin overview includes real 7-day usage_series and plan_distribution
+  const ovRes = await apiFetch("/api/v1/admin/overview", { cookie: adminCookie });
+  assert.equal(ovRes.status, 200);
+  const ov = (await ovRes.json()) as {
+    usage_series: Array<{ date: string; calls: number; blocked: number }>;
+    plan_distribution: Array<{ plan_id: string; subscribers: number }>;
+  };
+  assert.equal(ov.usage_series.length, 7);
+  assert.ok(ov.plan_distribution.length >= 1);
+
+  // 3. Create a fresh user on the Free plan via Admin API
+  const testEmail = `quota-test-${Date.now()}@example.com`;
+  const testPass = "QuotaTestPass!123";
+  const createUserRes = await apiFetch("/api/v1/admin/users", {
+    method: "POST",
+    cookie: adminCookie,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      name: "Quota Tester",
+      email: testEmail,
+      password: testPass,
+      role: "user",
+      plan_id: "plan_free",
+    }),
+  });
+  assert.equal(createUserRes.status, 201);
+  const createdUser = (await createUserRes.json()) as { id: string; email: string; plan_id: string };
+  assert.equal(createdUser.plan_id, "plan_free");
+
+  // Sign in as the Free user
+  const userLogin = await apiFetch("/api/v1/auth/login", {
+    method: "POST",
+    cookie: "",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email: testEmail, password: testPass }),
+  });
+  assert.equal(userLogin.status, 200);
+  const userCookie = extractSessionCookie(userLogin);
+  assert.ok(userCookie);
+
+  // 4. Billing endpoints return real Free plan limits, plans list, connections, and upgrade request
+  const sumRes = await apiFetch("/api/v1/billing/summary", { cookie: userCookie });
+  assert.equal(sumRes.status, 200);
+  const summary = (await sumRes.json()) as {
+    plan: { plan_id: string; max_devices: number; max_gateways: number; max_upstreams: number };
+    usage_series: Array<{ date: string }>;
+  };
+  assert.equal(summary.plan.plan_id, "plan_free");
+  assert.equal(summary.plan.max_devices, 3);
+  assert.equal(summary.plan.max_gateways, 1);
+  assert.equal(summary.plan.max_upstreams, 3);
+  assert.equal(summary.usage_series.length, 7);
+
+  const plansRes = await apiFetch("/api/v1/billing/plans", { cookie: userCookie });
+  assert.equal(plansRes.status, 200);
+  const plans = (await plansRes.json()) as Array<{ id: string }>;
+  assert.ok(plans.length >= 2);
+
+  const upgReqRes = await apiFetch("/api/v1/billing/request-upgrade", {
+    method: "POST",
+    cookie: userCookie,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ plan_id: plans.find((p) => p.id !== "plan_free")?.id ?? "plan_pro" }),
+  });
+  assert.equal(upgReqRes.status, 200);
+
+  // 5. Hard block: Free user has max_gateways = 1 (auto-provisioned default gateway counts as 1)
+  const gwOverRes = await apiFetch("/api/v1/mcp/gateway/gateways", {
+    method: "POST",
+    cookie: userCookie,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name: "Second Gateway", slug: "second-gw" }),
+  });
+  assert.equal(gwOverRes.status, 403);
+  const gwOver = (await gwOverRes.json()) as { code?: string; upgrade_url?: string };
+  assert.equal(gwOver.code, "PLAN_QUOTA_EXCEEDED");
+  assert.equal(gwOver.upgrade_url, "/settings/billing");
+
+  // 6. Live MCP Tool Tester executes built-in momken__list_devices
+  const gwOverviewRes = await apiFetch("/api/v1/mcp/gateway/overview", { cookie: userCookie });
+  assert.equal(gwOverviewRes.status, 200);
+  const gwOverview = (await gwOverviewRes.json()) as { active_gateway: { id: string } };
+  const testToolRes = await apiFetch(
+    `/api/v1/mcp/gateway/gateways/${gwOverview.active_gateway.id}/test-tool`,
+    {
+      method: "POST",
+      cookie: userCookie,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        tool_name: "momken__list_devices",
+        arguments: {},
+        scopes: ["read"],
+      }),
+    },
+  );
+  assert.ok(testToolRes.status === 200 || testToolRes.status === 201);
+  const toolResult = (await testToolRes.json()) as {
+    http_status: number;
+    latency_ms: number;
+    trace_id: string | null;
+    verdict: string;
+  };
+  assert.equal(toolResult.http_status, 200);
+  assert.ok(toolResult.latency_ms >= 0);
+  assert.ok(toolResult.trace_id);
+  assert.ok(toolResult.verdict);
+
+  // 7. Hard block: Free user max_devices = 3
+  // @ts-expect-error Compiled JS output has declarations disabled
+  const { getDatabase } = (await import("../dist/db/index.js")) as typeof import("../src/db");
+  const { sqlite } = getDatabase();
+  const nowIso = new Date().toISOString();
+  for (let i = 1; i <= 3; i += 1) {
+    sqlite
+      .prepare(
+        "INSERT INTO hosts (id, user_id, name, hostname, port, username, auth_type, notes, created_at, updated_at) VALUES (?, ?, ?, ?, 22, 'root', 'agent', '', ?, ?)",
+      )
+      .run(`qhost_${Date.now()}_${i}`, createdUser.id, `Node ${i}`, `n${i}.example.com`, nowIso, nowIso);
+  }
+  const devOverRes = await apiFetch("/api/v1/agents/enrollments", {
+    method: "POST",
+    cookie: userCookie,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name: "fourth-device" }),
+  });
+  assert.equal(devOverRes.status, 403);
+  const devOver = (await devOverRes.json()) as { code?: string; upgrade_url?: string };
+  assert.equal(devOver.code, "PLAN_QUOTA_EXCEEDED");
+  assert.equal(devOver.upgrade_url, "/settings/billing");
+
+  // 8. Hard block: Free user max_upstreams = 3 (builtin excluded)
+  for (let i = 1; i <= 3; i += 1) {
+    sqlite
+      .prepare(
+        "INSERT INTO mcp_gateway_upstreams (id, user_id, name, slug, transport, endpoint_url, auth_type, enabled, created_at, updated_at) VALUES (?, ?, ?, ?, 'streamable_http', ?, 'none', 1, ?, ?)",
+      )
+      .run(
+        `qup_${Date.now()}_${i}`,
+        createdUser.id,
+        `Ext ${i}`,
+        `ext-${i}`,
+        `https://example-${i}.com/mcp`,
+        nowIso,
+        nowIso,
+      );
+  }
+  const upOverRes = await apiFetch("/api/v1/mcp/gateway/upstreams", {
+    method: "POST",
+    cookie: userCookie,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      name: "Fourth Upstream",
+      slug: "ext-4",
+      transport: "streamable_http",
+      endpoint_url: "https://example-4.com/mcp",
+      gateway_id: gwOverview.active_gateway.id,
+    }),
+  });
+  assert.equal(upOverRes.status, 403);
+  const upOver = (await upOverRes.json()) as { code?: string; upgrade_url?: string };
+  assert.equal(upOver.code, "PLAN_QUOTA_EXCEEDED");
+  assert.equal(upOver.upgrade_url, "/settings/billing");
+
+  // 9. Admin list + force-disconnect OAuth connection
+  const fakeConnId = `conn_force_${Date.now()}`;
+  sqlite
+    .prepare(
+      "INSERT INTO app_connections (id, user_id, app_id, label, external_account_id, external_account_label, granted_scopes, access_token_ciphertext, refresh_token_ciphertext, status, last_error, created_at, updated_at) VALUES (?, ?, 'mkt_github_mcp', 'Test', '123', '@temp-acct', '[]', 'enc', '', 'active', '', ?, ?)",
+    )
+    .run(fakeConnId, createdUser.id, nowIso, nowIso);
+
+  const listConnsRes = await apiFetch("/api/v1/admin/oauth-connections", { cookie: adminCookie });
+  assert.equal(listConnsRes.status, 200);
+  const adminConns = (await listConnsRes.json()) as Array<{ id: string }>;
+  assert.ok(adminConns.some((c) => c.id === fakeConnId));
+
+  const forceDiscRes = await apiFetch(`/api/v1/admin/oauth-connections/${fakeConnId}`, {
+    method: "DELETE",
+    cookie: adminCookie,
+  });
+  assert.equal(forceDiscRes.status, 200);
+  const afterConnsRes = await apiFetch("/api/v1/admin/oauth-connections", { cookie: adminCookie });
+  const afterConns = (await afterConnsRes.json()) as Array<{ id: string }>;
+  assert.ok(!afterConns.some((c) => c.id === fakeConnId));
+
+  // Cleanup synthetic test records
+  sqlite.prepare("DELETE FROM mcp_gateway_upstreams WHERE user_id = ?").run(createdUser.id);
+  sqlite.prepare("DELETE FROM hosts WHERE user_id = ?").run(createdUser.id);
+  sqlite.prepare("DELETE FROM users WHERE id = ?").run(createdUser.id);
+});

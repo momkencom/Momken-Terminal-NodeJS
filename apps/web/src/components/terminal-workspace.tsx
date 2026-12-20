@@ -30,7 +30,6 @@ import {
   TERMINAL_WORKSPACE_STORAGE_KEY,
 } from "@/lib/terminal-workspace";
 import { TerminalSessionHistory } from "@/components/terminal-session-history";
-import { TunnelManager } from "@/components/tunnel-manager";
 
 import { Badge } from "@/components/ui/badge";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -64,7 +63,7 @@ type HostOption = {
   name: string;
   hostname: string;
   port: number;
-  connection_type?: "ssh" | "agent" | "hybrid";
+  connection_type?: "agent" | "ssh" | "hybrid";
   agent_online?: boolean;
 };
 type Locale = "ar" | "en";
@@ -525,10 +524,6 @@ function TerminalSessionPane({
             <AlertDescription>{error}</AlertDescription>
           </Alert>
         )}
-        {active &&
-          sessionId &&
-          hosts.find((host) => host.id === selectedHost)?.connection_type !==
-            "agent" && <TunnelManager sessionId={sessionId} locale={locale} />}
       </CardContent>
     </Card>
   );

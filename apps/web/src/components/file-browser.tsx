@@ -96,7 +96,7 @@ const labels = {
   en: {
     title: "Remote files",
     description:
-      "Browse, edit, and manage files over verified SSH or outbound Agent connections.",
+      "Browse, edit, and manage files over outbound Connector Agent connections.",
     host: "Device",
     choose: "Select a device",
     refresh: "Refresh",
@@ -130,7 +130,7 @@ const labels = {
     failed: "Operation failed",
     done: "Operation completed",
     uploadLimit:
-      "Maximum upload size is 200 MiB per file for both Agent and SSH devices.",
+      "Maximum upload size is 200 MiB per file over Connector Agent.",
     edit: "Edit",
     editorTitle: "Text editor",
     editorHint:
@@ -150,7 +150,7 @@ const labels = {
   },
   ar: {
     title: "الملفات البعيدة",
-    description: "تصفح وتحرير وإدارة الملفات عبر SSH موثّق أو اتصال Agent صادر.",
+    description: "تصفح وتحرير وإدارة الملفات عبر اتصال Connector Agent صادر.",
     host: "الجهاز",
     choose: "اختر جهازاً",
     refresh: "تحديث",
@@ -162,7 +162,7 @@ const labels = {
     empty: "هذا المجلد فارغ.",
     selectHost: "اختر خادماً محفوظاً لتصفح ملفاته.",
     error: "تعذر تحميل الملفات البعيدة",
-    trust: "يتطلب SSH المباشر مفتاحاً موثوقاً، ويجب أن يكون جهاز Agent متصلاً.",
+    trust: "يجب أن يكون جهاز Connector Agent متصلاً لتصفح الملفات.",
     newFolder: "مجلد جديد",
     newFile: "ملف جديد",
     upload: "رفع ملف",
@@ -183,7 +183,7 @@ const labels = {
     failed: "فشلت العملية",
     done: "اكتملت العملية",
     uploadLimit:
-      "الحد الأقصى لرفع الملفات 200 ميجابايت لكل ملف عبر Agent وSSH.",
+      "الحد الأقصى لرفع الملفات 200 ميجابايت لكل ملف عبر Connector Agent.",
     edit: "تحرير",
     editorTitle: "محرر النصوص",
     editorHint:

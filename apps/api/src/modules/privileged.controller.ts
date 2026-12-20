@@ -31,7 +31,7 @@ import {
   validatePrivilegedArguments,
 } from "../terminal-engine/privileged";
 
-const MUTATING_PRIVILEGED_OPS = new Set(["systemd.unit.restart", "agent.config.update"]);
+const MUTATING_PRIVILEGED_OPS = new Set(["agent.config.update"]);
 
 @Controller("api/v1/hosts/:id")
 @UseGuards(SessionAuthGuard)

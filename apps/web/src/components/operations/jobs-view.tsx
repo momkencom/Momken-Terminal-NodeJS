@@ -1085,7 +1085,7 @@ export function JobsView() {
                 required
                 value={tplCommand}
                 onChange={(e) => setTplCommand(e.target.value)}
-                placeholder="df -h && docker ps --format '{{.Names}}\t{{.Status}}'"
+                placeholder="df -h && uptime"
                 className="font-mono text-xs"
               />
             </div>
@@ -1097,7 +1097,7 @@ export function JobsView() {
                   dir="ltr"
                   value={tplTagsText}
                   onChange={(e) => setTplTagsText(e.target.value)}
-                  placeholder="health, docker, daily"
+                  placeholder="health, disk, daily"
                   className="font-mono text-xs"
                 />
               </div>

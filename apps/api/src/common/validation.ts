@@ -1,12 +1,5 @@
 import posixPath from "node:path/posix";
 
-export const SUPPORTED_AUTH_TYPES = new Set([
-  "password",
-  "private_key",
-  "agent",
-  "vault_key",
-]);
-
 export const SUPPORTED_SECRET_TYPES = new Set([
   "api_key",
   "token",
@@ -50,80 +43,6 @@ export function validatePasswordStrength(password: string): string | null {
     return "Password must be at most 72 bytes";
   }
   return null;
-}
-
-export interface HostValidationInput {
-  name: string;
-  hostname: string;
-  port?: number;
-  username: string;
-  auth_type: string;
-  key_id?: string;
-  jump_host_id?: string;
-  credential?: string;
-  notes?: string;
-}
-
-export function validateHostInput(input: HostValidationInput): {
-  name: string;
-  hostname: string;
-  port: number;
-  username: string;
-  auth_type: "password" | "private_key" | "agent" | "vault_key";
-  key_id: string;
-  jump_host_id: string;
-  credential: string;
-  notes: string;
-} {
-  const name = (input.name ?? "").trim();
-  const hostname = (input.hostname ?? "").trim();
-  const port = input.port === undefined || input.port === 0 ? 22 : Number(input.port);
-  const username = (input.username ?? "").trim();
-  const authType = (input.auth_type ?? "").trim();
-  const keyId = (input.key_id ?? "").trim();
-  const jumpHostId = (input.jump_host_id ?? "").trim();
-  const credential = input.credential ?? "";
-  const notes = (input.notes ?? "").trim();
-
-  if (name.length < 1 || name.length > 80) {
-    throw new Error("name must be between 1 and 80 characters");
-  }
-  if (hostname.length < 1 || hostname.length > 253 || /[\s/\\]/.test(hostname)) {
-    throw new Error("invalid hostname");
-  }
-  if (!Number.isInteger(port) || port < 1 || port > 65535) {
-    throw new Error("port must be between 1 and 65535");
-  }
-  if (username.length < 1 || username.length > 64 || /[\s\x00]/.test(username)) {
-    throw new Error("invalid username");
-  }
-  if (!SUPPORTED_AUTH_TYPES.has(authType)) {
-    throw new Error("auth_type must be password, private_key, agent, or vault_key");
-  }
-  if (authType === "vault_key") {
-    if (!keyId) throw new Error("key_id is required for vault_key auth");
-    if (credential) throw new Error("credential must be empty when auth_type is vault_key");
-  } else if (authType === "agent") {
-    if (credential) throw new Error("credential must be empty when auth_type is agent");
-  } else {
-    if (!credential) throw new Error("credential is required");
-    if (credential.length > 16384) throw new Error("credential is too large");
-  }
-  if (notes.length > 2000) {
-    throw new Error("notes must be at most 2000 characters");
-  }
-
-  return {
-    name,
-    hostname,
-    port,
-    username,
-    auth_type: authType as "password" | "private_key" | "agent" | "vault_key",
-    key_id: keyId,
-    jump_host_id: jumpHostId,
-    credential,
-    notes,
-  };
 }
 
 export function normalizeRemotePath(remotePath: string): string {

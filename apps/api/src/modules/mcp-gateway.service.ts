@@ -32,6 +32,7 @@ import { isAgentOnline, recordAuditEvent } from "../terminal-engine/host-loader"
 import { AgentsService } from "./agents.service";
 import { runLocalStdioMcpRpc } from "./local-mcp.controller";
 import { McpController } from "./mcp.controller";
+import { QuotaService } from "./quota.service";
 import {
   assertSafeUpstreamTarget,
   buildNamespacedResourceUri,
@@ -54,11 +55,26 @@ import {
   type UpstreamAuthType,
   type UpstreamTransport,
 } from "./mcp-gateway.policy";
+import {
+  buildOpenApiRequest,
+  buildUpstreamAuthHeaders,
+  extractCredentialsPayload,
+  hasConfiguredCredentials,
+  normalizeMarketplaceAuthType,
+  parseOpenApiSpecToTools,
+  type OpenApiToolHttpMeta,
+  type StoredMarketplaceCredentials,
+} from "./marketplace-scanner";
+import {
+  ENHANCED_MCP_PROMPTS,
+  ENHANCED_MCP_RESOURCES,
+  readEnhancedResource,
+  renderEnhancedPrompt,
+  SqliteMcpPlatformDataSource,
+  type McpCallerContext,
+} from "../../../mcp-server/dist/index";
 
-interface StoredUpstreamCredentials {
-  token?: string;
-  headers?: Record<string, string>;
-}
+type StoredUpstreamCredentials = StoredMarketplaceCredentials;
 
 interface ResolvedGatewayCaller {
   userId: string;
@@ -86,20 +102,7 @@ interface ResolvedResourceRoute {
   resourceDef: GatewayDiscoveredResourceRecord;
 }
 
-const BUILTIN_RESOURCES: GatewayDiscoveredResourceRecord[] = [
-  {
-    uri: "momken://fleet/devices",
-    name: "Enrolled Devices Fleet Inventory",
-    description: "Live JSON snapshot of enrolled Linux hosts and Connector Agent connectivity.",
-    mimeType: "application/json",
-  },
-  {
-    uri: "momken://gateway/health",
-    name: "MCP Gateway Control Plane Health",
-    description: "Summary of bound upstreams, circuit breaker states, and firewall posture.",
-    mimeType: "application/json",
-  },
-];
+const BUILTIN_RESOURCES: GatewayDiscoveredResourceRecord[] = ENHANCED_MCP_RESOURCES;
 
 function normalizeScopeList(input: unknown): GatewayScope[] {
   const allowed: GatewayScope[] = ["read", "write", "exec"];
@@ -124,18 +127,18 @@ function normalizeDefaultPolicy(input: unknown): GatewayDefaultPolicy {
 
 function normalizeTransport(input: unknown): UpstreamTransport {
   const val = String(input ?? "").trim().toLowerCase();
-  if (val === "local_stdio" || val === "builtin" || val === "streamable_http") {
+  if (val === "local_stdio" || val === "builtin" || val === "streamable_http" || val === "openapi") {
     return val;
   }
-  throw new BadRequestException("transport must be streamable_http, local_stdio, or builtin");
+  throw new BadRequestException("transport must be streamable_http, openapi, local_stdio, or builtin");
 }
 
 function normalizeAuthType(input: unknown): UpstreamAuthType {
-  const val = String(input ?? "").trim().toLowerCase();
-  if (val === "none" || val === "bearer" || val === "api_key" || val === "custom_headers") {
-    return val;
+  try {
+    return normalizeMarketplaceAuthType(input ?? "none");
+  } catch (err) {
+    throw new BadRequestException(err instanceof Error ? err.message : "Unsupported auth_type");
   }
-  throw new BadRequestException("auth_type must be none, bearer, api_key, or custom_headers");
 }
 
 function clampRateLimit(raw: unknown, fallback: number): number {
@@ -161,8 +164,26 @@ function normalizeClientTarget(raw: unknown): string {
 
 @Injectable()
 export class McpGatewayService {
+  static oauthTokenResolver:
+    | ((upstreamId: string) => Promise<Record<string, string> | null>)
+    | null = null;
   private builtinMcp = new McpController();
   private agents = new AgentsService();
+  private quota = new QuotaService();
+
+  constructor() {
+    McpController.gatewayBridge = {
+      authenticateBearer: (authHeader, gatewaySlug) =>
+        this.authenticateGatewayBearer(authHeader, gatewaySlug),
+      executeRpc: (input) =>
+        this.executeGatewayRpc({
+          gateway: input.gateway as typeof mcpGateways.$inferSelect,
+          caller: input.caller as ResolvedGatewayCaller,
+          rpcBody: input.rpcBody,
+          origin: input.origin,
+        }),
+    };
+  }
 
   ensureDefaultGateway(userId: string): typeof mcpGateways.$inferSelect {
     const { db } = getDatabase();
@@ -173,12 +194,7 @@ export class McpGatewayService {
       .orderBy(asc(mcpGateways.createdAt))
       .all();
 
-    if (existing.length > 0) {
-      return existing[0];
-    }
-
     const now = new Date().toISOString();
-    const gatewayId = crypto.randomUUID();
     const builtinTools = this.builtinMcp.listBuiltinToolsSummary().map((t) => ({
       name: t.name,
       title: t.title,
@@ -187,6 +203,37 @@ export class McpGatewayService {
       requiredScope: t.requiredScope,
       inputSchema: t.inputSchema,
     }));
+
+    if (existing.length > 0) {
+      const existingBuiltin = db
+        .select()
+        .from(mcpGatewayUpstreams)
+        .where(and(eq(mcpGatewayUpstreams.userId, userId), eq(mcpGatewayUpstreams.slug, "momken")))
+        .get();
+      if (existingBuiltin && existingBuiltin.transport === "builtin") {
+        const existingNames = Array.isArray(existingBuiltin.discoveredTools)
+          ? existingBuiltin.discoveredTools.map((t) => t.name).join(",")
+          : "";
+        const nextNames = builtinTools.map((t) => t.name).join(",");
+        const existingResUris = Array.isArray(existingBuiltin.discoveredResources)
+          ? existingBuiltin.discoveredResources.map((r) => r.uri).join(",")
+          : "";
+        const nextResUris = BUILTIN_RESOURCES.map((r) => r.uri).join(",");
+        if (existingNames !== nextNames || existingResUris !== nextResUris) {
+          db.update(mcpGatewayUpstreams)
+            .set({
+              discoveredTools: builtinTools,
+              discoveredResources: BUILTIN_RESOURCES,
+              updatedAt: now,
+            })
+            .where(eq(mcpGatewayUpstreams.id, existingBuiltin.id))
+            .run();
+        }
+      }
+      return existing[0];
+    }
+
+    const gatewayId = crypto.randomUUID();
 
     db.insert(mcpGateways)
       .values({
@@ -530,6 +577,7 @@ export class McpGatewayService {
 
   createGateway(userId: string, body: Record<string, unknown>) {
     this.ensureDefaultGateway(userId);
+    this.quota.assertCanAddGateway(userId);
     const name = String(body.name ?? "").trim();
     if (!name || name.length > 80) {
       throw new BadRequestException("Gateway name is required (1-80 chars)");
@@ -711,6 +759,9 @@ export class McpGatewayService {
     );
     const description = String(body.description ?? "").trim().slice(0, 400);
     const transport = normalizeTransport(body.transport ?? "streamable_http");
+    if (transport !== "builtin") {
+      this.quota.assertCanAddUpstream(userId);
+    }
     const authType = normalizeAuthType(body.auth_type ?? "none");
     const enabled = body.enabled !== false;
 
@@ -729,11 +780,23 @@ export class McpGatewayService {
     let initialTools: GatewayDiscoveredToolRecord[] = [];
     let healthStatus = "unknown";
 
-    if (transport === "streamable_http") {
+    if (transport === "streamable_http" || transport === "openapi") {
       try {
         endpointUrl = validateUpstreamEndpointUrl(String(body.endpoint_url ?? ""));
       } catch (err) {
         throw new BadRequestException(err instanceof Error ? err.message : "Invalid endpoint URL");
+      }
+      if (transport === "openapi" && Array.isArray(body.discovered_tools)) {
+        initialTools = body.discovered_tools as GatewayDiscoveredToolRecord[];
+        healthStatus = initialTools.length > 0 ? "healthy" : "unknown";
+      } else if (transport === "openapi" && body.openapi_spec) {
+        try {
+          const parsed = parseOpenApiSpecToTools(body.openapi_spec, endpointUrl);
+          initialTools = parsed.tools;
+          healthStatus = "healthy";
+        } catch (err) {
+          throw new BadRequestException(err instanceof Error ? err.message : "Invalid OpenAPI spec");
+        }
       }
     } else if (transport === "local_stdio") {
       localServerId = String(body.local_server_id ?? "").trim() || null;
@@ -1127,6 +1190,10 @@ export class McpGatewayService {
           requiredScope: "exec" as const,
           inputSchema: r.inputSchema ?? { type: "object", properties: {} },
         }));
+      } else if (upstream.transport === "openapi") {
+        tools = Array.isArray(upstream.discoveredTools) ? upstream.discoveredTools : [];
+        resources = Array.isArray(upstream.discoveredResources) ? upstream.discoveredResources : [];
+        await assertSafeUpstreamTarget(upstream.endpointUrl);
       } else {
         const result = await this.invokeRemoteHttpUpstream(upstream, "tools/list", {});
         const rawList = Array.isArray((result as { tools?: unknown[] })?.tools)
@@ -1784,6 +1851,65 @@ export class McpGatewayService {
     });
   }
 
+  async testToolCall(
+    userId: string,
+    gatewayId: string,
+    body: Record<string, unknown>,
+    origin: string,
+  ) {
+    const toolName = String(body.tool_name ?? body.name ?? "").trim();
+    if (!toolName) {
+      throw new BadRequestException("tool_name is required");
+    }
+    const args =
+      body.arguments && typeof body.arguments === "object" && !Array.isArray(body.arguments)
+        ? (body.arguments as Record<string, unknown>)
+        : {};
+    const scopes = normalizeScopeList(body.scopes ?? ["read", "write", "exec"]);
+    const clientTarget = body.client_target ? normalizeClientTarget(body.client_target) : "*";
+    const startMs = Date.now();
+    const outcome = await this.simulateGatewayRpc(
+      userId,
+      gatewayId,
+      {
+        scopes,
+        client_target: clientTarget,
+        rpc: {
+          jsonrpc: "2.0",
+          id: `test_${Date.now()}`,
+          method: "tools/call",
+          params: { name: toolName, arguments: args },
+        },
+      },
+      origin,
+    );
+    const latencyMs = Date.now() - startMs;
+    const { db } = getDatabase();
+    const latestAudit = db
+      .select({
+        traceId: mcpGatewayAuditLogs.traceId,
+        verdict: mcpGatewayAuditLogs.verdict,
+        policyDecision: mcpGatewayAuditLogs.policyDecision,
+        status: mcpGatewayAuditLogs.status,
+      })
+      .from(mcpGatewayAuditLogs)
+      .where(and(eq(mcpGatewayAuditLogs.gatewayId, gatewayId), eq(mcpGatewayAuditLogs.userId, userId)))
+      .orderBy(desc(mcpGatewayAuditLogs.id))
+      .limit(1)
+      .get();
+
+    return {
+      http_status: outcome.httpStatus,
+      latency_ms: latencyMs,
+      tool_name: toolName,
+      trace_id: latestAudit?.traceId ?? null,
+      verdict: latestAudit?.verdict ?? (outcome.httpStatus < 400 ? "allowed" : "error"),
+      policy_decision: latestAudit?.policyDecision ?? null,
+      status: latestAudit?.status ?? null,
+      payload: outcome.payload,
+    };
+  }
+
   async executeGatewayRpc(params: {
     gateway: typeof mcpGateways.$inferSelect;
     caller: ResolvedGatewayCaller;
@@ -1812,14 +1938,16 @@ export class McpGatewayService {
     }
 
     const fwConfig = normalizeFirewallConfig(gateway.firewallConfig);
-    const limitPerMin = caller.rateLimitPerMin ?? gateway.rateLimitPerMin ?? 120;
+    const userPlan = this.quota.getUserPlan(caller.userId);
+    const effectiveGatewayLimit = caller.rateLimitPerMin ?? gateway.rateLimitPerMin ?? 120;
+    const limitPerMin = Math.min(effectiveGatewayLimit, userPlan.max_calls_per_min);
     const windowStartIso = new Date(Date.now() - 60_000).toISOString();
     const { db } = getDatabase();
     const recentConditions = [
-      eq(mcpGatewayAuditLogs.gatewayId, gateway.id),
+      eq(mcpGatewayAuditLogs.userId, caller.userId),
       gte(mcpGatewayAuditLogs.createdAt, windowStartIso),
     ];
-    if (caller.keyId) {
+    if (caller.keyId && effectiveGatewayLimit <= userPlan.max_calls_per_min) {
       recentConditions.push(eq(mcpGatewayAuditLogs.keyId, caller.keyId));
     }
     const recentCount = db
@@ -1829,6 +1957,10 @@ export class McpGatewayService {
       .all().length;
 
     if (recentCount >= limitPerMin) {
+      const hitPlanLimit = userPlan.max_calls_per_min <= effectiveGatewayLimit;
+      const errMsg = hitPlanLimit
+        ? `Plan rate limit reached for ${userPlan.plan_name} (${recentCount}/${userPlan.max_calls_per_min} calls/min). Upgrade at /settings/billing.`
+        : `Gateway rate limit exceeded (${limitPerMin} requests/min)`;
       this.writeGatewayAudit({
         traceId,
         gatewayId: gateway.id,
@@ -1840,7 +1972,7 @@ export class McpGatewayService {
         verdict: "rate_limited",
         status: "rate_limited",
         latencyMs: 0,
-        errorMessage: `Rate limit exceeded (${limitPerMin} req/min)`,
+        errorMessage: errMsg,
       });
       return {
         httpStatus: 429,
@@ -1849,7 +1981,10 @@ export class McpGatewayService {
           id,
           error: {
             code: -32029,
-            message: `Gateway rate limit exceeded (${limitPerMin} requests/min)`,
+            message: errMsg,
+            data: hitPlanLimit
+              ? { code: "PLAN_RATE_LIMIT_EXCEEDED", upgrade_url: "/settings/billing", plan_name: userPlan.plan_name, limit: userPlan.max_calls_per_min }
+              : { code: "GATEWAY_RATE_LIMIT_EXCEEDED", limit: limitPerMin },
           },
         },
       };
@@ -1938,17 +2073,18 @@ export class McpGatewayService {
             capabilities: {
               tools: { listChanged: true },
               resources: { listChanged: true },
+              prompts: { listChanged: true },
             },
             serverInfo: {
               name: scopedUpstream
                 ? `momken-gateway-${gateway.slug}-${scopedUpstream.slug}`
                 : `momken-gateway-${gateway.slug}`,
               title: scopedUpstream ? `${gateway.name} (${scopedUpstream.name})` : gateway.name,
-              version: "2.0.0",
+              version: "2.1.0",
             },
             instructions: scopedUpstream
               ? `Connected to Momken MCP Gateway virtual server "${scopedUpstream.slug}" on "${gateway.slug}". Policy guardrails and payload firewall active.`
-              : `Connected to Momken MCP Gateway (${gateway.slug}). Active namespaces: ${activeNames.join(", ") || "none"}. Policies, payload firewall, and central tracing enforced.`,
+              : `Connected to Momken MCP Gateway (${gateway.slug}) at /mcp. Active namespaces: ${activeNames.join(", ") || "none"}. Policies, payload firewall, and central tracing enforced.`,
           },
         },
       };
@@ -2175,6 +2311,81 @@ export class McpGatewayService {
           },
         };
       }
+    }
+
+    if (method === "prompts/list") {
+      this.writeGatewayAudit({
+        traceId,
+        gatewayId: gateway.id,
+        userId: caller.userId,
+        keyId: caller.keyId,
+        actorLabel: caller.actorLabel,
+        method: "prompts/list",
+        upstreamId: scopedUpstream?.id ?? null,
+        upstreamName: scopedUpstream?.name ?? "",
+        policyDecision: "allow",
+        verdict: "allowed",
+        status: "success",
+        latencyMs: Date.now() - startMs,
+        argsSummary: { prompt_count: ENHANCED_MCP_PROMPTS.length },
+      });
+      return {
+        httpStatus: 200,
+        payload: {
+          jsonrpc: "2.0",
+          id,
+          result: { prompts: ENHANCED_MCP_PROMPTS },
+        },
+      };
+    }
+
+    if (method === "prompts/get") {
+      const promptName = String(rpcParams?.name ?? "").trim();
+      const promptArgs = (rpcParams?.arguments && typeof rpcParams.arguments === "object"
+        ? rpcParams.arguments
+        : {}) as Record<string, unknown>;
+      const rendered = renderEnhancedPrompt(promptName, promptArgs);
+      if (!rendered) {
+        this.writeGatewayAudit({
+          traceId,
+          gatewayId: gateway.id,
+          userId: caller.userId,
+          keyId: caller.keyId,
+          actorLabel: caller.actorLabel,
+          method: "prompts/get",
+          namespacedTool: promptName,
+          policyDecision: "deny",
+          verdict: "blocked_policy",
+          status: "error",
+          latencyMs: Date.now() - startMs,
+          errorMessage: `Unknown MCP prompt "${promptName}"`,
+        });
+        return {
+          httpStatus: 200,
+          payload: {
+            jsonrpc: "2.0",
+            id,
+            error: { code: -32602, message: `Unknown MCP prompt "${promptName}"` },
+          },
+        };
+      }
+      this.writeGatewayAudit({
+        traceId,
+        gatewayId: gateway.id,
+        userId: caller.userId,
+        keyId: caller.keyId,
+        actorLabel: caller.actorLabel,
+        method: "prompts/get",
+        namespacedTool: promptName,
+        policyDecision: "allow",
+        verdict: "allowed",
+        status: "success",
+        latencyMs: Date.now() - startMs,
+      });
+      return {
+        httpStatus: 200,
+        payload: { jsonrpc: "2.0", id, result: rendered },
+      };
     }
 
     if (method === "tools/call") {
@@ -2767,68 +2978,20 @@ export class McpGatewayService {
     caller: ResolvedGatewayCaller,
   ): Promise<Record<string, unknown>> {
     if (upstream.transport === "builtin") {
-      const { db } = getDatabase();
-      if (rawUri === "momken://fleet/devices") {
-        const deviceRows = db
-          .select({
-            id: hosts.id,
-            name: hosts.name,
-            hostname: hosts.hostname,
-            connectionType: hosts.connectionType,
-            agentLastSeenAt: hosts.agentLastSeenAt,
-            agentVersion: hosts.agentVersion,
-            tags: hosts.tags,
-          })
-          .from(hosts)
-          .where(eq(hosts.userId, caller.userId))
-          .all();
-        const payload = deviceRows.map((d) => ({
-          id: d.id,
-          name: d.name,
-          hostname: d.hostname,
-          connection_type: d.connectionType,
-          online: isAgentOnline(d.agentLastSeenAt),
-          agent_last_seen_at: d.agentLastSeenAt,
-          agent_version: d.agentVersion,
-          tags: d.tags,
-        }));
-        return {
-          contents: [
-            {
-              uri: rawUri,
-              mimeType: "application/json",
-              text: JSON.stringify({ devices: payload, count: payload.length }, null, 2),
-            },
-          ],
-        };
-      }
-      if (rawUri === "momken://gateway/health") {
-        const upRows = db
-          .select()
-          .from(mcpGatewayUpstreams)
-          .where(eq(mcpGatewayUpstreams.userId, caller.userId))
-          .all();
-        return {
-          contents: [
-            {
-              uri: rawUri,
-              mimeType: "application/json",
-              text: JSON.stringify(
-                {
-                  upstreams: upRows.map((u) => ({
-                    slug: u.slug,
-                    name: u.name,
-                    health_status: u.healthStatus,
-                    circuit_state: u.circuitState,
-                    consecutive_failures: u.consecutiveFailures,
-                  })),
-                },
-                null,
-                2,
-              ),
-            },
-          ],
-        };
+      const { sqlite } = getDatabase();
+      const ds = new SqliteMcpPlatformDataSource(sqlite);
+      const callerCtx: McpCallerContext = {
+        tokenId: caller.keyId ?? `gw-${caller.userId}`,
+        userId: caller.userId,
+        actorLabel: caller.actorLabel,
+        scopes: caller.scopes,
+        hostRestrictionsEnabled: false,
+        allowedHostIds: [],
+        requireApproval: false,
+      };
+      const enhancedPayload = readEnhancedResource(rawUri, callerCtx, ds);
+      if (enhancedPayload) {
+        return enhancedPayload;
       }
       throw new Error(`Unknown built-in resource "${rawUri}"`);
     }
@@ -2925,6 +3088,30 @@ export class McpGatewayService {
       return res ?? { content: [{ type: "text", text: "ok" }] };
     }
 
+    if (upstream.transport === "openapi") {
+      const toolDef = (Array.isArray(upstream.discoveredTools) ? upstream.discoveredTools : []).find(
+        (t) => t.name === toolName,
+      );
+      const meta = (toolDef?.inputSchema as { _http?: OpenApiToolHttpMeta } | undefined)?._http;
+      if (!meta) {
+        throw new Error(`OpenAPI HTTP metadata missing for tool "${toolName}"`);
+      }
+      await assertSafeUpstreamTarget(upstream.endpointUrl);
+      const reqSpec = buildOpenApiRequest(upstream.endpointUrl, meta, args);
+      const authHeaders = await this.resolveUpstreamAuthHeaders(upstream);
+      const response = await fetch(reqSpec.url, {
+        method: reqSpec.method,
+        headers: { ...authHeaders, ...reqSpec.headers, Accept: "application/json, text/plain;q=0.9" },
+        ...(reqSpec.body !== undefined ? { body: reqSpec.body } : {}),
+        signal: AbortSignal.timeout(15_000),
+      });
+      const text = await response.text();
+      if (!response.ok) {
+        throw new Error(`OpenAPI upstream HTTP ${response.status}: ${text.slice(0, 200)}`);
+      }
+      return { content: [{ type: "text", text: text.slice(0, 12000) }] };
+    }
+
     const res = await this.invokeRemoteHttpUpstream(upstream, "tools/call", {
       name: toolName,
       arguments: args,
@@ -2933,6 +3120,38 @@ export class McpGatewayService {
       return res as Record<string, unknown>;
     }
     return { content: [{ type: "text", text: JSON.stringify(res) }] };
+  }
+
+  private async resolveUpstreamAuthHeaders(
+    upstream: typeof mcpGatewayUpstreams.$inferSelect,
+  ): Promise<Record<string, string>> {
+    if (McpGatewayService.oauthTokenResolver && upstream.authType === "oauth2") {
+      const dynamicHeaders = await McpGatewayService.oauthTokenResolver(upstream.id);
+      if (dynamicHeaders) {
+        return dynamicHeaders;
+      }
+    }
+    return this.buildDecryptedAuthHeaders(upstream);
+  }
+
+  private buildDecryptedAuthHeaders(
+    upstream: typeof mcpGatewayUpstreams.$inferSelect,
+  ): Record<string, string> {
+    if (upstream.authType === "none" || !upstream.credentialsCiphertext) {
+      return {};
+    }
+    try {
+      const decrypted = JSON.parse(
+        decryptSecret(getEncryptionKey(), upstream.credentialsCiphertext),
+      ) as StoredUpstreamCredentials;
+      return buildUpstreamAuthHeaders(
+        upstream.authType as UpstreamAuthType,
+        upstream.authHeaderName,
+        decrypted,
+      );
+    } catch {
+      return {};
+    }
   }
 
   private async invokeRemoteHttpUpstream(
@@ -2945,25 +3164,8 @@ export class McpGatewayService {
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
       Accept: "application/json, text/event-stream",
+      ...(await this.resolveUpstreamAuthHeaders(upstream)),
     };
-
-    if (upstream.authType !== "none" && upstream.credentialsCiphertext) {
-      const decrypted = JSON.parse(
-        decryptSecret(getEncryptionKey(), upstream.credentialsCiphertext),
-      ) as StoredUpstreamCredentials;
-      if (upstream.authType === "bearer" && decrypted.token) {
-        headers.Authorization = `Bearer ${decrypted.token}`;
-      } else if (upstream.authType === "api_key" && decrypted.token) {
-        headers[upstream.authHeaderName || "X-API-Key"] = decrypted.token;
-      } else if (upstream.authType === "custom_headers" && decrypted.headers) {
-        for (const [hk, hv] of Object.entries(decrypted.headers)) {
-          const cleanName = hk.trim();
-          if (cleanName && !/[\r\n]/.test(cleanName) && !/[\r\n]/.test(String(hv))) {
-            headers[cleanName] = String(hv);
-          }
-        }
-      }
-    }
 
     const sendRpc = async (
       rpcId: number,
@@ -3200,20 +3402,11 @@ export class McpGatewayService {
         prev = {};
       }
     }
-    const token =
-      body.auth_token !== undefined ? String(body.auth_token ?? "").trim() : prev.token;
-    let headers = prev.headers;
-    if (body.custom_headers && typeof body.custom_headers === "object" && !Array.isArray(body.custom_headers)) {
-      headers = {};
-      for (const [k, v] of Object.entries(body.custom_headers as Record<string, unknown>)) {
-        const clean = k.trim();
-        if (clean) headers[clean] = String(v ?? "");
-      }
-    }
-    if (!token && (!headers || Object.keys(headers).length === 0)) {
+    const next = extractCredentialsPayload(body, prev);
+    if (!hasConfiguredCredentials(authType, next)) {
       return existingCiphertext;
     }
-    return encryptSecret(getEncryptionKey(), JSON.stringify({ token, headers }));
+    return encryptSecret(getEncryptionKey(), JSON.stringify(next));
   }
 
   private writeGatewayAudit(input: {
@@ -3285,8 +3478,8 @@ export class McpGatewayService {
         redact_secrets_in_audit: fw.redactSecretsInAudit,
         blocked_keywords: fw.blockedKeywords,
       },
-      endpoint_path: row.slug === "default" ? "/mcp/gateway" : `/mcp/gateway/${row.slug}`,
-      slug_endpoint_path: `/mcp/gateway/${row.slug}`,
+      endpoint_path: row.slug === "default" ? "/mcp" : `/mcp/g/${row.slug}`,
+      slug_endpoint_path: row.slug === "default" ? "/mcp" : `/mcp/g/${row.slug}`,
       created_at: row.createdAt,
       updated_at: row.updatedAt,
     };
@@ -3295,8 +3488,7 @@ export class McpGatewayService {
   private toSafeUpstreamDto(row: typeof mcpGatewayUpstreams.$inferSelect) {
     const tools = Array.isArray(row.discoveredTools) ? row.discoveredTools : [];
     const resources =
-      row.transport === "builtin" &&
-      (!Array.isArray(row.discoveredResources) || row.discoveredResources.length === 0)
+      row.transport === "builtin"
         ? BUILTIN_RESOURCES
         : Array.isArray(row.discoveredResources)
           ? row.discoveredResources

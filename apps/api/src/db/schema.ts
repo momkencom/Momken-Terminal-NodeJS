@@ -1038,3 +1038,174 @@ export const mcpGatewayAuditLogs = sqliteTable(
   ],
 );
 
+export const appMarketplaceItems = sqliteTable(
+  "app_marketplace_items",
+  {
+    id: text("id").primaryKey(),
+    publisherId: text("publisher_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    slug: text("slug").notNull(),
+    category: text("category").notNull().default("developer_tools"),
+    appType: text("app_type").notNull().default("mcp"),
+    sourceType: text("source_type").notNull().default("official"),
+    authMode: text("auth_mode").notNull().default("manual_token"),
+    description: text("description").notNull().default(""),
+    manifestUrl: text("manifest_url").notNull().default(""),
+    endpointUrl: text("endpoint_url").notNull().default(""),
+    authType: text("auth_type").notNull().default("api_key"),
+    authHeaderName: text("auth_header_name").notNull().default(""),
+    requestedScopes: text("requested_scopes", { mode: "json" })
+      .$type<string[]>()
+      .notNull()
+      .default(sql`'[]'`),
+    capabilities: text("capabilities", { mode: "json" })
+      .$type<string[]>()
+      .notNull()
+      .default(sql`'["tools", "resources"]'`),
+    discoveredTools: text("discovered_tools", { mode: "json" })
+      .$type<GatewayDiscoveredToolRecord[]>()
+      .notNull()
+      .default(sql`'[]'`),
+    openapiSpecJson: text("openapi_spec_json").notNull().default(""),
+    verified: integer("verified", { mode: "boolean" }).notNull().default(false),
+    isPublic: integer("is_public", { mode: "boolean" }).notNull().default(true),
+    downloadsCount: integer("downloads_count").notNull().default(0),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (table) => [
+    uniqueIndex("app_marketplace_slug_unique").on(table.slug),
+    index("app_marketplace_category_idx").on(table.category),
+  ],
+);
+
+export const marketplaceOauthProviders = sqliteTable(
+  "marketplace_oauth_providers",
+  {
+    id: text("id").primaryKey(),
+    appId: text("app_id")
+      .notNull()
+      .references(() => appMarketplaceItems.id, { onDelete: "cascade" }),
+    providerKey: text("provider_key").notNull(),
+    providerKind: text("provider_kind").notNull().default("oauth2"),
+    authorizeUrl: text("authorize_url").notNull(),
+    tokenUrl: text("token_url").notNull(),
+    revokeUrl: text("revoke_url").notNull().default(""),
+    userinfoUrl: text("userinfo_url").notNull().default(""),
+    clientId: text("client_id").notNull().default(""),
+    clientSecretCiphertext: text("client_secret_ciphertext").notNull().default(""),
+    envPrefix: text("env_prefix").notNull().default(""),
+    defaultScopes: text("default_scopes", { mode: "json" })
+      .$type<string[]>()
+      .notNull()
+      .default(sql`'[]'`),
+    usePkce: integer("use_pkce", { mode: "boolean" }).notNull().default(true),
+    enabled: integer("enabled", { mode: "boolean" }).notNull().default(true),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (table) => [
+    uniqueIndex("marketplace_oauth_providers_app_unique").on(table.appId),
+    index("marketplace_oauth_providers_key_idx").on(table.providerKey),
+  ],
+);
+
+export const appConnections = sqliteTable(
+  "app_connections",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    appId: text("app_id")
+      .notNull()
+      .references(() => appMarketplaceItems.id, { onDelete: "cascade" }),
+    label: text("label").notNull().default("Primary account"),
+    externalAccountId: text("external_account_id").notNull().default(""),
+    externalAccountLabel: text("external_account_label").notNull().default(""),
+    grantedScopes: text("granted_scopes", { mode: "json" })
+      .$type<string[]>()
+      .notNull()
+      .default(sql`'[]'`),
+    accessTokenCiphertext: text("access_token_ciphertext").notNull().default(""),
+    refreshTokenCiphertext: text("refresh_token_ciphertext").notNull().default(""),
+    expiresAt: text("expires_at"),
+    status: text("status").notNull().default("active"),
+    lastRefreshedAt: text("last_refreshed_at"),
+    lastError: text("last_error").notNull().default(""),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (table) => [
+    index("app_connections_user_app_idx").on(table.userId, table.appId),
+    index("app_connections_status_idx").on(table.status),
+  ],
+);
+
+export const appMarketplaceInstalls = sqliteTable(
+  "app_marketplace_installs",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    appId: text("app_id")
+      .notNull()
+      .references(() => appMarketplaceItems.id, { onDelete: "cascade" }),
+    upstreamId: text("upstream_id").references(() => mcpGatewayUpstreams.id, {
+      onDelete: "set null",
+    }),
+    gatewayId: text("gateway_id").references(() => mcpGateways.id, {
+      onDelete: "set null",
+    }),
+    connectionId: text("connection_id").references(() => appConnections.id, {
+      onDelete: "set null",
+    }),
+    status: text("status").notNull().default("installed"),
+    credentialsCiphertext: text("credentials_ciphertext").notNull().default(""),
+    installedAt: text("installed_at").notNull(),
+  },
+  (table) => [
+    uniqueIndex("app_marketplace_user_app_unique").on(table.userId, table.appId),
+    index("app_marketplace_installs_user_idx").on(table.userId),
+  ],
+);
+
+export const subscriptionPlans = sqliteTable(
+  "subscription_plans",
+  {
+    id: text("id").primaryKey(),
+    slug: text("slug").notNull(),
+    name: text("name").notNull(),
+    description: text("description").notNull().default(""),
+    monthlyPriceCents: integer("monthly_price_cents").notNull().default(0),
+    maxDevices: integer("max_devices").notNull().default(5),
+    maxGateways: integer("max_gateways").notNull().default(2),
+    maxUpstreams: integer("max_upstreams").notNull().default(5),
+    maxCallsPerMin: integer("max_calls_per_min").notNull().default(60),
+    isActive: integer("is_active", { mode: "boolean" }).notNull().default(true),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (table) => [uniqueIndex("subscription_plans_slug_unique").on(table.slug)],
+);
+
+export const userSubscriptions = sqliteTable(
+  "user_subscriptions",
+  {
+    userId: text("user_id")
+      .primaryKey()
+      .references(() => users.id, { onDelete: "cascade" }),
+    planId: text("plan_id")
+      .notNull()
+      .references(() => subscriptionPlans.id, { onDelete: "restrict" }),
+    status: text("status").notNull().default("active"),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (table) => [index("user_subscriptions_plan_idx").on(table.planId)],
+);
+
+
+

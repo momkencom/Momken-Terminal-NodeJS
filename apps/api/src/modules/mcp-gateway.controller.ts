@@ -228,6 +228,22 @@ export class McpGatewayController {
     };
   }
 
+  @Post("api/v1/mcp/gateway/gateways/:gatewayId/test-tool")
+  @HttpCode(200)
+  @UseGuards(SessionAuthGuard)
+  async testTool(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param("gatewayId") gatewayId: string,
+    @Req() req: Request,
+    @Body() body: Record<string, unknown>,
+  ) {
+    const origin = (process.env.MCP_PUBLIC_ORIGIN?.trim() || requestOrigin(req)).replace(/\/+$/, "");
+    return this.gatewayService.testToolCall(user.id, gatewayId, body ?? {}, origin);
+  }
+
+  @Options("mcp/s/:upstreamSlug")
+  @Options("mcp/g/:slug")
+  @Options("mcp/g/:slug/s/:upstreamSlug")
   @Options("mcp/gateway")
   @Options("mcp/gateway/:slug")
   @Options("mcp/gateway/:slug/s/:upstreamSlug")
@@ -236,11 +252,42 @@ export class McpGatewayController {
     res.status(204).end();
   }
 
+  @Delete("mcp/s/:upstreamSlug")
+  @Delete("mcp/g/:slug")
+  @Delete("mcp/g/:slug/s/:upstreamSlug")
   @Delete("mcp/gateway")
   @Delete("mcp/gateway/:slug")
   @Delete("mcp/gateway/:slug/s/:upstreamSlug")
   gatewayDelete(@Res() res: Response) {
     res.status(204).end();
+  }
+
+  @Get("mcp/s/:upstreamSlug")
+  gatewayGetDefaultVirtualUpstream(
+    @Req() req: Request,
+    @Res() res: Response,
+    @Param("upstreamSlug") upstreamSlug: string,
+  ) {
+    this.handlePublicGet(req, res, "default", upstreamSlug);
+  }
+
+  @Get("mcp/g/:slug")
+  gatewayGetCanonicalSlug(
+    @Req() req: Request,
+    @Res() res: Response,
+    @Param("slug") slug: string,
+  ) {
+    this.handlePublicGet(req, res, slug);
+  }
+
+  @Get("mcp/g/:slug/s/:upstreamSlug")
+  gatewayGetCanonicalVirtualUpstream(
+    @Req() req: Request,
+    @Res() res: Response,
+    @Param("slug") slug: string,
+    @Param("upstreamSlug") upstreamSlug: string,
+  ) {
+    this.handlePublicGet(req, res, slug, upstreamSlug);
   }
 
   @Get("mcp/gateway")
@@ -265,6 +312,37 @@ export class McpGatewayController {
     @Param("upstreamSlug") upstreamSlug: string,
   ) {
     this.handlePublicGet(req, res, slug, upstreamSlug);
+  }
+
+  @Post("mcp/s/:upstreamSlug")
+  async gatewayPostDefaultVirtualUpstream(
+    @Req() req: Request,
+    @Param("upstreamSlug") upstreamSlug: string,
+    @Body() body: Record<string, unknown>,
+    @Res() res: Response,
+  ) {
+    await this.handlePublicPost(req, res, "default", body, upstreamSlug);
+  }
+
+  @Post("mcp/g/:slug")
+  async gatewayPostCanonicalSlug(
+    @Req() req: Request,
+    @Param("slug") slug: string,
+    @Body() body: Record<string, unknown>,
+    @Res() res: Response,
+  ) {
+    await this.handlePublicPost(req, res, slug, body);
+  }
+
+  @Post("mcp/g/:slug/s/:upstreamSlug")
+  async gatewayPostCanonicalVirtualUpstream(
+    @Req() req: Request,
+    @Param("slug") slug: string,
+    @Param("upstreamSlug") upstreamSlug: string,
+    @Body() body: Record<string, unknown>,
+    @Res() res: Response,
+  ) {
+    await this.handlePublicPost(req, res, slug, body, upstreamSlug);
   }
 
   @Post("mcp/gateway")
@@ -308,10 +386,12 @@ export class McpGatewayController {
       return;
     }
     const targetPath = scopedUpstreamSlug
-      ? `/mcp/gateway/${auth.gateway.slug}/s/${scopedUpstreamSlug}`
+      ? auth.gateway.slug === "default"
+        ? `/mcp/s/${scopedUpstreamSlug}`
+        : `/mcp/g/${auth.gateway.slug}/s/${scopedUpstreamSlug}`
       : auth.gateway.slug === "default"
-        ? "/mcp/gateway"
-        : `/mcp/gateway/${auth.gateway.slug}`;
+        ? "/mcp"
+        : `/mcp/g/${auth.gateway.slug}`;
     res.status(405).json({
       error: `Use POST ${targetPath} for JSON-RPC Streamable HTTP requests`,
     });

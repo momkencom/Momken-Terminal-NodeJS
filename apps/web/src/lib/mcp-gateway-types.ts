@@ -232,17 +232,6 @@ export interface UpstreamStarterPreset {
 
 export const UPSTREAM_STARTER_PRESETS: UpstreamStarterPreset[] = [
   {
-    id: "coolify",
-    label: "Coolify MCP",
-    labelAr: "Coolify MCP",
-    name: "Coolify MCP",
-    slug: "coolify",
-    endpointUrl: "https://coolify.example.com/mcp",
-    authType: "bearer",
-    description: "Manage Coolify applications, deployments, env vars, and container logs.",
-    descriptionAr: "إدارة تطبيقات Coolify وعمليات النشر والسجلات.",
-  },
-  {
     id: "github",
     label: "GitHub MCP",
     labelAr: "GitHub MCP",
@@ -310,10 +299,12 @@ export function buildGatewayEndpointUrl(
   const cleanSlug = (slug || "default").trim().toLowerCase() || "default";
   const cleanUp = (upstreamSlug || "").trim().toLowerCase();
   const path = cleanUp
-    ? `/mcp/gateway/${cleanSlug}/s/${cleanUp}`
+    ? cleanSlug === "default"
+      ? `/mcp/s/${cleanUp}`
+      : `/mcp/g/${cleanSlug}/s/${cleanUp}`
     : cleanSlug === "default"
-      ? "/mcp/gateway"
-      : `/mcp/gateway/${cleanSlug}`;
+      ? "/mcp"
+      : `/mcp/g/${cleanSlug}`;
   return cleanOrigin ? `${cleanOrigin}${path}` : path;
 }
 

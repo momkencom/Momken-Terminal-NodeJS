@@ -1,0 +1,51 @@
+version: '3.8'
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: momken
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-securepassword}
+      POSTGRES_DB: momken_platform
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+
+  api:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.api
+    environment:
+      - NODE_ENV=production
+      - DATABASE_URL=postgres://momken:${POSTGRES_PASSWORD:-securepassword}@postgres:5432/momken_platform
+      - PORT=4000
+    depends_on:
+      - postgres
+    ports:
+      - "4000:4000"
+
+  web:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.web
+    environment:
+      - NODE_ENV=production
+      - PORT=3000
+      - NEXT_PUBLIC_API_URL=https://api.momken.cloud
+    ports:
+      - "3000:3000"
+
+  admin_web:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.admin
+    environment:
+      - NODE_ENV=production
+      - PORT=3001
+      - NEXT_PUBLIC_API_URL=https://api.momken.cloud
+    ports:
+      - "3001:3001"
+
+volumes:
+  pgdata:

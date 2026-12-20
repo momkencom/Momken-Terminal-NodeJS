@@ -15,36 +15,40 @@ import {
 test("buildGatewayEndpointUrl formats default, custom slug, and virtual per-server URLs", () => {
   assert.equal(
     buildGatewayEndpointUrl("https://momken.example.com/", "default"),
-    "https://momken.example.com/mcp/gateway",
+    "https://momken.example.com/mcp",
   );
   assert.equal(
     buildGatewayEndpointUrl("https://momken.example.com", "prod-ops"),
-    "https://momken.example.com/mcp/gateway/prod-ops",
+    "https://momken.example.com/mcp/g/prod-ops",
   );
   assert.equal(
     buildGatewayEndpointUrl("https://momken.example.com", "default", "github"),
-    "https://momken.example.com/mcp/gateway/default/s/github",
+    "https://momken.example.com/mcp/s/github",
   );
-  assert.equal(buildGatewayEndpointUrl("", "default"), "/mcp/gateway");
+  assert.equal(
+    buildGatewayEndpointUrl("https://momken.example.com", "prod-ops", "github"),
+    "https://momken.example.com/mcp/g/prod-ops/s/github",
+  );
+  assert.equal(buildGatewayEndpointUrl("", "default"), "/mcp");
 });
 
 test("buildGatewayClientConfig emits valid Cursor JSON and CLI snippets", () => {
   const cursorJson = buildGatewayClientConfig(
     "cursor",
-    "https://app.test/mcp/gateway",
+    "https://app.test/mcp",
     "default",
     "mgw_demo123",
   );
   const parsed = JSON.parse(cursorJson) as {
     mcpServers: Record<string, { url: string; headers: { Authorization: string } }>;
   };
-  assert.equal(parsed.mcpServers["momken-gateway-default"].url, "https://app.test/mcp/gateway");
+  assert.equal(parsed.mcpServers["momken-gateway-default"].url, "https://app.test/mcp");
   assert.equal(
     parsed.mcpServers["momken-gateway-default"].headers.Authorization,
     "Bearer mgw_demo123",
   );
 
-  const claudeCmd = buildGatewayClientConfig("claude", "https://app.test/mcp/gateway", "default");
+  const claudeCmd = buildGatewayClientConfig("claude", "https://app.test/mcp", "default");
   assert.match(claudeCmd, /claude mcp add --transport http/);
 });
 
@@ -96,7 +100,7 @@ test("filterAggregatedTools and filterAggregatedResources filter cleanly", () =>
   ];
   assert.equal(filterAggregatedResources(resources, "fleet", "u1").length, 1);
   assert.equal(filterAggregatedResources(resources, "", "u2").length, 0);
-  assert.ok(UPSTREAM_STARTER_PRESETS.some((p) => p.id === "coolify"));
+  assert.ok(UPSTREAM_STARTER_PRESETS.some((p) => p.id === "github"));
 });
 
 test("buildGatewayAuditCsv escapes CSV formula injection and includes trace & verdict", () => {

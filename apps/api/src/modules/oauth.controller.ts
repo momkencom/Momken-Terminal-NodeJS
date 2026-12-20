@@ -86,6 +86,21 @@ export class OAuthController {
     };
   }
 
+  @Get(".well-known/oauth-protected-resource/mcp/g/:slug")
+  getCanonicalGatewaySlugProtectedResourceMetadata(
+    @Req() req: Request,
+    @Param("slug") slug: string,
+  ) {
+    const origin = publicOrigin(req);
+    const cleanSlug = encodeURIComponent(slug || "default");
+    return {
+      resource: cleanSlug === "default" ? `${origin}/mcp` : `${origin}/mcp/g/${cleanSlug}`,
+      authorization_servers: [origin],
+      scopes_supported: ["read", "write", "exec"],
+      bearer_methods_supported: ["header"],
+    };
+  }
+
   @Get(".well-known/oauth-protected-resource/mcp/gateway")
   getGatewayProtectedResourceMetadata(@Req() req: Request) {
     const origin = publicOrigin(req);

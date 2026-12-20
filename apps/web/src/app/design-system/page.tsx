@@ -436,7 +436,7 @@ export default function DesignSystemPage() {
                   </FieldLabel>
                   <Textarea
                     id="ds-command"
-                    defaultValue="docker ps --format table"
+                    defaultValue="uptime && df -h"
                     dir="ltr"
                     className="min-h-20 font-mono text-xs"
                   />

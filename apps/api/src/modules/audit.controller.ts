@@ -15,7 +15,6 @@ export type AuditCategory =
   | "alerts"
   | "webhooks"
   | "mcp"
-  | "proxy_hub"
   | "settings";
 
 export interface UnifiedAuditItem {
@@ -36,7 +35,6 @@ export interface UnifiedAuditItem {
 
 function classifyAuditAction(action: string, resourceType: string): AuditCategory {
   const lower = action.toLowerCase();
-  if (lower.startsWith("proxy_hub.")) return "proxy_hub";
   if (lower.startsWith("alert_thresholds.") || lower.startsWith("settings.")) return "settings";
   if (lower.startsWith("webhook.")) return "webhooks";
   if (lower.includes("mcp") || lower.includes("oauth") || lower.includes("agent")) return "mcp";
@@ -45,8 +43,7 @@ function classifyAuditAction(action: string, resourceType: string): AuditCategor
     lower.includes("secret") ||
     lower.includes("auth") ||
     lower.includes("privileged") ||
-    resourceType === "secret" ||
-    resourceType === "ssh_key"
+    resourceType === "secret"
   ) {
     return "security";
   }
@@ -241,7 +238,6 @@ export class AuditController {
       hosts: userHosts,
       categories: [
         "operations",
-        "proxy_hub",
         "alerts",
         "webhooks",
         "security",

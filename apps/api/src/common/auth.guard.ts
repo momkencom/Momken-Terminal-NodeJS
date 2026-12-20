@@ -212,6 +212,27 @@ export class SessionAuthGuard implements CanActivate {
   }
 }
 
+export function isAdminRole(role: string | undefined | null): boolean {
+  const normalized = String(role ?? "").trim().toLowerCase();
+  return normalized === "admin" || normalized === "super_admin";
+}
+
+@Injectable()
+export class AdminGuard implements CanActivate {
+  canActivate(context: ExecutionContext): boolean {
+    const req = context.switchToHttp().getRequest<AuthedRequest>();
+    const user = req.user ?? resolveSessionUser(req);
+    if (!user) {
+      throw new UnauthorizedException("Authentication required");
+    }
+    if (!isAdminRole(user.role)) {
+      throw new ForbiddenException("Administrator role required");
+    }
+    req.user = user;
+    return true;
+  }
+}
+
 export const CurrentUser = createParamDecorator(
   (_data: unknown, ctx: ExecutionContext): AuthenticatedUser => {
     const req = ctx.switchToHttp().getRequest<AuthedRequest>();
@@ -221,3 +242,4 @@ export const CurrentUser = createParamDecorator(
     return req.user;
   },
 );
+

@@ -18,23 +18,11 @@ import { workspaceRouteBySection } from "@/lib/workspace-navigation";
 export type OperationPageSection =
   | "device"
   | "control"
-  | "docker"
-  | "processes"
-  | "systemctl"
-  | "nginx"
-  | "coolify"
-  | "databases"
   | "jobs";
 
 const operationTabs: { id: OperationPageSection; en: string; ar: string }[] = [
   { id: "device", en: "Overview", ar: "نظرة عامة" },
   { id: "control", en: "Control", ar: "التحكم" },
-  { id: "docker", en: "Docker", ar: "Docker" },
-  { id: "processes", en: "Processes", ar: "العمليات" },
-  { id: "systemctl", en: "Systemctl", ar: "Systemctl" },
-  { id: "nginx", en: "Nginx", ar: "Nginx" },
-  { id: "coolify", en: "Coolify", ar: "Coolify" },
-  { id: "databases", en: "Databases", ar: "قواعد البيانات" },
   { id: "jobs", en: "Jobs & Alerts", ar: "المهام" },
 ];
 
@@ -88,9 +76,7 @@ export function OperationDeviceBar({
                 <span className="font-medium text-foreground">{selectedHost.name}</span>
                 <span aria-hidden="true">·</span>
                 <span className="font-mono tabular-nums">
-                  {selectedHost.connection_type === "agent"
-                    ? "Outbound Agent"
-                    : `${selectedHost.hostname}:${selectedHost.port}`}
+                  Outbound Agent
                 </span>
                 <span aria-hidden="true">·</span>
                 <span>{getDeviceConnectionLabel(selectedHost)}</span>
@@ -184,8 +170,8 @@ export function OperationNoHostState({ locale }: { locale: "ar" | "en" }) {
           </p>
           <p className="text-xs text-muted-foreground">
             {ar
-              ? "أضف خادم SSH أو اربط جهازاً عبر Agent أولاً لعرض هذه الصفحة."
-              : "Add an SSH server or enroll an Agent device first to inspect it here."}
+              ? "اربط جهازاً عبر Agent أولاً لعرض هذه الصفحة."
+              : "Enroll an Agent device first to inspect it here."}
           </p>
         </div>
         <Button size="sm" nativeButton={false} render={<Link href={workspaceRouteBySection.hosts} />}>
@@ -231,8 +217,8 @@ export function OperationErrorState({
                   ? "شغّل خدمة Agent على الجهاز المستهدف لتنفيذ الفحص والتحكم عن بُعد."
                   : "Start the outbound Agent service on this device to run live inspection and controls."
                 : ar
-                  ? "تأكد من إمكانية الوصول عبر SSH أو Agent وصلاحيات القراءة المطلوبة."
-                  : "Verify SSH or Agent connectivity and service inspection permissions on this host."}
+                  ? "تأكد من إمكانية الوصول عبر Agent وصلاحيات القراءة المطلوبة."
+                  : "Verify Agent connectivity and service inspection permissions on this host."}
             </p>
           </div>
         </div>

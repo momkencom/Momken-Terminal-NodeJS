@@ -143,12 +143,15 @@ jobs:
       - name: Call Coolify deployment webhook
         env:
           COOLIFY_WEBHOOK_URL: ${{ secrets.COOLIFY_WEBHOOK_URL }}
+          COOLIFY_TOKEN: ${{ secrets.COOLIFY_TOKEN }}
         run: |
-          if [[ -z "$COOLIFY_WEBHOOK_URL" ]]; then
-            echo "::warning::COOLIFY_WEBHOOK_URL is not configured; images were published but Coolify deployment was skipped."
-            exit 0
+          if [[ -z "$COOLIFY_WEBHOOK_URL" || -z "$COOLIFY_TOKEN" ]]; then
+            echo "::error::Configure repository Actions secrets COOLIFY_WEBHOOK_URL and COOLIFY_TOKEN before deploying."
+            exit 1
           fi
-          curl --fail --silent --show-error --retry 3 --retry-delay 10 \
+          curl --fail --silent --show-error --request POST \
+            --connect-timeout 10 --max-time 60 \
+            --header "Authorization: Bearer $COOLIFY_TOKEN" \
             --output "$RUNNER_TEMP/coolify-deploy-response.txt" \
             "$COOLIFY_WEBHOOK_URL"
-          echo "Coolify deployment webhook accepted the request."
+          echo "Coolify accepted the authenticated deployment request."

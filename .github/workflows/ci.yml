@@ -51,9 +51,43 @@ jobs:
           bash deploy/coolify/generate-env.sh "$RUNNER_TEMP/.env.coolify"
           docker compose --env-file "$RUNNER_TEMP/.env.coolify" -f deploy/coolify/compose.yaml config --quiet
 
+  docker-build:
+    name: Validate production Docker images
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build API image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: apps/api/Dockerfile
+          push: false
+          tags: momken-terminal-api:ci
+          cache-from: type=gha,scope=api
+          cache-to: type=gha,mode=max,scope=api
+
+      - name: Build web image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: apps/web/Dockerfile
+          push: false
+          build-args: |
+            API_INTERNAL_URL=http://api:8081
+            NEXT_PUBLIC_DEMO_LOGIN_ENABLED=false
+          tags: momken-terminal-web:ci
+          cache-from: type=gha,scope=web
+          cache-to: type=gha,mode=max,scope=web
+
   publish:
     name: Build and publish Docker images
-    needs: verify
+    needs: [verify, docker-build]
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:

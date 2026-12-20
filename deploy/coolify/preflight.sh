@@ -34,7 +34,7 @@ if [[ -n "$KNOWN_HOSTS_FILE" ]]; then
   [[ -r "$KNOWN_HOSTS_FILE" ]] || fail "SSH known_hosts is not readable: $KNOWN_HOSTS_FILE"
   pass "SSH known_hosts exists and is readable."
 else
-  printf 'NOTE: Coolify must mount a verified known_hosts file at /home/app/.ssh/known_hosts. SSH connections remain fail-closed until trusted host keys are added.\\n'
+  printf 'NOTE: Coolify must mount a verified known_hosts file at /home/app/.ssh/known_hosts.coolify. SSH connections remain fail-closed until trusted host keys are added.\n'
 fi
 
 docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" config -q || fail "Coolify Compose configuration validation failed."

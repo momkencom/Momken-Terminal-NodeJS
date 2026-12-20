@@ -12,7 +12,7 @@ services:
       CREDENTIAL_ENCRYPTION_KEY: ${CREDENTIAL_ENCRYPTION_KEY:?Set CREDENTIAL_ENCRYPTION_KEY in Coolify}
       MCP_ADMIN_KEY: ${MCP_ADMIN_KEY:-}
       MCP_PUBLIC_ORIGIN: ${MCP_PUBLIC_ORIGIN:?Set MCP_PUBLIC_ORIGIN in Coolify}
-      SSH_KNOWN_HOSTS: /home/app/.ssh/known_hosts
+      SSH_KNOWN_HOSTS: /home/app/.ssh/known_hosts.coolify
       LOCAL_USER_EMAIL: ${LOCAL_USER_EMAIL:-admin@momken.com}
       LOCAL_ADMIN_PASSWORD: ${LOCAL_ADMIN_PASSWORD:-}
       REGISTRATION_MODE: ${REGISTRATION_MODE:-closed}

@@ -4,7 +4,7 @@ set -Eeuo pipefail
 ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 ENV_FILE="${ENV_FILE:-$ROOT_DIR/.env.coolify}"
 COMPOSE_FILE="$ROOT_DIR/deploy/coolify/compose.yaml"
-KNOWN_HOSTS_FILE="${KNOWN_HOSTS_FILE:-/etc/momken-terminal/ssh/known_hosts}"
+KNOWN_HOSTS_FILE="${KNOWN_HOSTS_FILE:-}"
 
 fail() { printf 'PRE-FLIGHT FAILED: %s\n' "$*" >&2; exit 1; }
 pass() { printf 'OK: %s\n' "$*"; }
@@ -29,9 +29,13 @@ docker volume inspect momken-terminal-production-preview-artifacts >/dev/null 2>
 docker volume inspect momken-terminal-production-ephemeral-downloads >/dev/null 2>&1 || fail "Required ephemeral-download volume is missing."
 pass "All required persistent Docker volumes exist."
 
-[[ -s "$KNOWN_HOSTS_FILE" ]] || fail "SSH known_hosts is missing or empty: $KNOWN_HOSTS_FILE"
-[[ -r "$KNOWN_HOSTS_FILE" ]] || fail "SSH known_hosts is not readable: $KNOWN_HOSTS_FILE"
-pass "SSH known_hosts exists and is readable."
+if [[ -n "$KNOWN_HOSTS_FILE" ]]; then
+  [[ -s "$KNOWN_HOSTS_FILE" ]] || fail "SSH known_hosts is missing or empty: $KNOWN_HOSTS_FILE"
+  [[ -r "$KNOWN_HOSTS_FILE" ]] || fail "SSH known_hosts is not readable: $KNOWN_HOSTS_FILE"
+  pass "SSH known_hosts exists and is readable."
+else
+  printf 'NOTE: Coolify must mount a verified known_hosts file at /home/app/.ssh/known_hosts. SSH connections remain fail-closed until trusted host keys are added.\\n'
+fi
 
 docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" config -q || fail "Coolify Compose configuration validation failed."
 pass "Coolify Compose configuration is valid."

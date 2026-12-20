@@ -74,9 +74,9 @@ docker volume create momken-terminal-production-ephemeral-downloads
 
 Do not create a replacement SQLite volume when migrating an existing installation. Back up the current database and verify the restore before cutover.
 
-The API mounts `/etc/momken-terminal/ssh/known_hosts` read-only. Create this file on the Docker host and populate it only with independently verified SSH host keys. Ensure it is readable by the API container's non-root user (UID 1001).
+The API reads SSH trust data from `/home/app/.ssh/known_hosts`, supplied by a Coolify file-storage entry. Configure that entry as a **file** (not a directory) and add only independently verified host keys. Until keys are provisioned, SSH connections reject unknown hosts by design. Do not use unverified `ssh-keyscan` output as a trust decision.
 
-Run the read-only preflight after configuring the host:
+For a manual Compose deployment, you may pass `KNOWN_HOSTS_FILE=/path/to/verified/known_hosts` to the preflight script. Run the read-only preflight after configuring the host:
 
 ```sh
 bash deploy/coolify/preflight.sh

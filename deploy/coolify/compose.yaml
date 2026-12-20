@@ -12,6 +12,7 @@ services:
       CREDENTIAL_ENCRYPTION_KEY: ${CREDENTIAL_ENCRYPTION_KEY:?Set CREDENTIAL_ENCRYPTION_KEY in Coolify}
       MCP_ADMIN_KEY: ${MCP_ADMIN_KEY:-}
       MCP_PUBLIC_ORIGIN: ${MCP_PUBLIC_ORIGIN:?Set MCP_PUBLIC_ORIGIN in Coolify}
+      SSH_KNOWN_HOSTS: /home/app/.ssh/known_hosts
       LOCAL_USER_EMAIL: ${LOCAL_USER_EMAIL:-admin@momken.com}
       LOCAL_ADMIN_PASSWORD: ${LOCAL_ADMIN_PASSWORD:-}
       REGISTRATION_MODE: ${REGISTRATION_MODE:-closed}
@@ -31,7 +32,6 @@ services:
       - sqlite_data:/var/lib/momken-terminal
       - preview_artifacts:/workspace/momken-health/artifacts/compose-previews
       - ephemeral_downloads:/var/lib/momken-terminal/ephemeral-downloads
-      - /etc/momken-terminal/ssh/known_hosts:/home/app/.ssh/known_hosts:ro
     healthcheck:
       test: ["CMD", "curl", "--fail", "--silent", "http://127.0.0.1:8081/healthz"]
       interval: 10s

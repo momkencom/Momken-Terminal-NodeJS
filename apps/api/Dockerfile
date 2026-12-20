@@ -27,7 +27,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     && chown -R app:app /var/lib/momken-terminal /home/app
 WORKDIR /app
 COPY --from=deps --chown=app:app /app/node_modules ./node_modules
-COPY --from=deps --chown=app:app /app/apps/api/node_modules ./apps/api/node_modules
 COPY --from=deps --chown=app:app /app/package.json ./package.json
 COPY --from=deps --chown=app:app /app/apps/api/package.json ./apps/api/package.json
 COPY --from=build --chown=app:app /app/apps/api/dist ./apps/api/dist

@@ -60,7 +60,6 @@ import {
   recordAuditEvent,
   type RuntimeHostConfig,
 } from "../terminal-engine/host-loader";
-import { getTerminalSessionRegistry } from "../terminal-engine/terminal-session-registry";
 import { AgentsService } from "./agents.service";
 import { runLocalStdioMcpRpc } from "./local-mcp.controller";
 import {

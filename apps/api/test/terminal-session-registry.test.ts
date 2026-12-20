@@ -5,7 +5,7 @@ import {
   getTerminalSessionRegistry,
   readOutputSince,
   registerAgentSession,
-} from "../src/terminal-engine/terminal-session-registry";
+} from "../dist/terminal-engine/terminal-session-registry.js";
 
 test("agent terminal registry retains bounded text output and exposes no local PTY handle", () => {
   const sessionId = `registry-test-${randomUUID()}`;

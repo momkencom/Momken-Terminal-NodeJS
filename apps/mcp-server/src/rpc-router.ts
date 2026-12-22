@@ -236,7 +236,7 @@ export class MomkenMcpRpcRouter {
 
     if (method === "resources/read") {
       const uri = String(params.uri ?? "").trim();
-      const resourcePayload = readEnhancedResource(uri, input.caller, this.dataSource);
+      const resourcePayload = await readEnhancedResource(uri, input.caller, this.dataSource);
       if (!resourcePayload) {
         return {
           status: 200,

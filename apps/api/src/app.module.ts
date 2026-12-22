@@ -23,6 +23,8 @@ import { MarketplaceService } from "./modules/marketplace.service";
 import { AdminController } from "./modules/admin.controller";
 import { AdminService } from "./modules/admin.service";
 import { BillingController } from "./modules/billing.controller";
+import { EventsController } from "./modules/events.controller";
+import { LiveEventsService } from "./modules/live-events.service";
 import { PrivilegedController } from "./modules/privileged.controller";
 import { QuotaService } from "./modules/quota.service";
 
@@ -46,6 +48,7 @@ import { QuotaService } from "./modules/quota.service";
     AdminController,
     BillingController,
     PrivilegedController,
+    EventsController,
   ],
   providers: [
     AgentsService,
@@ -56,6 +59,7 @@ import { QuotaService } from "./modules/quota.service";
     MarketplaceService,
     AdminService,
     QuotaService,
+    LiveEventsService,
   ],
 })
 export class AppModule {}

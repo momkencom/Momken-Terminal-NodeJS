@@ -59,7 +59,7 @@ export class MarketplaceController {
 
   @Post("api/v1/marketplace/apps/:id/oauth/start")
   @UseGuards(SessionAuthGuard)
-  startOAuthConnect(
+  async startOAuthConnect(
     @CurrentUser() user: AuthenticatedUser,
     @Param("id") id: string,
     @Body() body: Record<string, unknown>,
@@ -70,7 +70,7 @@ export class MarketplaceController {
     if (!isAllowedOAuthStartOrigin(originHeader)) {
       throw new ForbiddenException("Invalid request origin for OAuth connect");
     }
-    const result = this.marketplaceService.startOAuthConnect(user.id, id, body ?? {});
+    const result = await this.marketplaceService.startOAuthConnect(user.id, id, body ?? {});
     const isHttps = req.protocol === "https" || String(req.headers["x-forwarded-proto"] || "").includes("https");
     res.cookie(MARKETPLACE_OAUTH_NONCE_COOKIE, result.nonce, {
       httpOnly: true,

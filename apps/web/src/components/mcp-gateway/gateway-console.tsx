@@ -107,20 +107,17 @@ function CircuitBreakerPulseIndicator({
   if (isTripped) {
     return (
       <div
-        className="inline-flex items-center gap-1.5 rounded-full border border-destructive/40 bg-destructive/10 px-2 py-0.5 text-[11px] font-medium text-destructive transition-colors shadow-sm"
+        className="inline-flex items-center gap-1.5 text-xs font-medium text-destructive"
         title={
           ar
             ? `قاطع الدائرة مفصول: ${failures} من أصل ${threshold} إخفاقات متتالية`
             : `Circuit breaker tripped: ${failures}/${threshold} consecutive failures`
         }
       >
-        <span className="relative flex h-2 w-2 shrink-0">
-          <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-destructive opacity-80 duration-1000" />
-          <span className="relative inline-flex h-2 w-2 rounded-full bg-destructive shadow-[0_0_8px_rgba(239,68,68,0.7)]" />
-        </span>
-        <span className="font-semibold">{ar ? "القاطع مفتوح" : "Tripped (Open)"}</span>
+        <span className="inline-block h-2 w-2 shrink-0 rounded-full bg-destructive" />
+        <span>{ar ? "القاطع مفتوح" : "Tripped"}</span>
         {!compact && (
-          <span className="font-mono text-[10px] opacity-85" dir="ltr">
+          <span className="font-mono text-[11px] opacity-85" dir="ltr">
             ({failures}/{threshold})
           </span>
         )}
@@ -131,20 +128,17 @@ function CircuitBreakerPulseIndicator({
   if (isDegraded) {
     return (
       <div
-        className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/35 bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-400 transition-colors"
+        className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-600 dark:text-amber-400"
         title={
           ar
             ? `تحذير: ${failures} إخفاقات من أصل ${threshold}`
             : `Warning: ${failures}/${threshold} failures before tripping`
         }
       >
-        <span className="relative flex h-2 w-2 shrink-0">
-          <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-amber-400 opacity-60 duration-1000" />
-          <span className="relative inline-flex h-2 w-2 rounded-full bg-amber-500 shadow-[0_0_6px_rgba(245,158,11,0.6)]" />
-        </span>
+        <span className="inline-block h-2 w-2 shrink-0 rounded-full bg-amber-500" />
         <span>{ar ? "قاطع متدهور" : "Degraded"}</span>
         {!compact && (
-          <span className="font-mono text-[10px]" dir="ltr">
+          <span className="font-mono text-[11px]" dir="ltr">
             ({failures}/{threshold})
           </span>
         )}
@@ -154,18 +148,15 @@ function CircuitBreakerPulseIndicator({
 
   return (
     <div
-      className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-400 transition-colors"
+      className="inline-flex items-center gap-1.5 text-xs font-medium text-[#10a37f]"
       title={
         ar
           ? `قاطع الدائرة سليم (العتبة: ${threshold} إخفاقات)`
           : `Circuit breaker healthy (threshold: ${threshold} failures)`
       }
     >
-      <span className="relative flex h-2 w-2 shrink-0">
-        <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-50 duration-1000" />
-        <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-500 shadow-[0_0_6px_rgba(16,185,129,0.6)]" />
-      </span>
-      <span>{ar ? "قاطع سليم" : "Circuit Healthy"}</span>
+      <span className="inline-block h-2 w-2 shrink-0 rounded-full bg-[#10a37f]" />
+      <span>{ar ? "سليم" : "Healthy"}</span>
     </div>
   );
 }
@@ -227,11 +218,11 @@ function PayloadFirewallCard({
   }
 
   return (
-    <Card className="border-amber-500/25 bg-gradient-to-br from-amber-500/5 via-card to-card">
+    <Card className="rounded-2xl border-border bg-card shadow-none">
       <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="space-y-1">
           <CardTitle className="flex items-center gap-2 text-base">
-            <Flame className="size-4 text-amber-600" />
+            <Flame className="size-4 text-muted-foreground" />
             {ar ? "جدار حماية الحمولة (Payload Firewall)" : "Payload Firewall & Leak Guardrails"}
           </CardTitle>
           <CardDescription className="text-xs">
@@ -738,17 +729,22 @@ export function GatewayConsole() {
   return (
     <div className="min-w-0 space-y-6" dir={ar ? "rtl" : "ltr"}>
       {/* Top Gateway Selector & Endpoint Control Hero */}
-      <Card className="overflow-hidden border-primary/25 bg-gradient-to-br from-primary/5 via-card to-card">
+      <Card className="overflow-hidden rounded-2xl border-border bg-card shadow-none">
         <CardHeader className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
           <div className="min-w-0 space-y-1.5">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="grid size-8 place-items-center rounded-lg bg-primary text-primary-foreground">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <span className="grid size-8 place-items-center rounded-xl border border-border bg-muted text-foreground">
                 <Network className="size-4" />
               </span>
               <CardTitle className="text-lg">
                 {activeGw?.name ?? (ar ? "بوابة MCP الموحدة" : "Primary Infrastructure Gateway")}
               </CardTitle>
-              <Badge variant={activeGw?.enabled !== false ? "default" : "secondary"}>
+              <span className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                <span
+                  className={`inline-block size-2 rounded-full ${
+                    activeGw?.enabled !== false ? "bg-[#10a37f]" : "bg-muted-foreground/40"
+                  }`}
+                />
                 {activeGw?.enabled !== false
                   ? ar
                     ? "نقطة توجيه نشطة"
@@ -756,13 +752,13 @@ export function GatewayConsole() {
                   : ar
                     ? "معطلة"
                     : "Disabled"}
-              </Badge>
-              {activeGw?.firewall_config?.enabled && (
-                <Badge variant="outline" className="gap-1 border-amber-500/40 text-amber-700 dark:text-amber-400">
-                  <Flame className="size-3" />
-                  {ar ? "جدار الحماية نشط" : "Firewall On"}
-                </Badge>
-              )}
+                {activeGw?.firewall_config?.enabled && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span>{ar ? "جدار الحماية نشط" : "Firewall On"}</span>
+                  </>
+                )}
+              </span>
             </div>
             <CardDescription className="max-w-2xl">
               {ar && activeGw?.slug === "default"
@@ -889,7 +885,7 @@ export function GatewayConsole() {
                   onClick={() => void copyText(endpointUrl, "endpoint")}
                   aria-label={ar ? "نسخ عنوان البوابة" : "Copy gateway endpoint"}
                 >
-                  {copiedId === "endpoint" ? <Check className="size-4 text-emerald-600" /> : <Copy className="size-4" />}
+                  {copiedId === "endpoint" ? <Check className="size-4 text-[#10a37f]" /> : <Copy className="size-4" />}
                 </Button>
               </div>
             </div>
@@ -955,7 +951,7 @@ export function GatewayConsole() {
             <div className="relative min-w-0 overflow-hidden rounded-lg">
               <pre
                 dir="ltr"
-                className="max-h-36 w-full max-w-full overflow-auto rounded-lg border border-border bg-muted/60 p-3 pe-10 font-mono text-[11px] leading-relaxed text-foreground"
+                className="max-h-56 w-full max-w-full overflow-auto rounded-lg border border-border bg-muted/60 p-3 pe-10 font-mono text-[11px] leading-relaxed text-foreground"
               >
                 {clientConfigSnippet}
               </pre>
@@ -966,7 +962,7 @@ export function GatewayConsole() {
                 onClick={() => void copyText(clientConfigSnippet, "snippet")}
                 aria-label={ar ? "نسخ الإعداد" : "Copy snippet"}
               >
-                {copiedId === "snippet" ? <Check className="size-3 text-emerald-600" /> : <Copy className="size-3" />}
+                {copiedId === "snippet" ? <Check className="size-3 text-[#10a37f]" /> : <Copy className="size-3" />}
               </Button>
             </div>
           </div>
@@ -974,11 +970,11 @@ export function GatewayConsole() {
       </Card>
 
       {issuedRawKey && (
-        <Card className="border-emerald-500/40 bg-emerald-500/5">
+        <Card className="rounded-2xl border-[#10a37f]/40 bg-card shadow-none">
           <CardContent className="flex flex-col gap-3 py-4 sm:flex-row sm:items-center sm:justify-between">
             <div className="space-y-1">
               <p className="flex items-center gap-2 text-sm font-semibold text-foreground">
-                <Lock className="size-4 text-emerald-600" />
+                <Lock className="size-4 text-[#10a37f]" />
                 {ar
                   ? "مفتاح البوابة الجديد (يُعرض مرة واحدة فقط — انسخه الآن)"
                   : "New Gateway Key (shown once — copy it now)"}
@@ -1114,22 +1110,22 @@ export function GatewayConsole() {
               return (
                 <Card
                   key={u.id}
-                  className={`group relative flex flex-col justify-between overflow-hidden transition-all duration-200 ${
+                  className={`group relative flex flex-col justify-between overflow-hidden rounded-2xl bg-card shadow-none transition-colors ${
                     isTripped
-                      ? "border-destructive/60 bg-gradient-to-b from-destructive/[0.06] via-card to-card ring-1 ring-destructive/30 shadow-[0_0_24px_-4px_rgba(239,68,68,0.25)]"
+                      ? "border-destructive/50"
                       : isDegraded
-                        ? "border-amber-500/40 bg-gradient-to-b from-amber-500/[0.03] to-card hover:border-amber-500/60 shadow-sm"
-                        : "border-border/80 hover:border-emerald-500/40 hover:shadow-sm"
+                        ? "border-amber-500/40"
+                        : "border-border hover:border-foreground/20"
                   }`}
                 >
-                  {/* Subtle pulsing accent bar */}
+                  {/* Subtle top accent stripe */}
                   <div
-                    className={`absolute inset-x-0 top-0 h-1 transition-all ${
+                    className={`absolute inset-x-0 top-0 h-0.5 transition-colors ${
                       isTripped
-                        ? "bg-gradient-to-r from-destructive via-rose-500 to-destructive animate-pulse"
+                        ? "bg-destructive"
                         : isDegraded
-                          ? "bg-gradient-to-r from-amber-500/60 to-amber-500/20"
-                          : "bg-gradient-to-r from-emerald-500/40 to-transparent opacity-0 group-hover:opacity-100"
+                          ? "bg-amber-500"
+                          : "bg-transparent group-hover:bg-[#10a37f]/50"
                     }`}
                   />
 
@@ -1141,23 +1137,14 @@ export function GatewayConsole() {
                           {u.tool_prefix}__* · {u.transport}
                         </p>
                       </div>
-                      <div className="flex flex-col items-end gap-1.5 shrink-0">
+                      <div className="flex shrink-0 flex-col items-end gap-1">
                         <CircuitBreakerPulseIndicator
                           state={u.circuit_state}
                           failures={u.consecutive_failures}
                           threshold={u.circuit_breaker_threshold}
                           ar={ar}
                         />
-                        <Badge
-                          variant={
-                            isTripped || u.health_status === "error"
-                              ? "destructive"
-                              : u.binding_enabled
-                                ? "default"
-                                : "secondary"
-                          }
-                          className="text-[10px]"
-                        >
+                        <span className="text-[11px] font-medium text-muted-foreground">
                           {isTripped
                             ? ar
                               ? "قاطع الدائرة مفتوح"
@@ -1173,7 +1160,7 @@ export function GatewayConsole() {
                                 : ar
                                   ? "غير مربوط"
                                   : "Unbound"}
-                        </Badge>
+                        </span>
                       </div>
                     </div>
                     {u.description && (
@@ -1182,30 +1169,34 @@ export function GatewayConsole() {
                   </CardHeader>
 
                   <CardContent className="space-y-3 pt-0">
-                    <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                      <Badge variant="outline">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+                      <span className="tabular-nums text-foreground">
                         {u.tool_count} {ar ? "أداة" : "tools"}
-                      </Badge>
+                      </span>
                       {(u.resource_count ?? 0) > 0 && (
-                        <Badge variant="outline">
-                          {u.resource_count} {ar ? "مورد" : "resources"}
-                        </Badge>
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="tabular-nums text-foreground">
+                            {u.resource_count} {ar ? "مورد" : "resources"}
+                          </span>
+                        </>
                       )}
-                      <Badge
-                        variant="outline"
+                      <span aria-hidden="true">·</span>
+                      <span
                         dir="ltr"
-                        className={
+                        className={`font-mono ${
                           isTripped
-                            ? "border-destructive/40 text-destructive bg-destructive/5 font-mono"
+                            ? "text-destructive"
                             : isDegraded
-                              ? "border-amber-500/40 text-amber-700 dark:text-amber-400 bg-amber-500/5 font-mono"
-                              : "font-mono"
-                        }
+                              ? "text-amber-600 dark:text-amber-400"
+                              : ""
+                        }`}
                       >
                         {u.rate_limit_per_min}/min · CB:{u.circuit_breaker_threshold}
                         {u.consecutive_failures > 0 && ` (${u.consecutive_failures} fails)`}
-                      </Badge>
-                      <Badge variant="outline">
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span>
                         {u.auth_configured
                           ? `${ar ? "اعتماد" : "Auth"}: ${u.auth_type}`
                           : u.auth_type === "none"
@@ -1213,16 +1204,13 @@ export function GatewayConsole() {
                               ? "بدون auth"
                               : "No auth"
                             : u.auth_type}
-                      </Badge>
-                      {u.endpoint_url && (
-                        <span
-                          dir="ltr"
-                          className="max-w-full truncate font-mono text-[11px] text-muted-foreground"
-                        >
-                          {u.endpoint_url}
-                        </span>
-                      )}
+                      </span>
                     </div>
+                    {u.endpoint_url && (
+                      <p dir="ltr" className="truncate font-mono text-[11px] text-muted-foreground">
+                        {u.endpoint_url}
+                      </p>
+                    )}
 
                     {isTripped && (
                       <div className="flex items-center justify-between rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
@@ -1408,9 +1396,44 @@ export function GatewayConsole() {
           </div>
 
           {catalogView === "tools" ? (
-            <Card>
+            <Card className="rounded-2xl border-border bg-card shadow-none">
               <CardContent className="p-0">
-                <div className="overflow-x-auto">
+                <div className="divide-y divide-border md:hidden">
+                  {filteredTools.slice(0, 80).map((tool) => (
+                    <div key={tool.namespaced_name} className="space-y-2 p-4">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="truncate font-mono text-xs font-medium text-foreground" dir="ltr">
+                            {tool.namespaced_name}
+                          </p>
+                          <p className="mt-0.5 text-[11px] text-muted-foreground">
+                            {tool.upstream_name} · <span className="font-mono">{tool.required_scope}</span>
+                          </p>
+                        </div>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="min-h-9 shrink-0"
+                          onClick={() => {
+                            setSimEndpointMode("__unified__");
+                            setSimMethod("tools/call");
+                            setSimTool(tool.namespaced_name);
+                            setActiveTab("lab");
+                          }}
+                        >
+                          <Play className="size-3" />
+                          {ar ? "تجربة" : "Run"}
+                        </Button>
+                      </div>
+                      {(tool.description || tool.title) && (
+                        <p className="line-clamp-2 text-xs text-muted-foreground">
+                          {tool.description || tool.title}
+                        </p>
+                      )}
+                    </div>
+                  ))}
+                </div>
+                <div className="hidden overflow-x-auto md:block">
                   <Table>
                     <TableHeader>
                       <TableRow>
@@ -1427,13 +1450,11 @@ export function GatewayConsole() {
                           <TableCell className="font-mono text-xs font-medium" dir="ltr">
                             {tool.namespaced_name}
                           </TableCell>
-                          <TableCell>
-                            <Badge variant="outline">{tool.upstream_name}</Badge>
-                          </TableCell>
-                          <TableCell>
-                            <Badge variant={tool.read_only ? "secondary" : "default"}>
+                          <TableCell className="text-xs text-muted-foreground">{tool.upstream_name}</TableCell>
+                          <TableCell className="font-mono text-xs">
+                            <span className={tool.read_only ? "text-muted-foreground" : "font-medium text-foreground"}>
                               {tool.required_scope}
-                            </Badge>
+                            </span>
                           </TableCell>
                           <TableCell className="max-w-md truncate text-xs text-muted-foreground">
                             {tool.description || tool.title}
@@ -1466,9 +1487,39 @@ export function GatewayConsole() {
               </CardContent>
             </Card>
           ) : (
-            <Card>
+            <Card className="rounded-2xl border-border bg-card shadow-none">
               <CardContent className="p-0">
-                <div className="overflow-x-auto">
+                <div className="divide-y divide-border md:hidden">
+                  {filteredResources.map((res) => (
+                    <div key={res.namespaced_uri} className="space-y-2 p-4">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="truncate font-mono text-xs font-medium text-foreground" dir="ltr">
+                            {res.namespaced_uri}
+                          </p>
+                          <p className="mt-0.5 text-[11px] text-muted-foreground">
+                            {res.upstream_name} · <span className="font-mono">{res.mime_type}</span>
+                          </p>
+                        </div>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="min-h-9 shrink-0"
+                          onClick={() => {
+                            setSimEndpointMode("__unified__");
+                            setSimMethod("resources/read");
+                            setSimResourceUri(res.namespaced_uri);
+                            setActiveTab("lab");
+                          }}
+                        >
+                          <Play className="size-3" />
+                          {ar ? "قراءة" : "Read"}
+                        </Button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                <div className="hidden overflow-x-auto md:block">
                   <Table>
                     <TableHeader>
                       <TableRow>
@@ -1485,9 +1536,7 @@ export function GatewayConsole() {
                           <TableCell className="max-w-xs truncate font-mono text-xs font-medium" dir="ltr">
                             {res.namespaced_uri}
                           </TableCell>
-                          <TableCell>
-                            <Badge variant="outline">{res.upstream_name}</Badge>
-                          </TableCell>
+                          <TableCell className="text-xs text-muted-foreground">{res.upstream_name}</TableCell>
                           <TableCell className="font-mono text-xs text-muted-foreground">
                             {res.mime_type}
                           </TableCell>
@@ -1554,9 +1603,56 @@ export function GatewayConsole() {
               </Button>
             </div>
 
-            <Card>
+            <Card className="rounded-2xl border-border bg-card shadow-none">
               <CardContent className="p-0">
-                <div className="overflow-x-auto">
+                <div className="divide-y divide-border md:hidden">
+                  {(overview?.policies ?? []).map((p) => (
+                    <div key={p.id} className="space-y-2.5 p-4">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="text-sm font-medium text-foreground">
+                            <span className="font-mono text-xs text-muted-foreground">#{p.priority}</span>{" "}
+                            {p.name}
+                          </p>
+                          <p className="mt-0.5 truncate font-mono text-xs text-muted-foreground" dir="ltr">
+                            {p.tool_pattern} · {p.effect}
+                          </p>
+                        </div>
+                        <Switch
+                          checked={p.enabled}
+                          onCheckedChange={(checked) => void togglePolicyEnabled(p.id, checked)}
+                          aria-label={ar ? `تفعيل ${p.name}` : `Toggle ${p.name}`}
+                        />
+                      </div>
+                      <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                        <span className="truncate font-mono">
+                          {p.client_label ?? (p.client_target && p.client_target !== "*" ? p.client_target : "*")} ·{" "}
+                          {p.upstream_name ?? "*"}
+                        </span>
+                        <div className="flex items-center gap-1">
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="min-h-9"
+                            onClick={() => setEditingPolicy(p)}
+                          >
+                            {ar ? "تعديل" : "Edit"}
+                          </Button>
+                          <Button
+                            size="icon"
+                            variant="ghost"
+                            className="h-9 w-9 text-destructive"
+                            onClick={() => setConfirmDeletePolicy(p.id)}
+                            aria-label={ar ? `حذف ${p.name}` : `Delete ${p.name}`}
+                          >
+                            <Trash2 className="size-3.5" />
+                          </Button>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                <div className="hidden overflow-x-auto md:block">
                   <Table>
                     <TableHeader>
                       <TableRow>
@@ -1575,10 +1671,8 @@ export function GatewayConsole() {
                         <TableRow key={p.id}>
                           <TableCell className="tabular-nums font-mono text-xs">{p.priority}</TableCell>
                           <TableCell className="font-medium text-sm">{p.name}</TableCell>
-                          <TableCell className="text-xs text-muted-foreground">
-                            <Badge variant="outline" className="font-mono text-[11px]">
-                              {p.client_label ?? (p.client_target && p.client_target !== "*" ? p.client_target : ar ? "الكل (*)" : "All (*)")}
-                            </Badge>
+                          <TableCell className="font-mono text-xs text-muted-foreground">
+                            {p.client_label ?? (p.client_target && p.client_target !== "*" ? p.client_target : ar ? "الكل (*)" : "All (*)")}
                           </TableCell>
                           <TableCell className="text-xs text-muted-foreground">
                             {p.upstream_name ?? (ar ? "الكل (*)" : "All (*)")}
@@ -1641,7 +1735,7 @@ export function GatewayConsole() {
               {ar ? "طابور الموافقات البشرية" : "Human-in-the-loop Approval Queue"}
             </h3>
             {(overview?.approvals ?? []).length === 0 ? (
-              <Card>
+              <Card className="rounded-2xl border-border bg-card shadow-none">
                 <CardContent className="p-6 text-center text-sm text-muted-foreground">
                   {ar ? "لا توجد طلبات موافقة مسجلة بعد." : "No tool approval requests recorded yet."}
                 </CardContent>
@@ -1649,7 +1743,7 @@ export function GatewayConsole() {
             ) : (
               <div className="grid gap-3 md:grid-cols-2">
                 {(overview?.approvals ?? []).map((a) => (
-                  <Card key={a.id}>
+                  <Card key={a.id} className="rounded-2xl border-border bg-card shadow-none">
                     <CardContent className="space-y-2.5 p-4">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="font-mono text-xs font-semibold" dir="ltr">
@@ -1712,9 +1806,43 @@ export function GatewayConsole() {
               </Button>
             </div>
 
-            <Card>
+            <Card className="rounded-2xl border-border bg-card shadow-none">
               <CardContent className="p-0">
-                <div className="overflow-x-auto">
+                <div className="divide-y divide-border md:hidden">
+                  {(overview?.keys ?? []).map((k) => (
+                    <div key={k.id} className="space-y-2 p-4">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="text-sm font-medium text-foreground">{k.name}</p>
+                          <p className="font-mono text-xs text-muted-foreground" dir="ltr">
+                            {k.key_prefix} · {k.scopes.join(" · ")}
+                          </p>
+                        </div>
+                        <span className="inline-flex shrink-0 items-center gap-1.5 text-xs font-medium">
+                          <span
+                            className={`inline-block size-2 rounded-full ${
+                              k.revoked_at ? "bg-muted-foreground/40" : "bg-[#10a37f]"
+                            }`}
+                          />
+                          {k.revoked_at ? (ar ? "ملغى" : "Revoked") : ar ? "نشط" : "Active"}
+                        </span>
+                      </div>
+                      {!k.revoked_at && (
+                        <div className="flex justify-end">
+                          <Button
+                            size="sm"
+                            variant="destructive"
+                            className="min-h-9"
+                            onClick={() => setConfirmRevokeKey(k.id)}
+                          >
+                            {ar ? "إلغاء" : "Revoke"}
+                          </Button>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+                <div className="hidden overflow-x-auto md:block">
                   <Table>
                     <TableHeader>
                       <TableRow>
@@ -1733,19 +1861,18 @@ export function GatewayConsole() {
                           <TableCell className="font-mono text-xs" dir="ltr">
                             {k.key_prefix}
                           </TableCell>
-                          <TableCell>
-                            <div className="flex flex-wrap gap-1">
-                              {k.scopes.map((s) => (
-                                <Badge key={s} variant="outline" className="text-[10px]">
-                                  {s}
-                                </Badge>
-                              ))}
-                            </div>
+                          <TableCell className="font-mono text-xs text-muted-foreground" dir="ltr">
+                            {k.scopes.join(" · ")}
                           </TableCell>
                           <TableCell>
-                            <Badge variant={k.revoked_at ? "secondary" : "default"}>
+                            <span className="inline-flex items-center gap-1.5 text-xs font-medium">
+                              <span
+                                className={`inline-block size-2 rounded-full ${
+                                  k.revoked_at ? "bg-muted-foreground/40" : "bg-[#10a37f]"
+                                }`}
+                              />
                               {k.revoked_at ? (ar ? "ملغى" : "Revoked") : ar ? "نشط" : "Active"}
-                            </Badge>
+                            </span>
                           </TableCell>
                           <TableCell className="text-xs text-muted-foreground">
                             {k.last_used_at
@@ -1790,9 +1917,22 @@ export function GatewayConsole() {
                   : "AI clients authenticated with OAuth2 PKCE (mcp_ tokens) can invoke gateway endpoints and be targeted by policy rules."}
               </p>
             </div>
-            <Card>
+            <Card className="rounded-2xl border-border bg-card shadow-none">
               <CardContent className="p-0">
-                <div className="overflow-x-auto">
+                <div className="divide-y divide-border md:hidden">
+                  {(overview?.oauth_clients ?? []).map((c) => (
+                    <div key={c.client_id} className="space-y-1 p-4">
+                      <p className="text-sm font-medium text-foreground">{c.client_name}</p>
+                      <p className="truncate font-mono text-xs text-muted-foreground" dir="ltr">
+                        {c.client_id} · {c.scopes.join(" · ")}
+                      </p>
+                      <p className="text-[11px] text-muted-foreground">
+                        {new Date(c.connected_at).toLocaleString(ar ? "ar" : "en")}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+                <div className="hidden overflow-x-auto md:block">
                   <Table>
                     <TableHeader>
                       <TableRow>
@@ -1809,14 +1949,8 @@ export function GatewayConsole() {
                           <TableCell className="font-mono text-xs" dir="ltr">
                             {c.client_id}
                           </TableCell>
-                          <TableCell>
-                            <div className="flex flex-wrap gap-1">
-                              {c.scopes.map((s) => (
-                                <Badge key={s} variant="outline" className="text-[10px]">
-                                  {s}
-                                </Badge>
-                              ))}
-                            </div>
+                          <TableCell className="font-mono text-xs text-muted-foreground" dir="ltr">
+                            {c.scopes.join(" · ")}
                           </TableCell>
                           <TableCell className="text-xs text-muted-foreground">
                             {new Date(c.connected_at).toLocaleString(ar ? "ar" : "en")}
@@ -1908,9 +2042,34 @@ export function GatewayConsole() {
             </Button>
           </div>
 
-          <Card>
+          <Card className="rounded-2xl border-border bg-card shadow-none">
             <CardContent className="p-0">
-              <div className="overflow-x-auto">
+              <div className="divide-y divide-border md:hidden">
+                {filteredAuditLogs.map((log) => (
+                  <div key={log.id} className="space-y-1.5 p-4">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="truncate font-mono text-xs font-medium text-foreground" dir="ltr">
+                          {log.namespaced_tool || log.method}
+                        </p>
+                        <p className="text-[11px] text-muted-foreground">
+                          {log.actor_label} · {log.verdict} · {log.latency_ms} ms
+                        </p>
+                      </div>
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        className="h-9 w-9 shrink-0"
+                        aria-label={ar ? `تفاصيل ${log.trace_id}` : `Inspect ${log.trace_id}`}
+                        onClick={() => setSelectedTrace(log)}
+                      >
+                        <Eye className="size-4" />
+                      </Button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <div className="hidden overflow-x-auto md:block">
                 <Table>
                   <TableHeader>
                     <TableRow>
@@ -2004,7 +2163,7 @@ export function GatewayConsole() {
 
         {/* Live Router Lab Tab */}
         <TabsContent value="lab" className="space-y-4">
-          <Card>
+          <Card className="rounded-2xl border-border bg-card shadow-none">
             <CardHeader>
               <CardTitle className="text-base">
                 {ar ? "اختبار توجيه البوابة وجدار الحماية" : "Live Gateway Router, Firewall & Policy Simulator"}

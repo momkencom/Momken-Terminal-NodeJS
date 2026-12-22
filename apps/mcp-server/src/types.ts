@@ -224,47 +224,49 @@ export interface JobScheduleSummary {
   nextRunAt: string | null;
 }
 
+type MaybePromise<T> = T | Promise<T>;
+
 export interface McpPlatformDataSource {
-  listFleetHosts(userId: string, allowedHostIds?: string[] | null): FleetHostSummary[];
-  countRecentJobs(userId: string): number;
+  listFleetHosts(userId: string, allowedHostIds?: string[] | null): MaybePromise<FleetHostSummary[]>;
+  countRecentJobs(userId: string): MaybePromise<number>;
   listResourceAlerts(
     userId: string,
     opts: { hostId?: string; status?: string; limit?: number; allowedHostIds?: string[] | null },
-  ): ResourceAlertSummary[];
+  ): MaybePromise<ResourceAlertSummary[]>;
   updateResourceAlertStatus(
     userId: string,
     alertId: number,
     nextStatus: "acknowledged" | "resolved",
     actorLabel: string,
     allowedHostIds?: string[] | null,
-  ): ResourceAlertSummary | null;
+  ): MaybePromise<ResourceAlertSummary | null>;
   listMarketplaceApps(
     userId: string,
     opts: { category?: string; sourceType?: string; installedOnly?: boolean },
-  ): MarketplaceAppSummary[];
-  getMarketplaceApp(userId: string, identifier: string): MarketplaceAppSummary | null;
-  listOAuthConnections(userId: string): OAuthConnectionSummary[];
-  listGateways(userId: string): GatewaySummary[];
-  listGatewayUpstreams(userId: string): GatewayUpstreamSummary[];
-  listGatewayPolicies(userId: string, gatewayId?: string): GatewayPolicySummary[];
+  ): MaybePromise<MarketplaceAppSummary[]>;
+  getMarketplaceApp(userId: string, identifier: string): MaybePromise<MarketplaceAppSummary | null>;
+  listOAuthConnections(userId: string): MaybePromise<OAuthConnectionSummary[]>;
+  listGateways(userId: string): MaybePromise<GatewaySummary[]>;
+  listGatewayUpstreams(userId: string): MaybePromise<GatewayUpstreamSummary[]>;
+  listGatewayPolicies(userId: string, gatewayId?: string): MaybePromise<GatewayPolicySummary[]>;
   queryGatewayAuditLogs(
     userId: string,
     opts: { gatewayId?: string; verdict?: string; toolQuery?: string; limit?: number },
-  ): GatewayAuditSummary[];
-  listPendingGatewayApprovals(userId: string, gatewayId?: string): GatewayApprovalSummary[];
-  resetUpstreamCircuit(userId: string, upstreamId: string): GatewayUpstreamSummary | null;
-  getBillingQuotaStatus(userId: string): BillingQuotaSummary;
-  listSecretsMetadata(userId: string, scopeFilter?: string): SecretMetadataSummary[];
-  listJobTemplates(userId: string): JobTemplateSummary[];
-  listJobSchedules(userId: string): JobScheduleSummary[];
-  authenticateBearerToken?(rawToken: string): McpCallerContext | null;
+  ): MaybePromise<GatewayAuditSummary[]>;
+  listPendingGatewayApprovals(userId: string, gatewayId?: string): MaybePromise<GatewayApprovalSummary[]>;
+  resetUpstreamCircuit(userId: string, upstreamId: string): MaybePromise<GatewayUpstreamSummary | null>;
+  getBillingQuotaStatus(userId: string): MaybePromise<BillingQuotaSummary>;
+  listSecretsMetadata(userId: string, scopeFilter?: string): MaybePromise<SecretMetadataSummary[]>;
+  listJobTemplates(userId: string): MaybePromise<JobTemplateSummary[]>;
+  listJobSchedules(userId: string): MaybePromise<JobScheduleSummary[]>;
+  authenticateBearerToken?(rawToken: string): MaybePromise<McpCallerContext | null>;
   recordAudit?(input: {
     userId: string;
     action: string;
     resourceType: string;
     resourceId?: string | null;
     metadata?: Record<string, unknown>;
-  }): void;
+  }): MaybePromise<void>;
 }
 
 export interface EnhancedMcpToolDefinition {

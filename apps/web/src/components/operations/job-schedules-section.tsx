@@ -11,7 +11,6 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { ConfirmActionDialog } from "@/components/confirm-action-dialog";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -112,10 +111,12 @@ export function JobSchedulesSection({
   locale,
   hosts,
   templates,
+  liveSyncNonce = 0,
 }: {
   locale: "ar" | "en";
   hosts: Host[];
   templates: TemplateOption[];
+  liveSyncNonce?: number;
 }) {
   const ar = locale === "ar";
   const hostNameById = useMemo(() => new Map(hosts.map((h) => [h.id, h.name])), [hosts]);
@@ -156,7 +157,25 @@ export function JobSchedulesSection({
 
   useEffect(() => {
     void Promise.resolve().then(() => loadSchedules());
-  }, [loadSchedules]);
+  }, [loadSchedules, liveSyncNonce]);
+
+  useEffect(() => {
+    if (!historyTarget || liveSyncNonce === 0) return;
+    let cancelled = false;
+    fetch(`/api/v1/job-schedules/${encodeURIComponent(historyTarget.id)}/runs`, {
+      cache: "no-store",
+    })
+      .then(async (res) => (res.ok ? ((await res.json()) as ScheduleRun[]) : null))
+      .then((items) => {
+        if (!cancelled && Array.isArray(items)) {
+          setRuns(items);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [historyTarget, liveSyncNonce]);
 
   function openCreate() {
     setEditing(null);
@@ -315,11 +334,11 @@ export function JobSchedulesSection({
   }
 
   return (
-    <Card className="shadow-none">
+    <Card className="rounded-2xl border-border bg-card shadow-none">
       <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
         <div>
           <CardTitle className="flex items-center gap-2 text-base">
-            <CalendarClock className="size-4 text-primary" />
+            <CalendarClock className="size-4 text-muted-foreground" />
             {ar ? "المهام المجدولة" : "Scheduled jobs"}
           </CardTitle>
           <CardDescription>
@@ -337,26 +356,41 @@ export function JobSchedulesSection({
         {loading ? (
           <p className="text-sm text-muted-foreground">{ar ? "جارٍ التحميل…" : "Loading…"}</p>
         ) : schedules.length === 0 ? (
-          <p className="rounded-lg border border-dashed py-6 text-center text-sm text-muted-foreground">
+          <p className="rounded-xl border border-dashed py-6 text-center text-sm text-muted-foreground">
             {ar ? "لا توجد مهام مجدولة بعد." : "No recurring job schedules configured yet."}
           </p>
         ) : (
           schedules.map((schedule) => (
             <div
               key={schedule.id}
-              className="flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3"
+              className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border p-3"
             >
               <div className="min-w-0 space-y-1">
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                   <p className="text-sm font-medium">{schedule.name}</p>
-                  <Badge variant="outline">{formatCadence(schedule, ar)}</Badge>
-                  <Badge variant="secondary">
+                  <span className="text-xs text-muted-foreground" aria-hidden="true">·</span>
+                  <span className="text-xs text-muted-foreground">{formatCadence(schedule, ar)}</span>
+                  <span className="text-xs text-muted-foreground" aria-hidden="true">·</span>
+                  <span className="text-xs tabular-nums text-muted-foreground">
                     {schedule.host_ids.length} {ar ? "جهاز" : "device(s)"}
-                  </Badge>
+                  </span>
                   {schedule.last_status && (
-                    <Badge variant={schedule.last_status === "ok" ? "secondary" : "destructive"}>
-                      {schedule.last_status}
-                    </Badge>
+                    <>
+                      <span className="text-xs text-muted-foreground" aria-hidden="true">·</span>
+                      <span
+                        className={`inline-flex items-center gap-1.5 text-xs font-medium ${
+                          schedule.last_status === "ok" ? "text-[#10a37f]" : "text-destructive"
+                        }`}
+                      >
+                        <span
+                          className={`size-1.5 rounded-full ${
+                            schedule.last_status === "ok" ? "bg-[#10a37f]" : "bg-destructive"
+                          }`}
+                          aria-hidden="true"
+                        />
+                        {schedule.last_status}
+                      </span>
+                    </>
                   )}
                 </div>
                 <p className="truncate font-mono text-xs text-muted-foreground" dir="ltr">
@@ -421,7 +455,7 @@ export function JobSchedulesSection({
       </CardContent>
 
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
-        <DialogContent dir={ar ? "rtl" : "ltr"} className="sm:max-w-xl">
+        <DialogContent dir={ar ? "rtl" : "ltr"} className="max-h-[90dvh] overflow-y-auto sm:max-w-xl">
           <DialogHeader>
             <DialogTitle>
               {editing ? (ar ? "تعديل الجدولة" : "Edit schedule") : (ar ? "جدولة مهمة جديدة" : "New scheduled job")}
@@ -592,7 +626,7 @@ export function JobSchedulesSection({
       </Dialog>
 
       <Dialog open={historyTarget !== null} onOpenChange={(open) => { if (!open) setHistoryTarget(null); }}>
-        <DialogContent dir={ar ? "rtl" : "ltr"} className="sm:max-w-2xl">
+        <DialogContent dir={ar ? "rtl" : "ltr"} className="max-h-[90dvh] overflow-y-auto sm:max-w-2xl">
           <DialogHeader>
             <DialogTitle>
               {ar ? "سجل تشغيل الجدولة" : "Schedule run history"}
@@ -612,9 +646,19 @@ export function JobSchedulesSection({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="font-medium">{hostNameById.get(run.host_id) ?? run.host_id}</span>
                     <div className="flex items-center gap-2">
-                      <Badge variant={run.status === "finished" && run.exit_code === 0 ? "secondary" : "destructive"}>
+                      <span
+                        className={`inline-flex items-center gap-1.5 font-mono text-xs font-medium ${
+                          run.status === "finished" && run.exit_code === 0 ? "text-[#10a37f]" : "text-destructive"
+                        }`}
+                      >
+                        <span
+                          className={`size-1.5 rounded-full ${
+                            run.status === "finished" && run.exit_code === 0 ? "bg-[#10a37f]" : "bg-destructive"
+                          }`}
+                          aria-hidden="true"
+                        />
                         {run.status} (exit {run.exit_code})
-                      </Badge>
+                      </span>
                       <span className="text-muted-foreground tabular-nums">
                         {new Date(run.started_at).toLocaleString(ar ? "ar-EG" : "en-US")}
                       </span>

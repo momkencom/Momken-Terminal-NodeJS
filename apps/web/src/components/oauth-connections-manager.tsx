@@ -3,10 +3,11 @@
 import { useCallback, useEffect, useState } from "react";
 import { CheckCircle2, ExternalLink, LoaderCircle, PlugZap, RefreshCw, ShieldCheck, Smartphone, Unplug } from "lucide-react";
 import { toast } from "sonner";
-import { Badge } from "@/components/ui/badge";
+import { useAppConfig } from "@/components/app-config-provider";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { replaceBrandName } from "@/lib/app-config";
 import { formatOAuthConnectionDate } from "@/lib/oauth-connections";
 
 type Locale = "ar" | "en";
@@ -18,7 +19,12 @@ const copy = {
 } satisfies Record<Locale, Record<string, string>>;
 
 export function OAuthConnectionsManager({ locale }: { locale: Locale }) {
-  const t = copy[locale];
+  const appConfig = useAppConfig();
+  const rawCopy = copy[locale];
+  const t = {
+    ...rawCopy,
+    description: replaceBrandName(rawCopy.description, appConfig.name),
+  };
   const [connections, setConnections] = useState<Connection[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadFailed, setLoadFailed] = useState(false);
@@ -55,35 +61,38 @@ export function OAuthConnectionsManager({ locale }: { locale: Locale }) {
 
   return (
     <div className="space-y-5" dir={locale === "ar" ? "rtl" : "ltr"}>
-      <Card>
+      <Card className="rounded-2xl border-border bg-card shadow-none">
         <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-3 space-y-0">
           <div className="space-y-1.5">
-            <div className="flex items-center gap-2"><PlugZap className="size-5 text-primary" /><CardTitle>{t.title}</CardTitle></div>
+            <div className="flex items-center gap-2"><PlugZap className="size-4 text-muted-foreground" /><CardTitle>{t.title}</CardTitle></div>
             <CardDescription className="max-w-2xl leading-6">{t.description}</CardDescription>
           </div>
-          <Button variant="outline" size="sm" onClick={() => void loadConnections()} disabled={loading} className="gap-2">
+          <Button variant="outline" size="sm" onClick={() => void loadConnections()} disabled={loading} className="min-h-10 gap-2 sm:min-h-8">
             {loading ? <LoaderCircle className="size-4 animate-spin" /> : <RefreshCw className="size-4" />} {t.refresh}
           </Button>
         </CardHeader>
         <CardContent className="space-y-3">
           {loading ? <div className="flex min-h-36 items-center justify-center gap-2 text-sm text-muted-foreground"><LoaderCircle className="size-4 animate-spin" />{t.loading}</div> : loadFailed ? <div className="flex min-h-36 flex-col items-center justify-center gap-3 text-center"><p className="text-sm text-muted-foreground">{t.loadError}</p><Button variant="outline" onClick={() => void loadConnections()}>{t.retry}</Button></div> : connections.length === 0 ? <div className="flex min-h-44 flex-col items-center justify-center gap-2 rounded-xl border border-dashed px-4 text-center"><div className="grid size-11 place-items-center rounded-full bg-muted"><PlugZap className="size-5 text-muted-foreground" /></div><p className="font-medium">{t.empty}</p><p className="max-w-sm text-sm text-muted-foreground">{t.emptyHint}</p></div> : connections.map((connection) => (
-            <div key={connection.client_id} className="flex flex-col gap-4 rounded-xl border p-4 sm:flex-row sm:items-center">
-              <div className="grid size-11 shrink-0 place-items-center rounded-xl bg-primary/10 text-primary"><ExternalLink className="size-5" /></div>
+            <div key={connection.client_id} className="flex flex-col gap-4 rounded-xl border border-border p-4 sm:flex-row sm:items-center">
+              <div className="grid size-11 shrink-0 place-items-center rounded-xl border border-border bg-muted text-foreground"><ExternalLink className="size-5" /></div>
               <div className="min-w-0 flex-1 space-y-2">
-                <div className="flex flex-wrap items-center gap-2"><h3 className="truncate font-semibold">{connection.client_name || t.unknown}</h3><Badge variant="secondary" className="gap-1 font-normal"><CheckCircle2 className="size-3" />{t.connected}</Badge></div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="truncate font-semibold">{connection.client_name || t.unknown}</h3>
+                  <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#10a37f]"><CheckCircle2 className="size-3.5" />{t.connected}</span>
+                </div>
                 <p className="break-all font-mono text-xs text-muted-foreground">{connection.client_id}</p>
                 <div className="flex flex-wrap gap-x-5 gap-y-2 text-xs text-muted-foreground"><span>{t.connectedAt}: {formatOAuthConnectionDate(connection.connected_at, locale)}</span><span className="inline-flex items-center gap-1"><Smartphone className="size-3.5" />{t.devices}: {connection.authorized_device_count} {t.device}</span></div>
               </div>
-              <Button variant="outline" size="sm" className="shrink-0 gap-2 text-destructive hover:text-destructive" onClick={() => setSelected(connection)}><Unplug className="size-4" />{t.disconnect}</Button>
+              <Button variant="outline" size="sm" className="min-h-10 shrink-0 gap-2 text-destructive hover:text-destructive sm:min-h-8" onClick={() => setSelected(connection)}><Unplug className="size-4" />{t.disconnect}</Button>
             </div>
           ))}
         </CardContent>
       </Card>
-      <Card className="border-primary/20 bg-primary/[0.025]">
-        <CardContent className="flex items-start gap-3 p-4"><ShieldCheck className="mt-0.5 size-5 shrink-0 text-primary" /><div className="space-y-1"><p className="text-sm font-semibold">{t.securityTitle}</p><p className="text-sm leading-6 text-muted-foreground">{t.securityBody}</p></div></CardContent>
+      <Card className="rounded-2xl border-border bg-muted/30 shadow-none">
+        <CardContent className="flex items-start gap-3 p-4"><ShieldCheck className="mt-0.5 size-5 shrink-0 text-[#10a37f]" /><div className="space-y-1"><p className="text-sm font-semibold">{t.securityTitle}</p><p className="text-sm leading-6 text-muted-foreground">{t.securityBody}</p></div></CardContent>
       </Card>
       <Dialog open={selected !== null} onOpenChange={(open) => { if (!open && !disconnecting) setSelected(null); }}>
-        <DialogContent dir={locale === "ar" ? "rtl" : "ltr"}>
+        <DialogContent dir={locale === "ar" ? "rtl" : "ltr"} className="max-h-[90dvh] overflow-y-auto">
           <DialogHeader><DialogTitle>{t.confirmTitle}</DialogTitle><DialogDescription className="leading-6">{t.confirmBody}</DialogDescription></DialogHeader>
           {selected && <div className="rounded-lg border bg-muted/40 p-3"><p className="font-semibold">{selected.client_name || t.unknown}</p><p className="mt-1 break-all font-mono text-xs text-muted-foreground">{selected.client_id}</p></div>}
           <DialogFooter><Button variant="outline" onClick={() => setSelected(null)} disabled={disconnecting}>{t.cancel}</Button><Button variant="destructive" onClick={() => void disconnect()} disabled={disconnecting} className="gap-2">{disconnecting && <LoaderCircle className="size-4 animate-spin" />}{disconnecting ? t.disconnecting : t.confirm}</Button></DialogFooter>

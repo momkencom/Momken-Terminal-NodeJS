@@ -1,7 +1,6 @@
 import { BadRequestException } from "@nestjs/common";
 import { eq } from "drizzle-orm";
-import { getDatabase } from "../db";
-import { monitoringSettings } from "../db/schema";
+import { firstRow, getAsyncDb } from "../db";
 import { SUPPORTED_SECRET_ENVIRONMENTS } from "../common/validation";
 
 export type CadenceType = "interval_minutes" | "daily" | "weekly";
@@ -20,13 +19,15 @@ export const DEFAULT_MONITORING_SETTINGS: MonitoringSettingsView = {
   updated_at: null,
 };
 
-export function getMonitoringSettings(userId: string): MonitoringSettingsView {
-  const { db } = getDatabase();
-  const row = db
-    .select()
-    .from(monitoringSettings)
-    .where(eq(monitoringSettings.userId, userId))
-    .get();
+export async function getMonitoringSettings(userId: string): Promise<MonitoringSettingsView> {
+  const { db, tables } = getAsyncDb();
+  const row = firstRow(
+    await db
+      .select()
+      .from(tables.monitoringSettings)
+      .where(eq(tables.monitoringSettings.userId, userId))
+      .limit(1),
+  );
   if (!row) return { ...DEFAULT_MONITORING_SETTINGS };
   return {
     scheduler_enabled: Boolean(row.schedulerEnabled),
@@ -68,11 +69,11 @@ export function validateMonitoringSettingsPatch(body: Record<string, unknown>) {
   return patch;
 }
 
-export function upsertMonitoringSettings(
+export async function upsertMonitoringSettings(
   userId: string,
   patch: ReturnType<typeof validateMonitoringSettingsPatch>,
-): MonitoringSettingsView {
-  const current = getMonitoringSettings(userId);
+): Promise<MonitoringSettingsView> {
+  const current = await getMonitoringSettings(userId);
   const next = {
     schedulerEnabled: patch.schedulerEnabled ?? current.scheduler_enabled,
     offlineCheckIntervalSec:
@@ -80,23 +81,14 @@ export function upsertMonitoringSettings(
     offlineThresholdSec: patch.offlineThresholdSec ?? current.offline_threshold_sec,
   };
   const now = new Date().toISOString();
-  const { db } = getDatabase();
-  const existing = db
-    .select({ userId: monitoringSettings.userId })
-    .from(monitoringSettings)
-    .where(eq(monitoringSettings.userId, userId))
-    .get();
-
-  if (existing) {
-    db.update(monitoringSettings)
-      .set({ ...next, updatedAt: now })
-      .where(eq(monitoringSettings.userId, userId))
-      .run();
-  } else {
-    db.insert(monitoringSettings)
-      .values({ userId, ...next, updatedAt: now })
-      .run();
-  }
+  const { db, tables } = getAsyncDb();
+  await db
+    .insert(tables.monitoringSettings)
+    .values({ userId, ...next, updatedAt: now })
+    .onConflictDoUpdate({
+      target: tables.monitoringSettings.userId,
+      set: { ...next, updatedAt: now },
+    });
 
   return {
     scheduler_enabled: next.schedulerEnabled,
@@ -128,15 +120,17 @@ export function computeNextRunAt(
   const hh = Math.min(Math.max(Number.parseInt(hhStr, 10) || 0, 0), 23);
   const mm = Math.min(Math.max(Number.parseInt(mmStr, 10) || 0, 0), 59);
 
-  const next = new Date(Date.UTC(
-    fromDate.getUTCFullYear(),
-    fromDate.getUTCMonth(),
-    fromDate.getUTCDate(),
-    hh,
-    mm,
-    0,
-    0,
-  ));
+  const next = new Date(
+    Date.UTC(
+      fromDate.getUTCFullYear(),
+      fromDate.getUTCMonth(),
+      fromDate.getUTCDate(),
+      hh,
+      mm,
+      0,
+      0,
+    ),
+  );
 
   if (cadence.cadenceType === "daily") {
     if (next.getTime() <= baseMs) {

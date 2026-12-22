@@ -11,7 +11,6 @@ export const adminCopy: Record<
     email: string;
     password: string;
     signIn: string;
-    demoAdmin: string;
     signOut: string;
     refresh: string;
     search: string;
@@ -41,7 +40,6 @@ export const adminCopy: Record<
     email: "البريد الإلكتروني",
     password: "كلمة المرور",
     signIn: "تسجيل الدخول",
-    demoAdmin: "دخول تجريبي كمشرف",
     signOut: "تسجيل الخروج",
     refresh: "تحديث",
     search: "بحث...",
@@ -70,7 +68,6 @@ export const adminCopy: Record<
     email: "Email",
     password: "Password",
     signIn: "Sign in",
-    demoAdmin: "Demo Admin Sign In",
     signOut: "Sign out",
     refresh: "Refresh",
     search: "Search...",

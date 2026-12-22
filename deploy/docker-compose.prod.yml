@@ -12,16 +12,27 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql/data
 
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U momken -d momken_platform"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
   api:
     build:
       context: .
       dockerfile: deploy/Dockerfile.api
     environment:
       - NODE_ENV=production
+      - DB_DIALECT=postgres
       - DATABASE_URL=postgres://momken:${POSTGRES_PASSWORD:-securepassword}@postgres:5432/momken_platform
+      - PG_SSL=false
+      - PG_POOL_MAX=10
+      - API_ADDR=0.0.0.0:8081
       - PORT=4000
     depends_on:
-      - postgres
+      postgres:
+        condition: service_healthy
     ports:
       - "4000:4000"
 

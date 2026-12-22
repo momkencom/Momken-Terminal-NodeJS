@@ -1,18 +1,13 @@
 import { Injectable } from "@nestjs/common";
 import { and, asc, desc, eq, gt, inArray } from "drizzle-orm";
-import { getDatabase } from "../db";
-import {
-  hostMonitoringSamples,
-  hosts,
-  remoteJobs,
-  resourceAlertEvents,
-} from "../db/schema";
+import { firstRow, getAsyncDb } from "../db";
 import {
   isAgentOnline,
   type RuntimeHostConfig,
 } from "../terminal-engine/host-loader";
 import { AgentsService } from "./agents.service";
 import { getEffectiveThresholds } from "./alert-thresholds";
+import { emitAlertUpdatedEvent } from "./live-events.service";
 import { getMonitoringSettings } from "./scheduler";
 import { WebhooksService } from "./webhooks.service";
 
@@ -48,10 +43,10 @@ export function parseSystemMetrics(raw: string): SystemMetrics {
   for (const rawLine of raw.split(/\r?\n/)) {
     const line = rawLine.trim();
     if (!line) continue;
-    const eq = line.indexOf("=");
-    if (eq <= 0) throw new Error("invalid system metrics line");
-    const key = line.slice(0, eq).trim();
-    const val = line.slice(eq + 1).trim();
+    const eqIdx = line.indexOf("=");
+    if (eqIdx <= 0) throw new Error("invalid system metrics line");
+    const key = line.slice(0, eqIdx).trim();
+    const val = line.slice(eqIdx + 1).trim();
     if (map.has(key)) throw new Error(`duplicate system metrics field "${key}"`);
     map.set(key, val);
   }
@@ -85,7 +80,10 @@ export function parseSystemMetrics(raw: string): SystemMetrics {
     disk_used_bytes: int("disk_used_bytes"),
     disk_available_bytes: int("disk_available_bytes"),
   };
-  if (out.memory_available_bytes > out.memory_total_bytes || out.disk_used_bytes > out.disk_total_bytes) {
+  if (
+    out.memory_available_bytes > out.memory_total_bytes ||
+    out.disk_used_bytes > out.disk_total_bytes
+  ) {
     throw new Error("inconsistent system metrics totals");
   }
   if (map.has("cpu_percent")) {
@@ -103,11 +101,6 @@ export function devicePowerCommand(action: string): string {
     throw new Error("unsupported power action");
   }
   return "systemctl reboot --no-wall || reboot";
-}
-
-function threshold(name: string, fallback: number): number {
-  const parsed = Number.parseFloat(process.env[name] ?? "");
-  return Number.isFinite(parsed) && parsed > 0 && parsed <= 100 ? parsed : fallback;
 }
 
 @Injectable()
@@ -141,33 +134,35 @@ export class MonitoringService {
     };
   }
 
-  persistSnapshot(userId: string, hostId: string, snapshot: MonitoringSnapshot): void {
-    const { db } = getDatabase();
-    db.insert(hostMonitoringSamples)
-      .values({
-        userId,
-        hostId,
-        collectedAt: snapshot.collected_at,
-        metrics: snapshot.metrics as unknown as Record<string, unknown>,
-        processes: snapshot.processes as unknown as Array<Record<string, unknown>>,
-        containers: snapshot.containers as unknown as Array<Record<string, unknown>>,
-        services: snapshot.services as unknown as Array<Record<string, unknown>>,
-        warnings: snapshot.warnings,
-      })
-      .run();
-
-    this.evaluateAndPersistAlerts(userId, hostId, snapshot);
-  }
-
-  private evaluateAndPersistAlerts(
+  async persistSnapshot(
     userId: string,
     hostId: string,
     snapshot: MonitoringSnapshot,
-  ): void {
-    const { db } = getDatabase();
+  ): Promise<void> {
+    const { db, tables } = getAsyncDb();
+    await db.insert(tables.hostMonitoringSamples).values({
+      userId,
+      hostId,
+      collectedAt: snapshot.collected_at,
+      metrics: snapshot.metrics as unknown as Record<string, unknown>,
+      processes: snapshot.processes as unknown as Array<Record<string, unknown>>,
+      containers: snapshot.containers as unknown as Array<Record<string, unknown>>,
+      services: snapshot.services as unknown as Array<Record<string, unknown>>,
+      warnings: snapshot.warnings,
+    });
+
+    await this.evaluateAndPersistAlerts(userId, hostId, snapshot);
+  }
+
+  private async evaluateAndPersistAlerts(
+    userId: string,
+    hostId: string,
+    snapshot: MonitoringSnapshot,
+  ): Promise<void> {
+    const { db, tables } = getAsyncDb();
     const now = snapshot.collected_at;
     const m = snapshot.metrics;
-    const effective = getEffectiveThresholds(userId, hostId);
+    const effective = await getEffectiveThresholds(userId, hostId);
     const memThresh = effective.memory_percent;
     const diskThresh = effective.disk_percent;
     const loadThresh = effective.load_1m;
@@ -189,7 +184,8 @@ export class MonitoringService {
       }
     }
     if (m.memory_total_bytes > 0) {
-      const usedPct = ((m.memory_total_bytes - m.memory_available_bytes) / m.memory_total_bytes) * 100;
+      const usedPct =
+        ((m.memory_total_bytes - m.memory_available_bytes) / m.memory_total_bytes) * 100;
       if (usedPct >= memThresh) {
         active.set("memory", {
           metric: "memory",
@@ -219,41 +215,50 @@ export class MonitoringService {
       });
     }
 
-    const existingActive = db
+    const existingActive = await db
       .select()
-      .from(resourceAlertEvents)
+      .from(tables.resourceAlertEvents)
       .where(
         and(
-          eq(resourceAlertEvents.userId, userId),
-          eq(resourceAlertEvents.hostId, hostId),
-          eq(resourceAlertEvents.status, "active"),
+          eq(tables.resourceAlertEvents.userId, userId),
+          eq(tables.resourceAlertEvents.hostId, hostId),
+          eq(tables.resourceAlertEvents.status, "active"),
         ),
-      )
-      .all();
+      );
 
     for (const row of existingActive) {
       const current = active.get(row.alertKey);
       if (current) {
-        db.update(resourceAlertEvents)
+        await db
+          .update(tables.resourceAlertEvents)
           .set({
             value: current.value,
             threshold: current.threshold,
             message: current.message,
             lastSeenAt: now,
           })
-          .where(eq(resourceAlertEvents.id, row.id))
-          .run();
+          .where(eq(tables.resourceAlertEvents.id, row.id));
         active.delete(row.alertKey);
       } else {
-        db.update(resourceAlertEvents)
+        await db
+          .update(tables.resourceAlertEvents)
           .set({ status: "resolved", lastSeenAt: now, resolvedAt: now })
-          .where(eq(resourceAlertEvents.id, row.id))
-          .run();
+          .where(eq(tables.resourceAlertEvents.id, row.id));
+        emitAlertUpdatedEvent(userId, {
+          hostId,
+          alertId: row.id,
+          alertKey: row.alertKey,
+          metric: row.metric,
+          severity: row.severity,
+          status: "resolved",
+          updatedAt: now,
+        });
       }
     }
 
     for (const [key, item] of active.entries()) {
-      db.insert(resourceAlertEvents)
+      const inserted = await db
+        .insert(tables.resourceAlertEvents)
         .values({
           userId,
           hostId,
@@ -267,46 +272,56 @@ export class MonitoringService {
           firstSeenAt: now,
           lastSeenAt: now,
         })
-        .run();
+        .returning({ id: tables.resourceAlertEvents.id });
+
+      emitAlertUpdatedEvent(userId, {
+        hostId,
+        alertId: inserted[0]?.id,
+        alertKey: key,
+        metric: item.metric,
+        severity: "warning",
+        status: "active",
+        updatedAt: now,
+      });
 
       void this.webhooks.dispatchAlert(userId, hostId, item).catch(() => {});
     }
   }
 
-  getMonitoringHistory(userId: string, hostId: string, hours = 24) {
+  async getMonitoringHistory(userId: string, hostId: string, hours = 24) {
     const cleanHours = Math.min(Math.max(Number.isInteger(hours) ? hours : 24, 1), 168);
     const cutoff = new Date(Date.now() - cleanHours * 3600 * 1000).toISOString();
-    const { db } = getDatabase();
+    const { db, tables } = getAsyncDb();
     return db
       .select({
-        collected_at: hostMonitoringSamples.collectedAt,
-        metrics: hostMonitoringSamples.metrics,
+        collected_at: tables.hostMonitoringSamples.collectedAt,
+        metrics: tables.hostMonitoringSamples.metrics,
       })
-      .from(hostMonitoringSamples)
+      .from(tables.hostMonitoringSamples)
       .where(
         and(
-          eq(hostMonitoringSamples.userId, userId),
-          eq(hostMonitoringSamples.hostId, hostId),
-          gt(hostMonitoringSamples.collectedAt, cutoff),
+          eq(tables.hostMonitoringSamples.userId, userId),
+          eq(tables.hostMonitoringSamples.hostId, hostId),
+          gt(tables.hostMonitoringSamples.collectedAt, cutoff),
         ),
       )
-      .orderBy(asc(hostMonitoringSamples.collectedAt))
-      .limit(1000)
-      .all();
+      .orderBy(asc(tables.hostMonitoringSamples.collectedAt))
+      .limit(1000);
   }
 
-  checkOfflineAgentsAndDispatch(userId: string): { alerted: number; resolved: number } {
-    const { db } = getDatabase();
+  async checkOfflineAgentsAndDispatch(
+    userId: string,
+  ): Promise<{ alerted: number; resolved: number }> {
+    const { db, tables } = getAsyncDb();
     const now = new Date().toISOString();
-    const settings = getMonitoringSettings(userId);
+    const settings = await getMonitoringSettings(userId);
     const thresholdSec = settings.offline_threshold_sec || 90;
     const thresholdMs = thresholdSec * 1000;
 
-    const userHosts = db
+    const userHosts = await db
       .select()
-      .from(hosts)
-      .where(eq(hosts.userId, userId))
-      .all();
+      .from(tables.hosts)
+      .where(eq(tables.hosts.userId, userId));
 
     let alerted = 0;
     let resolved = 0;
@@ -314,18 +329,20 @@ export class MonitoringService {
     for (const host of userHosts) {
       if (host.connectionType !== "agent") continue;
 
-      const existingAlert = db
-        .select()
-        .from(resourceAlertEvents)
-        .where(
-          and(
-            eq(resourceAlertEvents.userId, userId),
-            eq(resourceAlertEvents.hostId, host.id),
-            eq(resourceAlertEvents.alertKey, "agent.offline"),
-            inArray(resourceAlertEvents.status, ["active", "acknowledged"]),
-          ),
-        )
-        .get();
+      const existingAlert = firstRow(
+        await db
+          .select()
+          .from(tables.resourceAlertEvents)
+          .where(
+            and(
+              eq(tables.resourceAlertEvents.userId, userId),
+              eq(tables.resourceAlertEvents.hostId, host.id),
+              eq(tables.resourceAlertEvents.alertKey, "agent.offline"),
+              inArray(tables.resourceAlertEvents.status, ["active", "acknowledged"]),
+            ),
+          )
+          .limit(1),
+      );
 
       const lastSeenMs = host.agentLastSeenAt ? Date.parse(host.agentLastSeenAt) : NaN;
       const previouslySeen = Number.isFinite(lastSeenMs);
@@ -338,17 +355,18 @@ export class MonitoringService {
         );
         const message = `Connector Agent on ${host.name} has been offline for ${elapsedSec}s (threshold: ${thresholdSec}s).`;
         if (existingAlert) {
-          db.update(resourceAlertEvents)
+          await db
+            .update(tables.resourceAlertEvents)
             .set({
               value: elapsedSec,
               threshold: thresholdSec,
               message,
               lastSeenAt: now,
             })
-            .where(eq(resourceAlertEvents.id, existingAlert.id))
-            .run();
+            .where(eq(tables.resourceAlertEvents.id, existingAlert.id));
         } else {
-          db.insert(resourceAlertEvents)
+          const inserted = await db
+            .insert(tables.resourceAlertEvents)
             .values({
               userId,
               hostId: host.id,
@@ -362,8 +380,17 @@ export class MonitoringService {
               firstSeenAt: now,
               lastSeenAt: now,
             })
-            .run();
+            .returning({ id: tables.resourceAlertEvents.id });
           alerted += 1;
+          emitAlertUpdatedEvent(userId, {
+            hostId: host.id,
+            alertId: inserted[0]?.id,
+            alertKey: "agent.offline",
+            metric: "agent_offline",
+            severity: "critical",
+            status: "active",
+            updatedAt: now,
+          });
           void this.webhooks
             .dispatchAlert(userId, host.id, {
               metric: "agent_offline",
@@ -376,18 +403,27 @@ export class MonitoringService {
             .catch(() => {});
         }
       } else if (online && existingAlert) {
-        db.update(resourceAlertEvents)
+        await db
+          .update(tables.resourceAlertEvents)
           .set({ status: "resolved", lastSeenAt: now, resolvedAt: now })
-          .where(eq(resourceAlertEvents.id, existingAlert.id))
-          .run();
+          .where(eq(tables.resourceAlertEvents.id, existingAlert.id));
         resolved += 1;
+        emitAlertUpdatedEvent(userId, {
+          hostId: host.id,
+          alertId: existingAlert.id,
+          alertKey: existingAlert.alertKey,
+          metric: existingAlert.metric,
+          severity: existingAlert.severity,
+          status: "resolved",
+          updatedAt: now,
+        });
       }
     }
 
     return { alerted, resolved };
   }
 
-  listAllAlerts(
+  async listAllAlerts(
     userId: string,
     filters: {
       status?: string;
@@ -398,21 +434,20 @@ export class MonitoringService {
       limit?: number;
     } = {},
   ) {
-    const { db } = getDatabase();
-    const userHosts = db
-      .select({ id: hosts.id, name: hosts.name })
-      .from(hosts)
-      .where(eq(hosts.userId, userId))
-      .all();
+    const { db, tables } = getAsyncDb();
+    const [userHosts, rows] = await Promise.all([
+      db
+        .select({ id: tables.hosts.id, name: tables.hosts.name })
+        .from(tables.hosts)
+        .where(eq(tables.hosts.userId, userId)),
+      db
+        .select()
+        .from(tables.resourceAlertEvents)
+        .where(eq(tables.resourceAlertEvents.userId, userId))
+        .orderBy(desc(tables.resourceAlertEvents.lastSeenAt))
+        .limit(500),
+    ]);
     const hostNameMap = new Map(userHosts.map((h) => [h.id, h.name]));
-
-    const rows = db
-      .select()
-      .from(resourceAlertEvents)
-      .where(eq(resourceAlertEvents.userId, userId))
-      .orderBy(desc(resourceAlertEvents.lastSeenAt))
-      .limit(500)
-      .all();
 
     let activeCount = 0;
     let acknowledgedCount = 0;
@@ -448,10 +483,14 @@ export class MonitoringService {
         resolved_at: row.resolvedAt ?? null,
       }))
       .filter((item) => {
-        if (filters.status && filters.status !== "all" && item.status !== filters.status) return false;
-        if (filters.severity && filters.severity !== "all" && item.severity !== filters.severity) return false;
-        if (filters.metric && filters.metric !== "all" && item.metric !== filters.metric) return false;
-        if (filters.hostId && filters.hostId !== "all" && item.host_id !== filters.hostId) return false;
+        if (filters.status && filters.status !== "all" && item.status !== filters.status)
+          return false;
+        if (filters.severity && filters.severity !== "all" && item.severity !== filters.severity)
+          return false;
+        if (filters.metric && filters.metric !== "all" && item.metric !== filters.metric)
+          return false;
+        if (filters.hostId && filters.hostId !== "all" && item.host_id !== filters.hostId)
+          return false;
         if (qLower) {
           const hay = [item.host_name, item.metric, item.key, item.message, item.severity]
             .join(" ")
@@ -475,31 +514,44 @@ export class MonitoringService {
     };
   }
 
-  acknowledgeAlert(userId: string, alertId: number, actorEmail: string) {
-    const { db } = getDatabase();
-    const existing = db
-      .select()
-      .from(resourceAlertEvents)
-      .where(
-        and(
-          eq(resourceAlertEvents.id, alertId),
-          eq(resourceAlertEvents.userId, userId),
-        ),
-      )
-      .get();
+  async acknowledgeAlert(userId: string, alertId: number, actorEmail: string) {
+    const { db, tables } = getAsyncDb();
+    const existing = firstRow(
+      await db
+        .select()
+        .from(tables.resourceAlertEvents)
+        .where(
+          and(
+            eq(tables.resourceAlertEvents.id, alertId),
+            eq(tables.resourceAlertEvents.userId, userId),
+          ),
+        )
+        .limit(1),
+    );
     if (!existing) return null;
 
     const now = new Date().toISOString();
-    const nextStatus = existing.status === "resolved" ? "resolved" : "acknowledged";
-    db.update(resourceAlertEvents)
+    const nextStatus =
+      existing.status === "resolved" ? ("resolved" as const) : ("acknowledged" as const);
+    await db
+      .update(tables.resourceAlertEvents)
       .set({
         status: nextStatus,
         acknowledgedAt: now,
         acknowledgedBy: actorEmail,
         lastSeenAt: now,
       })
-      .where(eq(resourceAlertEvents.id, alertId))
-      .run();
+      .where(eq(tables.resourceAlertEvents.id, alertId));
+
+    emitAlertUpdatedEvent(userId, {
+      hostId: existing.hostId,
+      alertId,
+      alertKey: existing.alertKey,
+      metric: existing.metric,
+      severity: existing.severity,
+      status: nextStatus,
+      updatedAt: now,
+    });
 
     return {
       id: alertId,
@@ -510,29 +562,41 @@ export class MonitoringService {
     };
   }
 
-  resolveAlert(userId: string, alertId: number) {
-    const { db } = getDatabase();
-    const existing = db
-      .select()
-      .from(resourceAlertEvents)
-      .where(
-        and(
-          eq(resourceAlertEvents.id, alertId),
-          eq(resourceAlertEvents.userId, userId),
-        ),
-      )
-      .get();
+  async resolveAlert(userId: string, alertId: number) {
+    const { db, tables } = getAsyncDb();
+    const existing = firstRow(
+      await db
+        .select()
+        .from(tables.resourceAlertEvents)
+        .where(
+          and(
+            eq(tables.resourceAlertEvents.id, alertId),
+            eq(tables.resourceAlertEvents.userId, userId),
+          ),
+        )
+        .limit(1),
+    );
     if (!existing) return null;
 
     const now = new Date().toISOString();
-    db.update(resourceAlertEvents)
+    await db
+      .update(tables.resourceAlertEvents)
       .set({
         status: "resolved",
         resolvedAt: now,
         lastSeenAt: now,
       })
-      .where(eq(resourceAlertEvents.id, alertId))
-      .run();
+      .where(eq(tables.resourceAlertEvents.id, alertId));
+
+    emitAlertUpdatedEvent(userId, {
+      hostId: existing.hostId,
+      alertId,
+      alertKey: existing.alertKey,
+      metric: existing.metric,
+      severity: existing.severity,
+      status: "resolved",
+      updatedAt: now,
+    });
 
     return {
       id: alertId,
@@ -542,30 +606,26 @@ export class MonitoringService {
     };
   }
 
-  buildFleetOverview(userId: string) {
-    this.checkOfflineAgentsAndDispatch(userId);
-    const { db } = getDatabase();
-    const userHosts = db
-      .select()
-      .from(hosts)
-      .where(eq(hosts.userId, userId))
-      .all()
-      .sort((a, b) => a.name.localeCompare(b.name));
-
-    const activeAlerts = db
-      .select({
-        hostId: resourceAlertEvents.hostId,
-        severity: resourceAlertEvents.severity,
-      })
-      .from(resourceAlertEvents)
-      .where(
-        and(
-          eq(resourceAlertEvents.userId, userId),
-          eq(resourceAlertEvents.status, "active"),
+  async buildFleetOverview(userId: string) {
+    await this.checkOfflineAgentsAndDispatch(userId);
+    const { db, tables } = getAsyncDb();
+    const [rawHosts, activeAlerts] = await Promise.all([
+      db.select().from(tables.hosts).where(eq(tables.hosts.userId, userId)),
+      db
+        .select({
+          hostId: tables.resourceAlertEvents.hostId,
+          severity: tables.resourceAlertEvents.severity,
+        })
+        .from(tables.resourceAlertEvents)
+        .where(
+          and(
+            eq(tables.resourceAlertEvents.userId, userId),
+            eq(tables.resourceAlertEvents.status, "active"),
+          ),
         ),
-      )
-      .all();
+    ]);
 
+    const userHosts = rawHosts.slice().sort((a, b) => a.name.localeCompare(b.name));
     const alertCountByHost = new Map<string, number>();
     for (const row of activeAlerts) {
       alertCountByHost.set(row.hostId, (alertCountByHost.get(row.hostId) ?? 0) + 1);
@@ -576,81 +636,84 @@ export class MonitoringService {
     const diskValues: number[] = [];
     let onlineCount = 0;
 
-    const devices = userHosts.map((host) => {
-      const online = isAgentOnline(host.agentLastSeenAt);
-      if (online) onlineCount += 1;
+    const devices = await Promise.all(
+      userHosts.map(async (host) => {
+        const online = isAgentOnline(host.agentLastSeenAt);
+        if (online) onlineCount += 1;
 
-      const latest = db
-        .select({
-          collectedAt: hostMonitoringSamples.collectedAt,
-          metrics: hostMonitoringSamples.metrics,
-        })
-        .from(hostMonitoringSamples)
-        .where(
-          and(
-            eq(hostMonitoringSamples.userId, userId),
-            eq(hostMonitoringSamples.hostId, host.id),
-          ),
-        )
-        .orderBy(desc(hostMonitoringSamples.collectedAt))
-        .limit(1)
-        .get();
+        const latest = firstRow(
+          await db
+            .select({
+              collectedAt: tables.hostMonitoringSamples.collectedAt,
+              metrics: tables.hostMonitoringSamples.metrics,
+            })
+            .from(tables.hostMonitoringSamples)
+            .where(
+              and(
+                eq(tables.hostMonitoringSamples.userId, userId),
+                eq(tables.hostMonitoringSamples.hostId, host.id),
+              ),
+            )
+            .orderBy(desc(tables.hostMonitoringSamples.collectedAt))
+            .limit(1),
+        );
 
-      const raw = (latest?.metrics ?? null) as Record<string, unknown> | null;
-      let cpuPercent: number | null = null;
-      let memoryPercent: number | null = null;
-      let diskPercent: number | null = null;
-      let load1m: number | null = null;
+        const raw = (latest?.metrics ?? null) as Record<string, unknown> | null;
+        let cpuPercent: number | null = null;
+        let memoryPercent: number | null = null;
+        let diskPercent: number | null = null;
+        let load1m: number | null = null;
 
-      if (raw) {
-        if (typeof raw.cpu_percent === "number" && Number.isFinite(raw.cpu_percent)) {
-          cpuPercent = Math.round(raw.cpu_percent * 10) / 10;
-          cpuValues.push(cpuPercent);
+        if (raw) {
+          if (typeof raw.cpu_percent === "number" && Number.isFinite(raw.cpu_percent)) {
+            cpuPercent = Math.round(raw.cpu_percent * 10) / 10;
+            cpuValues.push(cpuPercent);
+          }
+          const memTotal = Number(raw.memory_total_bytes);
+          const memAvail = Number(raw.memory_available_bytes);
+          if (Number.isFinite(memTotal) && memTotal > 0 && Number.isFinite(memAvail)) {
+            memoryPercent = Math.round(((memTotal - memAvail) / memTotal) * 1000) / 10;
+            memoryValues.push(memoryPercent);
+          }
+          const diskTotal = Number(raw.disk_total_bytes);
+          const diskUsed = Number(raw.disk_used_bytes);
+          if (Number.isFinite(diskTotal) && diskTotal > 0 && Number.isFinite(diskUsed)) {
+            diskPercent = Math.round((diskUsed / diskTotal) * 1000) / 10;
+            diskValues.push(diskPercent);
+          }
+          if (typeof raw.load_1m === "number" && Number.isFinite(raw.load_1m)) {
+            load1m = Math.round(raw.load_1m * 100) / 100;
+          }
         }
-        const memTotal = Number(raw.memory_total_bytes);
-        const memAvail = Number(raw.memory_available_bytes);
-        if (Number.isFinite(memTotal) && memTotal > 0 && Number.isFinite(memAvail)) {
-          memoryPercent = Math.round(((memTotal - memAvail) / memTotal) * 1000) / 10;
-          memoryValues.push(memoryPercent);
-        }
-        const diskTotal = Number(raw.disk_total_bytes);
-        const diskUsed = Number(raw.disk_used_bytes);
-        if (Number.isFinite(diskTotal) && diskTotal > 0 && Number.isFinite(diskUsed)) {
-          diskPercent = Math.round((diskUsed / diskTotal) * 1000) / 10;
-          diskValues.push(diskPercent);
-        }
-        if (typeof raw.load_1m === "number" && Number.isFinite(raw.load_1m)) {
-          load1m = Math.round(raw.load_1m * 100) / 100;
-        }
-      }
 
-      return {
-        id: host.id,
-        name: host.name,
-        hostname: host.hostname,
-        connection_type: host.connectionType,
-        folder_id: host.folderId ?? null,
-        tags: Array.isArray(host.tags) ? host.tags : [],
-        agent_online: online,
-        agent_last_seen_at: host.agentLastSeenAt ?? null,
-        agent_version: host.agentVersion ?? null,
-        active_alerts: alertCountByHost.get(host.id) ?? 0,
-        collected_at: latest?.collectedAt ?? null,
-        metrics: raw
-          ? {
-              cpu_percent: cpuPercent,
-              memory_percent: memoryPercent,
-              disk_percent: diskPercent,
-              load_1m: load1m,
-              os: typeof raw.os === "string" ? raw.os : null,
-              uptime_seconds:
-                typeof raw.uptime_seconds === "number" && Number.isFinite(raw.uptime_seconds)
-                  ? raw.uptime_seconds
-                  : null,
-            }
-          : null,
-      };
-    });
+        return {
+          id: host.id,
+          name: host.name,
+          hostname: host.hostname,
+          connection_type: host.connectionType,
+          folder_id: host.folderId ?? null,
+          tags: Array.isArray(host.tags) ? host.tags : [],
+          agent_online: online,
+          agent_last_seen_at: host.agentLastSeenAt ?? null,
+          agent_version: host.agentVersion ?? null,
+          active_alerts: alertCountByHost.get(host.id) ?? 0,
+          collected_at: latest?.collectedAt ?? null,
+          metrics: raw
+            ? {
+                cpu_percent: cpuPercent,
+                memory_percent: memoryPercent,
+                disk_percent: diskPercent,
+                load_1m: load1m,
+                os: typeof raw.os === "string" ? raw.os : null,
+                uptime_seconds:
+                  typeof raw.uptime_seconds === "number" && Number.isFinite(raw.uptime_seconds)
+                    ? raw.uptime_seconds
+                    : null,
+              }
+            : null,
+        };
+      }),
+    );
 
     const avg = (arr: number[]) =>
       arr.length > 0
@@ -671,30 +734,29 @@ export class MonitoringService {
     };
   }
 
-  buildDashboardUpdatePayload(userId: string) {
-    this.checkOfflineAgentsAndDispatch(userId);
-    const { db } = getDatabase();
-    const jobs = db
-      .select({ id: remoteJobs.id, status: remoteJobs.status })
-      .from(remoteJobs)
-      .where(eq(remoteJobs.userId, userId))
-      .orderBy(desc(remoteJobs.startedAt))
-      .limit(25)
-      .all();
-
-    const alerts = db
-      .select({
-        id: resourceAlertEvents.id,
-        host_id: resourceAlertEvents.hostId,
-        key: resourceAlertEvents.alertKey,
-        message: resourceAlertEvents.message,
-        status: resourceAlertEvents.status,
-      })
-      .from(resourceAlertEvents)
-      .where(eq(resourceAlertEvents.userId, userId))
-      .orderBy(desc(resourceAlertEvents.lastSeenAt))
-      .limit(50)
-      .all();
+  async buildDashboardUpdatePayload(userId: string) {
+    await this.checkOfflineAgentsAndDispatch(userId);
+    const { db, tables } = getAsyncDb();
+    const [jobs, alerts] = await Promise.all([
+      db
+        .select({ id: tables.remoteJobs.id, status: tables.remoteJobs.status })
+        .from(tables.remoteJobs)
+        .where(eq(tables.remoteJobs.userId, userId))
+        .orderBy(desc(tables.remoteJobs.startedAt))
+        .limit(25),
+      db
+        .select({
+          id: tables.resourceAlertEvents.id,
+          host_id: tables.resourceAlertEvents.hostId,
+          key: tables.resourceAlertEvents.alertKey,
+          message: tables.resourceAlertEvents.message,
+          status: tables.resourceAlertEvents.status,
+        })
+        .from(tables.resourceAlertEvents)
+        .where(eq(tables.resourceAlertEvents.userId, userId))
+        .orderBy(desc(tables.resourceAlertEvents.lastSeenAt))
+        .limit(50),
+    ]);
 
     return { jobs, alerts, services: [] };
   }

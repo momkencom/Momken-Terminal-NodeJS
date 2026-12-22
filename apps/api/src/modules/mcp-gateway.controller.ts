@@ -15,9 +15,9 @@ import {
   UseGuards,
 } from "@nestjs/common";
 import type { Request, Response } from "express";
+import { readAppConfig, resolvePublicOrigin } from "../common/app-config";
 import {
   CurrentUser,
-  requestOrigin,
   SessionAuthGuard,
   type AuthenticatedUser,
 } from "../common/auth.guard";
@@ -220,7 +220,7 @@ export class McpGatewayController {
     @Req() req: Request,
     @Body() body: Record<string, unknown>,
   ) {
-    const origin = (process.env.MCP_PUBLIC_ORIGIN?.trim() || requestOrigin(req)).replace(/\/+$/, "");
+    const origin = resolvePublicOrigin(req);
     const outcome = await this.gatewayService.simulateGatewayRpc(user.id, gatewayId, body, origin);
     return {
       http_status: outcome.httpStatus,
@@ -237,7 +237,7 @@ export class McpGatewayController {
     @Req() req: Request,
     @Body() body: Record<string, unknown>,
   ) {
-    const origin = (process.env.MCP_PUBLIC_ORIGIN?.trim() || requestOrigin(req)).replace(/\/+$/, "");
+    const origin = resolvePublicOrigin(req);
     return this.gatewayService.testToolCall(user.id, gatewayId, body ?? {}, origin);
   }
 
@@ -263,55 +263,55 @@ export class McpGatewayController {
   }
 
   @Get("mcp/s/:upstreamSlug")
-  gatewayGetDefaultVirtualUpstream(
+  async gatewayGetDefaultVirtualUpstream(
     @Req() req: Request,
     @Res() res: Response,
     @Param("upstreamSlug") upstreamSlug: string,
   ) {
-    this.handlePublicGet(req, res, "default", upstreamSlug);
+    await this.handlePublicGet(req, res, "default", upstreamSlug);
   }
 
   @Get("mcp/g/:slug")
-  gatewayGetCanonicalSlug(
+  async gatewayGetCanonicalSlug(
     @Req() req: Request,
     @Res() res: Response,
     @Param("slug") slug: string,
   ) {
-    this.handlePublicGet(req, res, slug);
+    await this.handlePublicGet(req, res, slug);
   }
 
   @Get("mcp/g/:slug/s/:upstreamSlug")
-  gatewayGetCanonicalVirtualUpstream(
+  async gatewayGetCanonicalVirtualUpstream(
     @Req() req: Request,
     @Res() res: Response,
     @Param("slug") slug: string,
     @Param("upstreamSlug") upstreamSlug: string,
   ) {
-    this.handlePublicGet(req, res, slug, upstreamSlug);
+    await this.handlePublicGet(req, res, slug, upstreamSlug);
   }
 
   @Get("mcp/gateway")
-  gatewayGetDefault(@Req() req: Request, @Res() res: Response) {
-    this.handlePublicGet(req, res, "default");
+  async gatewayGetDefault(@Req() req: Request, @Res() res: Response) {
+    await this.handlePublicGet(req, res, "default");
   }
 
   @Get("mcp/gateway/:slug")
-  gatewayGetSlug(
+  async gatewayGetSlug(
     @Req() req: Request,
     @Res() res: Response,
     @Param("slug") slug: string,
   ) {
-    this.handlePublicGet(req, res, slug);
+    await this.handlePublicGet(req, res, slug);
   }
 
   @Get("mcp/gateway/:slug/s/:upstreamSlug")
-  gatewayGetVirtualUpstream(
+  async gatewayGetVirtualUpstream(
     @Req() req: Request,
     @Res() res: Response,
     @Param("slug") slug: string,
     @Param("upstreamSlug") upstreamSlug: string,
   ) {
-    this.handlePublicGet(req, res, slug, upstreamSlug);
+    await this.handlePublicGet(req, res, slug, upstreamSlug);
   }
 
   @Post("mcp/s/:upstreamSlug")
@@ -375,8 +375,8 @@ export class McpGatewayController {
     await this.handlePublicPost(req, res, slug, body, upstreamSlug);
   }
 
-  private handlePublicGet(req: Request, res: Response, slug: string, scopedUpstreamSlug?: string) {
-    const auth = this.gatewayService.authenticateGatewayBearer(
+  private async handlePublicGet(req: Request, res: Response, slug: string, scopedUpstreamSlug?: string) {
+    const auth = await this.gatewayService.authenticateGatewayBearer(
       String(req.headers.authorization ?? ""),
       slug,
     );
@@ -410,17 +410,18 @@ export class McpGatewayController {
       return;
     }
 
-    const auth = this.gatewayService.authenticateGatewayBearer(
+    const auth = await this.gatewayService.authenticateGatewayBearer(
       String(req.headers.authorization ?? ""),
       slug,
     );
     if (!auth) {
-      res.setHeader("WWW-Authenticate", 'Bearer realm="momken-mcp-gateway", scope="read"');
+      const appCfg = readAppConfig();
+      res.setHeader("WWW-Authenticate", `Bearer realm="${appCfg.slug}-mcp-gateway", scope="read"`);
       res.status(401).json({ error: "Valid Gateway API key (mgw_...) or OAuth2 MCP token required" });
       return;
     }
 
-    const origin = (process.env.MCP_PUBLIC_ORIGIN?.trim() || requestOrigin(req)).replace(/\/+$/, "");
+    const origin = resolvePublicOrigin(req);
     try {
       const outcome = await this.gatewayService.executeGatewayRpc({
         gateway: auth.gateway,

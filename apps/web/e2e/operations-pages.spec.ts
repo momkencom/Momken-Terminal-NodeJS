@@ -1,5 +1,62 @@
 import { expect, test } from "@playwright/test";
 
+async function authenticateE2E(page: import("@playwright/test").Page) {
+  const email = process.env.E2E_ADMIN_EMAIL || "e2e-admin@example.com";
+  const password = process.env.E2E_ADMIN_PASSWORD || "SecureAdminPass#2026!";
+
+  const statusRes = await page.request.get("/api/v1/auth/setup/status");
+  const status = (await statusRes.json().catch(() => ({}))) as { setup_required?: boolean };
+
+  if (status.setup_required) {
+    await page.goto("/setup");
+    await page.locator("#setup-name").fill("E2E Admin");
+    await page.locator("#setup-email").fill(email);
+    await page.locator("#setup-password").fill(password);
+    await page.locator("#setup-confirm-password").fill(password);
+    await Promise.all([
+      page.waitForURL((url) => !url.pathname.startsWith("/setup"), { timeout: 15000 }),
+      page.getByRole("button", { name: /Create administrator|إنشاء حساب المسؤول/i }).click(),
+    ]);
+    return;
+  }
+
+  await page.goto("/login");
+  await page.locator("#login-email").fill(email);
+  await page.locator("#login-password").fill(password);
+  await Promise.all([
+    page.waitForURL((url) => !url.pathname.startsWith("/login"), { timeout: 15000 }),
+    page.getByRole("button", { name: /Sign in|تسجيل الدخول/i }).click(),
+  ]);
+}
+
+async function mockHostsRoute(page: import("@playwright/test").Page, now: string) {
+  await page.route("**/api/v1/hosts", async (route) => {
+    if (route.request().method() !== "GET") {
+      await route.continue();
+      return;
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify([
+        {
+          id: "host-1",
+          name: "prod-edge-01",
+          hostname: "10.0.0.10",
+          port: 22,
+          username: "ubuntu",
+          os: "Ubuntu 24.04.1 LTS",
+          auth_type: "agent",
+          agent_id: "agent-1",
+          agent_status: "online",
+          last_seen_at: now,
+          tags: ["production"],
+        },
+      ]),
+    });
+  });
+}
+
 test.describe("Dedicated Device & Infrastructure Operations Pages", () => {
   test("navigates across all separate operations pages with live API inspection", async ({
     page,
@@ -7,17 +64,9 @@ test.describe("Dedicated Device & Infrastructure Operations Pages", () => {
     const consoleErrors: string[] = [];
     page.on("pageerror", (err) => consoleErrors.push(err.message));
 
-    await page.goto("/login");
-    const oneClickButton = page
-      .getByRole("button", { name: /1-Click Sign In|دخول فوري بنقرة/i })
-      .first();
-    await expect(oneClickButton).toBeVisible();
-    await Promise.all([
-      page.waitForURL((url) => !url.pathname.startsWith("/login"), { timeout: 15000 }),
-      oneClickButton.click(),
-    ]);
-
     const now = new Date().toISOString();
+    await authenticateE2E(page);
+    await mockHostsRoute(page, now);
 
     await page.route("**/api/v1/hosts/*/monitoring/history*", async (route) => {
       await route.fulfill({
@@ -316,13 +365,9 @@ test.describe("Dedicated Device & Infrastructure Operations Pages", () => {
   test("renders explicit not-installed states for Nginx and Coolify without fabricated data", async ({
     page,
   }) => {
-    await page.goto("/login");
-    await Promise.all([
-      page.waitForURL((url) => !url.pathname.startsWith("/login"), { timeout: 15000 }),
-      page.getByRole("button", { name: /1-Click Sign In|دخول فوري بنقرة/i }).first().click(),
-    ]);
-
     const now = new Date().toISOString();
+    await authenticateE2E(page);
+    await mockHostsRoute(page, now);
     await page.route("**/api/v1/hosts/*/nginx", async (route) => {
       await route.fulfill({
         status: 200,

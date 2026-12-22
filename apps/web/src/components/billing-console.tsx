@@ -215,12 +215,13 @@ export function BillingConsole() {
   return (
     <div className="space-y-6">
       {/* Header strip */}
-      <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-border bg-card p-6">
+      <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-border bg-card p-6">
         <div className="space-y-1">
           <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
             <span>{ar ? "الاشتراك النشط" : "Active subscription"}</span>
             <span aria-hidden>·</span>
-            <span className="font-medium text-emerald-600 dark:text-emerald-400">
+            <span className="inline-flex items-center gap-1.5 font-medium text-[#10a37f]">
+              <span className="size-1.5 rounded-full bg-[#10a37f]" aria-hidden="true" />
               {activePlan?.subscription_status ?? "active"}
             </span>
             <span aria-hidden>·</span>
@@ -241,14 +242,14 @@ export function BillingConsole() {
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
-          <Button variant="outline" size="sm" onClick={() => void loadAll()} disabled={loading}>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="outline" size="sm" className="min-h-10 sm:min-h-8" onClick={() => void loadAll()} disabled={loading}>
             <RefreshCw className={`size-3.5 ${loading ? "animate-spin" : ""}`} />
             {ar ? "تحديث" : "Refresh"}
           </Button>
           <Link
             href="/marketplace"
-            className="inline-flex h-8 items-center gap-1.5 rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90"
+            className="inline-flex min-h-10 items-center gap-1.5 rounded-lg bg-foreground px-3.5 text-xs font-medium text-background transition-colors hover:bg-foreground/90 sm:min-h-8"
           >
             {ar ? "تصفح المتجر" : "Browse Marketplace"}
             <ArrowUpRight className="size-3.5" />
@@ -258,7 +259,7 @@ export function BillingConsole() {
 
       {/* Upgrade warning banner if >= 80% on any quota */}
       {summary?.needs_upgrade && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-amber-800 dark:text-amber-200">
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-amber-800 dark:text-amber-200">
           <div className="flex items-center gap-2.5">
             <AlertTriangle className="size-4 shrink-0" />
             <span>
@@ -281,7 +282,7 @@ export function BillingConsole() {
           const isWarn = pct >= 80;
           const isFull = pct >= 100;
           return (
-            <div key={item.key} className="space-y-3 rounded-xl border border-border bg-card p-5">
+            <div key={item.key} className="space-y-3 rounded-2xl border border-border bg-card p-5">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs text-muted-foreground">{item.label}</span>
                 <span
@@ -307,7 +308,7 @@ export function BillingConsole() {
                       ? "bg-destructive"
                       : isWarn
                         ? "bg-amber-500"
-                        : "bg-primary"
+                        : "bg-foreground"
                   }`}
                   style={{ width: `${Math.min(100, pct)}%` }}
                 />
@@ -327,7 +328,7 @@ export function BillingConsole() {
       </div>
 
       {/* 7-day MCP traffic chart (real data from audit logs) */}
-      <div className="rounded-xl border border-border bg-card p-5">
+      <div className="rounded-2xl border border-border bg-card p-5">
         <div className="mb-4 flex flex-wrap items-baseline justify-between gap-2">
           <div>
             <h3 className="text-base font-semibold">
@@ -341,7 +342,7 @@ export function BillingConsole() {
           </div>
           <div className="flex items-center gap-4 text-xs text-muted-foreground">
             <span className="inline-flex items-center gap-1.5">
-              <span className="inline-block size-2.5 rounded-xs bg-primary" />
+              <span className="inline-block size-2.5 rounded-xs bg-foreground" />
               {ar ? "إجمالي الاستدعاءات" : "Total calls"}
             </span>
             <span className="inline-flex items-center gap-1.5">
@@ -365,18 +366,18 @@ export function BillingConsole() {
                   fontSize: "12px",
                 }}
               />
-              <Bar dataKey="calls" name={ar ? "إجمالي الاستدعاءات" : "Total calls"} fill="#2563eb" radius={[4, 4, 0, 0]} maxBarSize={36} />
-              <Bar dataKey="blocked" name={ar ? "محظور / محدود" : "Blocked / limited"} fill="#f59e0b" radius={[4, 4, 0, 0]} maxBarSize={36} />
+              <Bar dataKey="calls" name={ar ? "إجمالي الاستدعاءات" : "Total calls"} fill="var(--chart-1)" radius={[6, 6, 0, 0]} maxBarSize={36} />
+              <Bar dataKey="blocked" name={ar ? "محظور / محدود" : "Blocked / limited"} fill="var(--chart-2)" radius={[6, 6, 0, 0]} maxBarSize={36} />
             </BarChart>
           </ResponsiveContainer>
         </div>
       </div>
 
       {/* Connected Official OAuth Accounts */}
-      <div className="rounded-xl border border-border bg-card">
+      <div className="rounded-2xl border border-border bg-card">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-5 py-4">
           <div className="flex items-center gap-2">
-            <Link2 className="size-4 text-primary" />
+            <Link2 className="size-4 text-muted-foreground" />
             <div>
               <h3 className="text-base font-semibold">
                 {ar ? "الحسابات الرسمية المرتبطة (OAuth)" : "Connected Official OAuth Accounts"}
@@ -390,13 +391,99 @@ export function BillingConsole() {
           </div>
           <Link
             href="/marketplace"
-            className="text-xs font-medium text-primary underline-offset-4 hover:underline"
+            className="text-xs font-medium text-foreground underline-offset-4 hover:underline"
           >
             {ar ? "ربط حساب جديد" : "Connect another app"}
           </Link>
         </div>
 
-        <div className="overflow-x-auto">
+        {/* Mobile cards */}
+        <div className="divide-y divide-border md:hidden">
+          {connections.length === 0 ? (
+            <div className="px-4 py-10 text-center text-xs text-muted-foreground">
+              {ar
+                ? "لا توجد حسابات OAuth مرتبطة بعد. افتح متجر التطبيقات لتثبيت وربط GitHub أو Slack أو Notion أو Google."
+                : "No official OAuth accounts connected yet. Open Marketplace to install and connect GitHub, Slack, Notion, or Google."}
+            </div>
+          ) : (
+            connections.map((c) => (
+              <div key={c.id} className="space-y-2.5 p-4">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="font-medium text-foreground">{c.app_name}</div>
+                    <div className="truncate text-xs text-muted-foreground" dir="ltr">
+                      {c.external_account_label || c.provider_key}
+                    </div>
+                  </div>
+                  <span
+                    className={`inline-flex shrink-0 items-center gap-1 text-xs font-medium ${
+                      c.status === "active"
+                        ? "text-[#10a37f]"
+                        : "text-amber-600 dark:text-amber-400"
+                    }`}
+                  >
+                    {c.status === "active" ? (
+                      <CheckCircle2 className="size-3.5" />
+                    ) : (
+                      <AlertTriangle className="size-3.5" />
+                    )}
+                    {c.status === "active"
+                      ? ar
+                        ? "نشط"
+                        : "Active"
+                      : ar
+                        ? "يحتاج إعادة ربط"
+                        : "Needs re-auth"}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+                  <span>
+                    {c.is_bound && c.bound_gateway_name
+                      ? `${c.bound_gateway_name} (/${c.bound_gateway_slug})`
+                      : ar
+                        ? "غير مربوط"
+                        : "Unbound"}
+                  </span>
+                  {c.scopes.length > 0 && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="truncate font-mono" dir="ltr">
+                        {c.scopes.join(" ")}
+                      </span>
+                    </>
+                  )}
+                </div>
+                {c.last_error && (
+                  <p className="truncate text-[11px] text-destructive" dir="ltr">
+                    {c.last_error}
+                  </p>
+                )}
+                <div className="flex items-center justify-end gap-2 pt-1">
+                  {c.status !== "active" && (
+                    <Link
+                      href="/marketplace"
+                      className="inline-flex min-h-10 items-center px-2 text-xs font-medium text-foreground underline-offset-4 hover:underline"
+                    >
+                      {ar ? "إعادة الربط" : "Reconnect"}
+                    </Link>
+                  )}
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    disabled={disconnectingId === c.id}
+                    onClick={() => void handleDisconnect(c)}
+                    className="min-h-10 text-xs text-destructive hover:text-destructive"
+                  >
+                    <Trash2 className="size-3.5" />
+                    {ar ? "فصل" : "Disconnect"}
+                  </Button>
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+
+        <div className="hidden overflow-x-auto md:block">
           <table className="w-full text-start text-sm">
             <thead className="border-b border-border text-xs text-muted-foreground">
               <tr>
@@ -429,7 +516,7 @@ export function BillingConsole() {
                       <span
                         className={`inline-flex items-center gap-1 font-medium ${
                           c.status === "active"
-                            ? "text-emerald-600 dark:text-emerald-400"
+                            ? "text-[#10a37f]"
                             : "text-amber-600 dark:text-amber-400"
                         }`}
                       >
@@ -473,7 +560,7 @@ export function BillingConsole() {
                         {c.status !== "active" && (
                           <Link
                             href="/marketplace"
-                            className="text-xs font-medium text-primary underline-offset-4 hover:underline"
+                            className="text-xs font-medium text-foreground underline-offset-4 hover:underline"
                           >
                             {ar ? "إعادة الربط" : "Reconnect"}
                           </Link>
@@ -501,7 +588,7 @@ export function BillingConsole() {
       {/* Available Subscription Plans */}
       <div id="available-plans" className="space-y-4">
         <div className="flex items-center gap-2">
-          <CreditCard className="size-4 text-primary" />
+          <CreditCard className="size-4 text-muted-foreground" />
           <h3 className="text-base font-semibold">
             {ar ? "الباقات المتاحة والترقية" : "Available plans & upgrades"}
           </h3>
@@ -512,8 +599,8 @@ export function BillingConsole() {
             return (
               <div
                 key={p.id}
-                className={`flex flex-col justify-between rounded-xl border bg-card p-5 ${
-                  isCurrent ? "border-primary ring-1 ring-primary/20" : "border-border"
+                className={`flex flex-col justify-between rounded-2xl border bg-card p-5 ${
+                  isCurrent ? "border-foreground" : "border-border"
                 }`}
               >
                 <div>
@@ -545,16 +632,17 @@ export function BillingConsole() {
                     </div>
                   </dl>
                 </div>
-                <div className="mt-5 pt-3 border-t border-border">
+                <div className="mt-5 border-t border-border pt-3">
                   {isCurrent ? (
-                    <div className="text-center text-xs font-medium text-primary">
+                    <div className="flex items-center justify-center gap-1.5 text-xs font-medium text-foreground">
+                      <span className="size-1.5 rounded-full bg-[#10a37f]" aria-hidden="true" />
                       {ar ? "باقتك الحالية" : "Current plan"}
                     </div>
                   ) : (
                     <Button
                       variant="outline"
                       size="sm"
-                      className="w-full"
+                      className="min-h-10 w-full sm:min-h-8"
                       disabled={requestingPlanId === p.id}
                       onClick={() => void handleRequestUpgrade(p)}
                     >

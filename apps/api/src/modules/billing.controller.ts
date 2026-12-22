@@ -10,8 +10,7 @@ import {
 } from "@nestjs/common";
 import { eq } from "drizzle-orm";
 import { CurrentUser, SessionAuthGuard, type AuthenticatedUser } from "../common/auth.guard";
-import { getDatabase } from "../db";
-import { subscriptionPlans } from "../db/schema";
+import { firstRow, getAsyncDb } from "../db";
 import { recordAuditEvent } from "../terminal-engine/host-loader";
 import { QuotaService } from "./quota.service";
 
@@ -21,23 +20,23 @@ export class BillingController {
   constructor(private readonly quotaService: QuotaService) {}
 
   @Get("summary")
-  summary(@CurrentUser() user: AuthenticatedUser) {
+  async summary(@CurrentUser() user: AuthenticatedUser) {
     return this.quotaService.getBillingSummary(user.id);
   }
 
   @Get("plans")
-  plans() {
+  async plans() {
     return this.quotaService.listAvailablePlans();
   }
 
   @Get("connections")
-  connections(@CurrentUser() user: AuthenticatedUser) {
-    return { connections: this.quotaService.listConnectedAccounts(user.id) };
+  async connections(@CurrentUser() user: AuthenticatedUser) {
+    return { connections: await this.quotaService.listConnectedAccounts(user.id) };
   }
 
   @Post("request-upgrade")
   @HttpCode(200)
-  requestUpgrade(
+  async requestUpgrade(
     @CurrentUser() user: AuthenticatedUser,
     @Body() body: Record<string, unknown>,
   ) {
@@ -45,16 +44,18 @@ export class BillingController {
     if (!planId) {
       throw new BadRequestException("plan_id is required");
     }
-    const { db } = getDatabase();
-    const targetPlan = db
-      .select()
-      .from(subscriptionPlans)
-      .where(eq(subscriptionPlans.id, planId))
-      .get();
+    const { db, tables } = getAsyncDb();
+    const targetPlan = firstRow(
+      await db
+        .select()
+        .from(tables.subscriptionPlans)
+        .where(eq(tables.subscriptionPlans.id, planId))
+        .limit(1),
+    );
     if (!targetPlan || !targetPlan.isActive) {
       throw new NotFoundException("Requested subscription plan not found");
     }
-    recordAuditEvent({
+    await recordAuditEvent({
       userId: user.id,
       actorType: "user",
       action: "billing.upgrade_requested",

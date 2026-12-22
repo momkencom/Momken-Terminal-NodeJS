@@ -25,18 +25,16 @@ export function filterWorkspaceItems<T extends string>(
 }
 
 export const primaryWorkspaceSections = [
-  "connect",
+  "fleet",
   "hosts",
-  "terminal",
-  "files",
+  "connect",
+  "alerts",
+  "jobs",
+  "device",
+  "control",
   "agents",
   "gateway",
   "marketplace",
-  "fleet",
-  "alerts",
-  "device",
-  "control",
-  "jobs",
   "secrets",
   "environment",
   "audit",
@@ -53,18 +51,16 @@ export function getWorkspaceSectionFromSearch(search: string): WorkspaceSection 
 }
 
 export const workspaceRouteBySection: Record<WorkspaceSection, string> = {
-  connect: "/connect",
+  fleet: "/",
   hosts: "/devices",
-  terminal: "/terminal",
-  files: "/files",
+  connect: "/connect",
+  alerts: "/operations/alerts",
+  jobs: "/operations/jobs",
+  device: "/operations/device",
+  control: "/operations/control",
   agents: "/agents",
   gateway: "/agents/gateway",
   marketplace: "/marketplace",
-  fleet: "/operations/fleet",
-  alerts: "/operations/alerts",
-  device: "/operations/device",
-  control: "/operations/control",
-  jobs: "/operations/jobs",
   secrets: "/security/secrets",
   environment: "/security/environment",
   audit: "/security/audit",
@@ -79,5 +75,8 @@ export function getWorkspaceSectionFromURL(
 ): WorkspaceSection | undefined {
   const fromSearch = getWorkspaceSectionFromSearch(search);
   if (fromSearch) return fromSearch;
-  return (Object.entries(workspaceRouteBySection).find(([, path]) => path === pathname)?.[0] as WorkspaceSection | undefined);
+  if (pathname === "/operations/fleet") return "fleet";
+  return Object.entries(workspaceRouteBySection).find(
+    ([, path]) => path === pathname,
+  )?.[0] as WorkspaceSection | undefined;
 }

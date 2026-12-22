@@ -1,7 +1,14 @@
 "use client";
 
-import { FleetOverviewView } from "@/components/operations/fleet-overview-view";
+import { useEffect } from "react";
+import { useRouter } from "next/navigation";
 
 export default function OperationsFleetPage() {
-  return <FleetOverviewView />;
+  const router = useRouter();
+
+  useEffect(() => {
+    router.replace("/");
+  }, [router]);
+
+  return null;
 }

@@ -47,30 +47,6 @@ export function AdminLogin({
     }
   }
 
-  async function handleDemoAdmin() {
-    setSubmitting(true);
-    setError(null);
-    try {
-      const res = await fetch("/api/demo-login", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ account: "admin" }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data?.message || data?.error || `HTTP ${res.status}`);
-      onSuccess({
-        id: data.id,
-        name: data.name,
-        email: data.email,
-        role: data.role || "admin",
-      });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : ar ? "تعذر الدخول التجريبي" : "Demo sign-in failed");
-    } finally {
-      setSubmitting(false);
-    }
-  }
-
   return (
     <div dir={ar ? "rtl" : "ltr"} className="flex min-h-screen flex-col items-center justify-center bg-slate-50 p-6 dark:bg-slate-950">
       <div className="mb-6 flex items-center gap-2">
@@ -150,17 +126,6 @@ export function AdminLogin({
             {t.signIn}
           </button>
         </form>
-
-        <div className="mt-4 border-t border-slate-200 pt-4 dark:border-slate-800">
-          <button
-            type="button"
-            disabled={submitting}
-            onClick={handleDemoAdmin}
-            className="w-full rounded-lg border border-slate-300 px-4 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
-          >
-            {t.demoAdmin}
-          </button>
-        </div>
       </div>
     </div>
   );

@@ -33,10 +33,13 @@ import { toast } from "sonner";
 import { useWorkspace } from "@/components/workspace-context";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { SystemStatusWidget } from "@/components/admin/system-status-widget";
 import { useLocale } from "@/lib/preferences";
+import type { SseConnectionState } from "@/lib/sse-reconnect";
 
 type AdminTab = "overview" | "users" | "plans" | "marketplace" | "oauth" | "connections" | "gateways" | "audit";
 
@@ -71,11 +74,15 @@ interface AdminOverview {
   upstreams_total: number;
   circuits_open: number;
   devices_total: number;
+  agents_online?: number;
+  active_alerts?: number;
+  running_jobs?: number;
   gateway_calls_24h: number;
   firewall_blocks_24h: number;
   pending_approvals: number;
   usage_series?: UsagePoint[];
   plan_distribution?: PlanDistPoint[];
+  updated_at?: string;
 }
 
 interface AdminUserRow {
@@ -190,6 +197,8 @@ export function EmbeddedAdminConsole() {
   const [search, setSearch] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [statusRefreshNonce, setStatusRefreshNonce] = useState(0);
+  const [streamState, setStreamState] = useState<SseConnectionState | null>(null);
 
   const [overview, setOverview] = useState<AdminOverview | null>(null);
   const [users, setUsers] = useState<AdminUserRow[]>([]);
@@ -235,6 +244,16 @@ export function EmbeddedAdminConsole() {
   const [pUsePkce, setPUsePkce] = useState(true);
   const [pEnabled, setPEnabled] = useState(true);
   const [savingProvider, setSavingProvider] = useState(false);
+
+  const handleOperationalUpdate = useCallback((payload: unknown) => {
+    if (!payload || typeof payload !== "object") return;
+    const next = payload as Partial<AdminOverview>;
+    if (typeof next.users_total !== "number") return;
+    setOverview((prev) => ({
+      ...(prev ?? ({} as AdminOverview)),
+      ...(next as AdminOverview),
+    }));
+  }, []);
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -551,7 +570,7 @@ export function EmbeddedAdminConsole() {
 
   if (!isAdmin) {
     return (
-      <Card>
+      <Card className="rounded-2xl border-border bg-card shadow-none">
         <CardContent className="py-12 text-center space-y-2">
           <ShieldAlert className="mx-auto size-8 text-amber-500" />
           <h2 className="text-base font-semibold">
@@ -569,16 +588,32 @@ export function EmbeddedAdminConsole() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="text-xs text-muted-foreground">
+      <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
+        <p className="min-w-0 flex-1 text-xs text-muted-foreground">
           {ar
-            ? "واجهة إدارة موحدة متطابقة مع تطبيق admin-web المستقل (المنفذ 3001)."
-            : "Mirrored platform governance console backed by the same /api/v1/admin/* APIs as standalone admin-web (port 3001)."}
+            ? "لوحة إدارة المنصة المركزية للمستخدمين والباقات ومزودي OAuth والبوابات."
+            : "Central platform administration console for users, plans, OAuth providers, and gateways."}
         </p>
-        <Button variant="outline" size="sm" onClick={() => void loadAll()} disabled={loading}>
-          <RefreshCw className={`size-3.5 ${loading ? "animate-spin" : ""}`} />
-          {ar ? "تحديث" : "Refresh"}
-        </Button>
+        <div className="flex w-full flex-wrap items-center gap-2 xl:w-auto xl:shrink-0 xl:flex-nowrap">
+          <SystemStatusWidget
+            refreshNonce={statusRefreshNonce}
+            onOperationalUpdate={handleOperationalUpdate}
+            onStreamStateChange={setStreamState}
+          />
+          <Button
+            variant="outline"
+            size="sm"
+            className="shrink-0"
+            onClick={() => {
+              setStatusRefreshNonce((n) => n + 1);
+              void loadAll();
+            }}
+            disabled={loading}
+          >
+            <RefreshCw className={`size-3.5 ${loading ? "animate-spin" : ""}`} />
+            {ar ? "تحديث" : "Refresh"}
+          </Button>
+        </div>
       </div>
 
       {error && (
@@ -588,7 +623,7 @@ export function EmbeddedAdminConsole() {
       )}
 
       <Tabs value={tab} onValueChange={(v) => setTab(v as AdminTab)} className="space-y-4">
-        <TabsList className="flex h-auto w-full flex-wrap justify-start gap-1 bg-muted/70 p-1">
+        <TabsList className="flex w-full flex-wrap justify-start gap-1 bg-muted/70 p-1 group-data-horizontal/tabs:h-auto">
           <TabsTrigger value="overview" className="gap-1.5 text-xs sm:text-sm">
             <Activity className="size-3.5" />
             {ar ? "نظرة عامة" : "Overview"}
@@ -625,6 +660,94 @@ export function EmbeddedAdminConsole() {
 
         {/* Overview + Real Charts */}
         <TabsContent value="overview" className="space-y-6">
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-foreground">
+                <span
+                  className={`size-2 rounded-full ${
+                    streamState?.status === "reconnecting"
+                      ? "bg-amber-500"
+                      : streamState?.status === "paused"
+                        ? "bg-muted-foreground/45"
+                        : "bg-[#10a37f] animate-pulse"
+                  }`}
+                  aria-hidden="true"
+                />
+                <span>{ar ? "الحالة التشغيلية المباشرة" : "Live operational status"}</span>
+                {streamState?.status === "reconnecting" && (
+                  <span className="rounded-md bg-amber-500/10 px-1.5 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300 tabular-nums">
+                    {ar
+                      ? `إعادة الاتصال (#${streamState.attempt})`
+                      : `Reconnecting (#${streamState.attempt})`}
+                  </span>
+                )}
+                {streamState?.status === "paused" && (
+                  <span className="rounded-md bg-muted px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground">
+                    {ar ? "متوقف مؤقتاً (غير متصل)" : "Paused (offline)"}
+                  </span>
+                )}
+              </div>
+              {overview?.updated_at && (
+                <span className="font-mono text-[11px] text-muted-foreground tabular-nums" dir="ltr">
+                  {new Date(overview.updated_at).toLocaleTimeString(ar ? "ar" : "en", {
+                    hour: "2-digit",
+                    minute: "2-digit",
+                    second: "2-digit",
+                  })}
+                </span>
+              )}
+            </div>
+
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              {[
+                {
+                  label: ar ? "الأجهزة والوكلاء المتصلون" : "Online agents / devices",
+                  value: `${overview?.agents_online ?? 0} / ${overview?.devices_total ?? 0}`,
+                  tone: (overview?.agents_online ?? 0) > 0 ? "ok" : "muted",
+                },
+                {
+                  label: ar ? "تنبيهات الموارد النشطة" : "Active resource alerts",
+                  value: overview?.active_alerts ?? 0,
+                  tone: (overview?.active_alerts ?? 0) > 0 ? "warn" : "ok",
+                },
+                {
+                  label: ar ? "المهام قيد التشغيل" : "Running background jobs",
+                  value: overview?.running_jobs ?? 0,
+                  tone: (overview?.running_jobs ?? 0) > 0 ? "ok" : "muted",
+                },
+                {
+                  label: ar ? "الموافقات / دوائر البوابة المفتوحة" : "Approvals / open circuits",
+                  value: `${overview?.pending_approvals ?? 0} / ${overview?.circuits_open ?? 0}`,
+                  tone:
+                    (overview?.circuits_open ?? 0) > 0 || (overview?.pending_approvals ?? 0) > 0
+                      ? "warn"
+                      : "ok",
+                },
+              ].map((item) => (
+                <Card key={item.label} className="rounded-2xl border-border bg-card shadow-none">
+                  <CardContent className="p-4">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-xs text-muted-foreground">{item.label}</p>
+                      <span
+                        className={`size-2 shrink-0 rounded-full ${
+                          item.tone === "warn"
+                            ? "bg-amber-500"
+                            : item.tone === "ok"
+                              ? "bg-[#10a37f]"
+                              : "bg-muted-foreground/45"
+                        }`}
+                        aria-hidden="true"
+                      />
+                    </div>
+                    <p className="mt-1.5 font-mono text-xl font-semibold tabular-nums" dir="ltr">
+                      {item.value}
+                    </p>
+                  </CardContent>
+                </Card>
+              ))}
+            </div>
+          </div>
+
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
             {[
               { label: ar ? "إجمالي المستخدمين" : "Total users", value: overview?.users_total ?? 0 },
@@ -639,10 +762,10 @@ export function EmbeddedAdminConsole() {
               { label: ar ? "حسابات مرتبطة نشطة" : "Active connections", value: overview?.connections_active ?? 0 },
               { label: ar ? "تطبيقات المتجر" : "Marketplace apps", value: overview?.marketplace_apps_total ?? 0 },
               { label: ar ? "استدعاءات البوابة (24س)" : "Gateway calls (24h)", value: overview?.gateway_calls_24h ?? 0 },
-              { label: ar ? "بوابات MCP" : "MCP gateways", value: overview?.gateways_total ?? 0 },
+              { label: ar ? "حظر جدار الحماية (24س)" : "Firewall blocks (24h)", value: overview?.firewall_blocks_24h ?? 0 },
               { label: ar ? "تحتاج إعادة ربط" : "Needs re-auth", value: overview?.connections_needs_reauth ?? 0 },
             ].map((stat) => (
-              <Card key={stat.label}>
+              <Card key={stat.label} className="rounded-2xl border-border bg-card shadow-none">
                 <CardContent className="p-5">
                   <p className="text-xs text-muted-foreground">{stat.label}</p>
                   <p className="mt-2 font-mono text-2xl font-semibold tabular-nums">{stat.value}</p>
@@ -652,7 +775,7 @@ export function EmbeddedAdminConsole() {
           </div>
 
           <div className="grid gap-4 lg:grid-cols-2">
-            <Card>
+            <Card className="rounded-2xl border-border bg-card shadow-none">
               <CardHeader>
                 <CardTitle className="text-sm font-semibold">
                   {ar ? "حركة بوابة MCP خلال 7 أيام" : "7-Day Platform MCP Traffic"}
@@ -679,15 +802,15 @@ export function EmbeddedAdminConsole() {
                           fontSize: "12px",
                         }}
                       />
-                      <Bar dataKey="calls" name={ar ? "الطلبات" : "Calls"} fill="#2563eb" radius={[4, 4, 0, 0]} maxBarSize={36} />
-                      <Bar dataKey="blocked" name={ar ? "محظور/خطأ" : "Blocked"} fill="#f59e0b" radius={[4, 4, 0, 0]} maxBarSize={36} />
+                      <Bar dataKey="calls" name={ar ? "الطلبات" : "Calls"} fill="var(--chart-1)" radius={[6, 6, 0, 0]} maxBarSize={36} />
+                      <Bar dataKey="blocked" name={ar ? "محظور/خطأ" : "Blocked"} fill="var(--chart-2)" radius={[6, 6, 0, 0]} maxBarSize={36} />
                     </BarChart>
                   </ResponsiveContainer>
                 </div>
               </CardContent>
             </Card>
 
-            <Card>
+            <Card className="rounded-2xl border-border bg-card shadow-none">
               <CardHeader>
                 <CardTitle className="text-sm font-semibold">
                   {ar ? "توزيع المشتركين حسب الباقة" : "Subscribers by Plan"}
@@ -715,7 +838,7 @@ export function EmbeddedAdminConsole() {
                       <Bar
                         dataKey="subscribers"
                         name={ar ? "المشتركون" : "Subscribers"}
-                        fill="#10b981"
+                        fill="#10a37f"
                         radius={[4, 4, 0, 0]}
                         maxBarSize={48}
                       />
@@ -729,7 +852,7 @@ export function EmbeddedAdminConsole() {
 
         {/* Users & Roles */}
         <TabsContent value="users">
-          <Card>
+          <Card className="rounded-2xl border-border bg-card shadow-none">
             <CardContent className="p-0">
               <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border p-4">
                 <div className="relative w-full max-w-sm">
@@ -751,7 +874,53 @@ export function EmbeddedAdminConsole() {
                   </Button>
                 </div>
               </div>
-              <div className="overflow-x-auto">
+              <div className="divide-y divide-border md:hidden">
+                {filteredUsers.map((u) => (
+                  <div key={u.id} className="space-y-3 p-4">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="font-medium text-foreground">{u.name}</p>
+                        <p className="truncate text-xs text-muted-foreground" dir="ltr">
+                          {u.email} · {u.devices_count} {ar ? "أجهزة" : "devices"}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void updateUser(u.id, { is_active: !u.is_active })}
+                        className={`shrink-0 text-xs font-medium underline-offset-4 hover:underline ${
+                          u.is_active ? "text-[#10a37f]" : "text-destructive"
+                        }`}
+                      >
+                        {u.is_active ? (ar ? "نشط" : "Active") : ar ? "معلق" : "Suspended"}
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <select
+                        aria-label={`Mobile role for ${u.email}`}
+                        value={u.role}
+                        onChange={(e) => void updateUser(u.id, { role: e.target.value })}
+                        className="min-h-10 rounded-lg border border-input bg-background px-2.5 text-xs"
+                      >
+                        <option value="user">user</option>
+                        <option value="auditor">auditor</option>
+                        <option value="admin">admin</option>
+                        <option value="super_admin">super_admin</option>
+                      </select>
+                      <select
+                        aria-label={`Mobile plan for ${u.email}`}
+                        value={u.plan_id ?? ""}
+                        onChange={(e) => void updateUser(u.id, { plan_id: e.target.value })}
+                        className="min-h-10 rounded-lg border border-input bg-background px-2.5 text-xs"
+                      >
+                        {plans.map((p) => (
+                          <option key={p.id} value={p.id}>{p.name}</option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <div className="hidden overflow-x-auto md:block">
                 <table className="w-full text-start text-sm">
                   <thead className="border-b border-border text-xs text-muted-foreground">
                     <tr>
@@ -800,7 +969,7 @@ export function EmbeddedAdminConsole() {
                             type="button"
                             onClick={() => void updateUser(u.id, { is_active: !u.is_active })}
                             className={`text-xs font-medium underline-offset-4 hover:underline ${
-                              u.is_active ? "text-emerald-600 dark:text-emerald-400" : "text-destructive"
+                              u.is_active ? "text-[#10a37f]" : "text-destructive"
                             }`}
                           >
                             {u.is_active ? (ar ? "نشط" : "Active") : ar ? "معلق" : "Suspended"}
@@ -817,7 +986,7 @@ export function EmbeddedAdminConsole() {
 
         {/* Plans */}
         <TabsContent value="plans" className="space-y-4">
-          <Card>
+          <Card className="rounded-2xl border-border bg-card shadow-none">
             <CardContent className="p-4">
               <form onSubmit={(e) => void handleCreatePlan(e)} className="flex flex-wrap items-end gap-3">
                 <div className="space-y-1">
@@ -862,7 +1031,7 @@ export function EmbeddedAdminConsole() {
 
           <div className="grid gap-4 md:grid-cols-3">
             {plans.map((p) => (
-              <Card key={p.id}>
+              <Card key={p.id} className="rounded-2xl border-border bg-card shadow-none">
                 <CardContent className="flex h-full flex-col justify-between p-5">
                   <div>
                     <div className="flex items-baseline justify-between gap-2">
@@ -913,7 +1082,7 @@ export function EmbeddedAdminConsole() {
 
         {/* Marketplace */}
         <TabsContent value="marketplace" className="space-y-4">
-          <Card>
+          <Card className="rounded-2xl border-border bg-card shadow-none">
             <CardContent className="p-4">
               <form onSubmit={(e) => void handleCreateMarketplaceApp(e)} className="flex flex-wrap items-end gap-3">
                 <div className="space-y-1">
@@ -967,61 +1136,92 @@ export function EmbeddedAdminConsole() {
             </CardContent>
           </Card>
 
-          <Card>
-            <CardContent className="overflow-x-auto p-0">
-              <table className="w-full text-start text-sm">
-                <thead className="border-b border-border text-xs text-muted-foreground">
-                  <tr>
-                    <th className="px-4 py-3 text-start">{ar ? "التطبيق" : "App"}</th>
-                    <th className="px-4 py-3 text-start">{ar ? "النوع · المصادقة" : "Type · Auth"}</th>
-                    <th className="px-4 py-3 text-end">{ar ? "التثبيتات" : "Installs"}</th>
-                    <th className="px-4 py-3 text-start">{ar ? "التوثيق" : "Verified"}</th>
-                    <th className="px-4 py-3 text-end">{ar ? "إجراء" : "Action"}</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-border">
-                  {marketplace.map((app) => (
-                    <tr key={app.id}>
-                      <td className="px-4 py-3">
-                        <div className="font-medium">{app.name}</div>
-                        <div className="max-w-xs truncate font-mono text-xs text-muted-foreground" dir="ltr">
-                          {app.endpoint_url}
-                        </div>
-                      </td>
-                      <td className="px-4 py-3 text-xs text-muted-foreground">
-                        {app.app_type.toUpperCase()} · {app.auth_type}
-                      </td>
-                      <td className="px-4 py-3 text-end font-mono tabular-nums">{app.downloads_count}</td>
-                      <td className="px-4 py-3">
-                        <button
-                          type="button"
-                          onClick={() => void handleToggleVerified(app)}
-                          className="text-xs font-medium underline-offset-4 hover:underline"
-                        >
-                          {app.verified ? (ar ? "موثق" : "Verified") : ar ? "غير موثق" : "Unverified"}
-                        </button>
-                      </td>
-                      <td className="px-4 py-3 text-end">
-                        <button
-                          type="button"
-                          onClick={() => void handleDeleteApp(app.id)}
-                          aria-label={`Delete ${app.name}`}
-                          className="text-destructive hover:underline"
-                        >
-                          <Trash2 className="inline size-4" />
-                        </button>
-                      </td>
+          <Card className="rounded-2xl border-border bg-card shadow-none">
+            <CardContent className="p-0">
+              <div className="divide-y divide-border md:hidden">
+                {marketplace.map((app) => (
+                  <div key={app.id} className="space-y-2 p-4">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="font-medium text-foreground">{app.name}</p>
+                        <p className="truncate font-mono text-xs text-muted-foreground" dir="ltr">
+                          {app.app_type.toUpperCase()} · {app.auth_type} · {app.downloads_count} {ar ? "تثبيت" : "installs"}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteApp(app.id)}
+                        aria-label={`Delete ${app.name}`}
+                        className="p-2 text-destructive"
+                      >
+                        <Trash2 className="size-4" />
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void handleToggleVerified(app)}
+                      className="text-xs font-medium underline-offset-4 hover:underline"
+                    >
+                      {app.verified ? (ar ? "موثق" : "Verified") : ar ? "غير موثق" : "Unverified"}
+                    </button>
+                  </div>
+                ))}
+              </div>
+              <div className="hidden overflow-x-auto md:block">
+                <table className="w-full text-start text-sm">
+                  <thead className="border-b border-border text-xs text-muted-foreground">
+                    <tr>
+                      <th className="px-4 py-3 text-start">{ar ? "التطبيق" : "App"}</th>
+                      <th className="px-4 py-3 text-start">{ar ? "النوع · المصادقة" : "Type · Auth"}</th>
+                      <th className="px-4 py-3 text-end">{ar ? "التثبيتات" : "Installs"}</th>
+                      <th className="px-4 py-3 text-start">{ar ? "التوثيق" : "Verified"}</th>
+                      <th className="px-4 py-3 text-end">{ar ? "إجراء" : "Action"}</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody className="divide-y divide-border">
+                    {marketplace.map((app) => (
+                      <tr key={app.id}>
+                        <td className="px-4 py-3">
+                          <div className="font-medium">{app.name}</div>
+                          <div className="max-w-xs truncate font-mono text-xs text-muted-foreground" dir="ltr">
+                            {app.endpoint_url}
+                          </div>
+                        </td>
+                        <td className="px-4 py-3 text-xs text-muted-foreground">
+                          {app.app_type.toUpperCase()} · {app.auth_type}
+                        </td>
+                        <td className="px-4 py-3 text-end font-mono tabular-nums">{app.downloads_count}</td>
+                        <td className="px-4 py-3">
+                          <button
+                            type="button"
+                            onClick={() => void handleToggleVerified(app)}
+                            className="text-xs font-medium underline-offset-4 hover:underline"
+                          >
+                            {app.verified ? (ar ? "موثق" : "Verified") : ar ? "غير موثق" : "Unverified"}
+                          </button>
+                        </td>
+                        <td className="px-4 py-3 text-end">
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteApp(app.id)}
+                            aria-label={`Delete ${app.name}`}
+                            className="text-destructive hover:underline"
+                          >
+                            <Trash2 className="inline size-4" />
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             </CardContent>
           </Card>
         </TabsContent>
 
         {/* OAuth Providers */}
         <TabsContent value="oauth" className="space-y-4">
-          <Card>
+          <Card className="rounded-2xl border-border bg-card shadow-none">
             <CardContent className="flex flex-wrap items-center justify-between gap-3 p-4">
               <div className="min-w-0 flex-1 space-y-1">
                 <p className="text-xs font-medium text-muted-foreground">
@@ -1045,227 +1245,360 @@ export function EmbeddedAdminConsole() {
                   )
                 }
               >
-                {copiedCallback ? <Check className="size-3.5 text-emerald-500" /> : <Copy className="size-3.5" />}
+                {copiedCallback ? <Check className="size-3.5 text-[#10a37f]" /> : <Copy className="size-3.5" />}
                 {copiedCallback ? (ar ? "تم النسخ" : "Copied") : ar ? "نسخ الرابط" : "Copy URL"}
               </Button>
             </CardContent>
           </Card>
 
-          <Card>
-            <CardContent className="overflow-x-auto p-0">
-              <table className="w-full text-start text-sm">
-                <thead className="border-b border-border text-xs text-muted-foreground">
-                  <tr>
-                    <th className="px-4 py-3 text-start">{ar ? "المزود" : "Provider"}</th>
-                    <th className="px-4 py-3 text-start">{ar ? "الحالة · المصدر" : "Status · Source"}</th>
-                    <th className="px-4 py-3 text-start">{ar ? "النطاقات" : "Scopes"}</th>
-                    <th className="px-4 py-3 text-end">{ar ? "النشطة" : "Active"}</th>
-                    <th className="px-4 py-3 text-end">{ar ? "إجراء" : "Action"}</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-border">
-                  {oauthProviders.map((p) => (
-                    <tr key={p.id} className="hover:bg-muted/40">
-                      <td className="px-4 py-3">
-                        <div className="font-medium">{p.app_name}</div>
-                        <div className="text-xs text-muted-foreground" dir="ltr">
-                          {p.provider_kind} · PKCE {p.use_pkce ? "on" : "off"}
-                          {p.env_prefix ? ` · ${p.env_prefix}_CLIENT_ID` : ""}
-                        </div>
-                      </td>
-                      <td className="px-4 py-3 text-xs">
-                        <span
-                          className={
-                            p.configured && p.enabled
-                              ? "font-medium text-emerald-600 dark:text-emerald-400"
-                              : "font-medium text-amber-600 dark:text-amber-400"
-                          }
-                        >
-                          {p.configured
-                            ? p.enabled
-                              ? ar
-                                ? "جاهز"
-                                : "Ready"
-                              : ar
-                                ? "معطّل"
-                                : "Disabled"
+          <Card className="rounded-2xl border-border bg-card shadow-none">
+            <CardContent className="p-0">
+              <div className="divide-y divide-border md:hidden">
+                {oauthProviders.map((p) => (
+                  <div key={p.id} className="space-y-2 p-4">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="font-medium text-foreground">{p.app_name}</p>
+                        <p className="truncate font-mono text-xs text-muted-foreground" dir="ltr">
+                          {p.provider_kind} · {p.source}
+                        </p>
+                      </div>
+                      <span
+                        className={
+                          p.configured && p.enabled
+                            ? "text-xs font-medium text-[#10a37f]"
+                            : "text-xs font-medium text-amber-600 dark:text-amber-400"
+                        }
+                      >
+                        {p.configured
+                          ? p.enabled
+                            ? ar
+                              ? "جاهز"
+                              : "Ready"
                             : ar
-                              ? "غير مهيأ"
-                              : "Unconfigured"}
-                        </span>
-                        <span className="text-muted-foreground"> · {p.source}</span>
-                      </td>
-                      <td className="px-4 py-3 font-mono text-xs text-muted-foreground" dir="ltr">
-                        {p.default_scopes.join(" ") || "—"}
-                      </td>
-                      <td className="px-4 py-3 text-end font-mono tabular-nums">{p.active_connections}</td>
-                      <td className="px-4 py-3 text-end">
-                        <div className="inline-flex items-center gap-3">
-                          <button
-                            type="button"
-                            onClick={() => openProviderEditor(p)}
-                            className="text-xs font-medium underline-offset-4 hover:underline"
+                              ? "معطّل"
+                              : "Disabled"
+                          : ar
+                            ? "غير مهيأ"
+                            : "Unconfigured"}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-end gap-3">
+                      <button
+                        type="button"
+                        onClick={() => openProviderEditor(p)}
+                        className="text-xs font-medium underline-offset-4 hover:underline"
+                      >
+                        {ar ? "إعداد" : "Configure"}
+                      </button>
+                      {p.has_client_secret && (
+                        <button
+                          type="button"
+                          onClick={() => void handleResetSecret(p.app_id)}
+                          className="text-xs text-destructive hover:underline"
+                        >
+                          {ar ? "مسح السر" : "Reset secret"}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <div className="hidden overflow-x-auto md:block">
+                <table className="w-full text-start text-sm">
+                  <thead className="border-b border-border text-xs text-muted-foreground">
+                    <tr>
+                      <th className="px-4 py-3 text-start">{ar ? "المزود" : "Provider"}</th>
+                      <th className="px-4 py-3 text-start">{ar ? "الحالة · المصدر" : "Status · Source"}</th>
+                      <th className="px-4 py-3 text-start">{ar ? "النطاقات" : "Scopes"}</th>
+                      <th className="px-4 py-3 text-end">{ar ? "النشطة" : "Active"}</th>
+                      <th className="px-4 py-3 text-end">{ar ? "إجراء" : "Action"}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border">
+                    {oauthProviders.map((p) => (
+                      <tr key={p.id} className="hover:bg-muted/40">
+                        <td className="px-4 py-3">
+                          <div className="font-medium">{p.app_name}</div>
+                          <div className="text-xs text-muted-foreground" dir="ltr">
+                            {p.provider_kind} · PKCE {p.use_pkce ? "on" : "off"}
+                            {p.env_prefix ? ` · ${p.env_prefix}_CLIENT_ID` : ""}
+                          </div>
+                        </td>
+                        <td className="px-4 py-3 text-xs">
+                          <span
+                            className={
+                              p.configured && p.enabled
+                                ? "font-medium text-[#10a37f]"
+                                : "font-medium text-amber-600 dark:text-amber-400"
+                            }
                           >
-                            {ar ? "إعداد" : "Configure"}
-                          </button>
-                          {p.has_client_secret && (
+                            {p.configured
+                              ? p.enabled
+                                ? ar
+                                  ? "جاهز"
+                                  : "Ready"
+                                : ar
+                                  ? "معطّل"
+                                  : "Disabled"
+                              : ar
+                                ? "غير مهيأ"
+                                : "Unconfigured"}
+                          </span>
+                          <span className="text-muted-foreground"> · {p.source}</span>
+                        </td>
+                        <td className="px-4 py-3 font-mono text-xs text-muted-foreground" dir="ltr">
+                          {p.default_scopes.join(" ") || "—"}
+                        </td>
+                        <td className="px-4 py-3 text-end font-mono tabular-nums">{p.active_connections}</td>
+                        <td className="px-4 py-3 text-end">
+                          <div className="inline-flex items-center gap-3">
                             <button
                               type="button"
-                              onClick={() => void handleResetSecret(p.app_id)}
-                              className="text-xs text-destructive hover:underline"
+                              onClick={() => openProviderEditor(p)}
+                              className="text-xs font-medium underline-offset-4 hover:underline"
                             >
-                              {ar ? "مسح السر" : "Reset secret"}
+                              {ar ? "إعداد" : "Configure"}
                             </button>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+                            {p.has_client_secret && (
+                              <button
+                                type="button"
+                                onClick={() => void handleResetSecret(p.app_id)}
+                                className="text-xs text-destructive hover:underline"
+                              >
+                                {ar ? "مسح السر" : "Reset secret"}
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             </CardContent>
           </Card>
         </TabsContent>
 
         {/* Connected Accounts (Force Disconnect) */}
         <TabsContent value="connections">
-          <Card>
-            <CardContent className="overflow-x-auto p-0">
-              <table className="w-full text-start text-sm">
-                <thead className="border-b border-border text-xs text-muted-foreground">
-                  <tr>
-                    <th className="px-4 py-3 text-start">{ar ? "المستخدم" : "User"}</th>
-                    <th className="px-4 py-3 text-start">{ar ? "التطبيق · الحساب" : "App · Account"}</th>
-                    <th className="px-4 py-3 text-start">{ar ? "الحالة" : "Status"}</th>
-                    <th className="px-4 py-3 text-start">{ar ? "النطاقات" : "Scopes"}</th>
-                    <th className="px-4 py-3 text-end">{ar ? "إجراء" : "Action"}</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-border">
-                  {connections.length === 0 ? (
+          <Card className="rounded-2xl border-border bg-card shadow-none">
+            <CardContent className="p-0">
+              <div className="divide-y divide-border md:hidden">
+                {connections.length === 0 ? (
+                  <p className="px-4 py-10 text-center text-xs text-muted-foreground">
+                    {ar ? "لا توجد حسابات OAuth مرتبطة بعد." : "No OAuth accounts connected yet."}
+                  </p>
+                ) : (
+                  connections.map((c) => (
+                    <div key={c.id} className="space-y-2 p-4">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="font-medium text-foreground">
+                            {c.app_name} · {c.external_account_label}
+                          </p>
+                          <p className="truncate text-xs text-muted-foreground" dir="ltr">
+                            {c.user_email}
+                          </p>
+                        </div>
+                        <span
+                          className={
+                            c.status === "active"
+                              ? "text-xs font-medium text-[#10a37f]"
+                              : "text-xs font-medium text-amber-600 dark:text-amber-400"
+                          }
+                        >
+                          {c.status}
+                        </span>
+                      </div>
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          onClick={() => void handleForceDisconnect(c.id)}
+                          className="inline-flex items-center gap-1 text-xs font-medium text-destructive hover:underline"
+                        >
+                          <Unlink className="size-3.5" />
+                          {ar ? "فرض الفصل" : "Force Disconnect"}
+                        </button>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+              <div className="hidden overflow-x-auto md:block">
+                <table className="w-full text-start text-sm">
+                  <thead className="border-b border-border text-xs text-muted-foreground">
                     <tr>
-                      <td colSpan={5} className="px-4 py-10 text-center text-xs text-muted-foreground">
-                        {ar ? "لا توجد حسابات OAuth مرتبطة بعد." : "No OAuth accounts connected yet."}
-                      </td>
+                      <th className="px-4 py-3 text-start">{ar ? "المستخدم" : "User"}</th>
+                      <th className="px-4 py-3 text-start">{ar ? "التطبيق · الحساب" : "App · Account"}</th>
+                      <th className="px-4 py-3 text-start">{ar ? "الحالة" : "Status"}</th>
+                      <th className="px-4 py-3 text-start">{ar ? "النطاقات" : "Scopes"}</th>
+                      <th className="px-4 py-3 text-end">{ar ? "إجراء" : "Action"}</th>
                     </tr>
-                  ) : (
-                    connections.map((c) => (
-                      <tr key={c.id} className="hover:bg-muted/40">
-                        <td className="px-4 py-3">
-                          <div className="font-medium">{c.user_name || "—"}</div>
-                          <div className="text-xs text-muted-foreground" dir="ltr">{c.user_email}</div>
-                        </td>
-                        <td className="px-4 py-3">
-                          <div className="font-medium">{c.app_name}</div>
-                          <div className="text-xs text-muted-foreground" dir="ltr">{c.external_account_label}</div>
-                        </td>
-                        <td className="px-4 py-3 text-xs">
-                          <span
-                            className={
-                              c.status === "active"
-                                ? "font-medium text-emerald-600 dark:text-emerald-400"
-                                : "font-medium text-amber-600 dark:text-amber-400"
-                            }
-                          >
-                            {c.status}
-                          </span>
-                          {c.last_error && (
-                            <p className="mt-0.5 max-w-xs truncate text-[11px] text-destructive" dir="ltr">
-                              {c.last_error}
-                            </p>
-                          )}
-                        </td>
-                        <td className="px-4 py-3 font-mono text-xs text-muted-foreground" dir="ltr">
-                          {c.scopes.join(" ") || "—"}
-                        </td>
-                        <td className="px-4 py-3 text-end">
-                          <button
-                            type="button"
-                            onClick={() => void handleForceDisconnect(c.id)}
-                            className="inline-flex items-center gap-1 text-xs font-medium text-destructive hover:underline"
-                          >
-                            <Unlink className="size-3.5" />
-                            {ar ? "فرض الفصل" : "Force Disconnect"}
-                          </button>
+                  </thead>
+                  <tbody className="divide-y divide-border">
+                    {connections.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className="px-4 py-10 text-center text-xs text-muted-foreground">
+                          {ar ? "لا توجد حسابات OAuth مرتبطة بعد." : "No OAuth accounts connected yet."}
                         </td>
                       </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
+                    ) : (
+                      connections.map((c) => (
+                        <tr key={c.id} className="hover:bg-muted/40">
+                          <td className="px-4 py-3">
+                            <div className="font-medium">{c.user_name || "—"}</div>
+                            <div className="text-xs text-muted-foreground" dir="ltr">{c.user_email}</div>
+                          </td>
+                          <td className="px-4 py-3">
+                            <div className="font-medium">{c.app_name}</div>
+                            <div className="text-xs text-muted-foreground" dir="ltr">{c.external_account_label}</div>
+                          </td>
+                          <td className="px-4 py-3 text-xs">
+                            <span
+                              className={
+                                c.status === "active"
+                                  ? "font-medium text-[#10a37f]"
+                                  : "font-medium text-amber-600 dark:text-amber-400"
+                              }
+                            >
+                              {c.status}
+                            </span>
+                            {c.last_error && (
+                              <p className="mt-0.5 max-w-xs truncate text-[11px] text-destructive" dir="ltr">
+                                {c.last_error}
+                              </p>
+                            )}
+                          </td>
+                          <td className="px-4 py-3 font-mono text-xs text-muted-foreground" dir="ltr">
+                            {c.scopes.join(" ") || "—"}
+                          </td>
+                          <td className="px-4 py-3 text-end">
+                            <button
+                              type="button"
+                              onClick={() => void handleForceDisconnect(c.id)}
+                              className="inline-flex items-center gap-1 text-xs font-medium text-destructive hover:underline"
+                            >
+                              <Unlink className="size-3.5" />
+                              {ar ? "فرض الفصل" : "Force Disconnect"}
+                            </button>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
             </CardContent>
           </Card>
         </TabsContent>
 
         {/* Gateways */}
         <TabsContent value="gateways">
-          <Card>
-            <CardContent className="overflow-x-auto p-0">
-              <table className="w-full text-start text-sm">
-                <thead className="border-b border-border text-xs text-muted-foreground">
-                  <tr>
-                    <th className="px-4 py-3 text-start">{ar ? "البوابة" : "Gateway"}</th>
-                    <th className="px-4 py-3 text-start">{ar ? "المالك" : "Owner"}</th>
-                    <th className="px-4 py-3 text-start">{ar ? "السياسة" : "Policy"}</th>
-                    <th className="px-4 py-3 text-end">{ar ? "الحد/دقيقة" : "Rate/min"}</th>
-                    <th className="px-4 py-3 text-start">{ar ? "الجدار الناري" : "Firewall"}</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-border">
-                  {gateways.map((g) => (
-                    <tr key={g.id}>
-                      <td className="px-4 py-3">
-                        <div className="font-medium">{g.name}</div>
-                        <div className="font-mono text-xs text-muted-foreground" dir="ltr">
-                          {g.slug === "default" ? "/mcp" : `/mcp/g/${g.slug}`}
-                        </div>
-                      </td>
-                      <td className="px-4 py-3 text-xs" dir="ltr">{g.owner_email}</td>
-                      <td className="px-4 py-3 text-xs">{g.default_policy}</td>
-                      <td className="px-4 py-3 text-end font-mono tabular-nums">{g.rate_limit_per_min}</td>
-                      <td className="px-4 py-3 text-xs">{g.firewall_enabled ? (ar ? "مفعّل" : "Enabled") : ar ? "معطّل" : "Off"}</td>
+          <Card className="rounded-2xl border-border bg-card shadow-none">
+            <CardContent className="p-0">
+              <div className="divide-y divide-border md:hidden">
+                {gateways.map((g) => (
+                  <div key={g.id} className="space-y-1 p-4">
+                    <p className="font-medium text-foreground">{g.name}</p>
+                    <p className="font-mono text-xs text-muted-foreground" dir="ltr">
+                      {g.slug === "default" ? "/mcp" : `/mcp/g/${g.slug}`} · {g.owner_email}
+                    </p>
+                    <p className="text-xs text-muted-foreground">
+                      {g.default_policy} · {g.rate_limit_per_min}/min ·{" "}
+                      {g.firewall_enabled ? (ar ? "جدار الحماية مفعّل" : "Firewall enabled") : ar ? "معطّل" : "Firewall off"}
+                    </p>
+                  </div>
+                ))}
+              </div>
+              <div className="hidden overflow-x-auto md:block">
+                <table className="w-full text-start text-sm">
+                  <thead className="border-b border-border text-xs text-muted-foreground">
+                    <tr>
+                      <th className="px-4 py-3 text-start">{ar ? "البوابة" : "Gateway"}</th>
+                      <th className="px-4 py-3 text-start">{ar ? "المالك" : "Owner"}</th>
+                      <th className="px-4 py-3 text-start">{ar ? "السياسة" : "Policy"}</th>
+                      <th className="px-4 py-3 text-end">{ar ? "الحد/دقيقة" : "Rate/min"}</th>
+                      <th className="px-4 py-3 text-start">{ar ? "الجدار الناري" : "Firewall"}</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody className="divide-y divide-border">
+                    {gateways.map((g) => (
+                      <tr key={g.id}>
+                        <td className="px-4 py-3">
+                          <div className="font-medium">{g.name}</div>
+                          <div className="font-mono text-xs text-muted-foreground" dir="ltr">
+                            {g.slug === "default" ? "/mcp" : `/mcp/g/${g.slug}`}
+                          </div>
+                        </td>
+                        <td className="px-4 py-3 text-xs" dir="ltr">{g.owner_email}</td>
+                        <td className="px-4 py-3 text-xs">{g.default_policy}</td>
+                        <td className="px-4 py-3 text-end font-mono tabular-nums">{g.rate_limit_per_min}</td>
+                        <td className="px-4 py-3 text-xs">{g.firewall_enabled ? (ar ? "مفعّل" : "Enabled") : ar ? "معطّل" : "Off"}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             </CardContent>
           </Card>
         </TabsContent>
 
         {/* Audit */}
         <TabsContent value="audit">
-          <Card>
-            <CardContent className="overflow-x-auto p-0">
-              <table className="w-full text-start text-sm">
-                <thead className="border-b border-border text-xs text-muted-foreground">
-                  <tr>
-                    <th className="px-4 py-3 text-start">{ar ? "الإجراء" : "Action"}</th>
-                    <th className="px-4 py-3 text-start">{ar ? "المستخدم" : "User"}</th>
-                    <th className="px-4 py-3 text-start">{ar ? "المورد" : "Resource"}</th>
-                    <th className="px-4 py-3 text-end">{ar ? "الوقت" : "Time"}</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-border">
-                  {audit.length === 0 ? (
+          <Card className="rounded-2xl border-border bg-card shadow-none">
+            <CardContent className="p-0">
+              <div className="divide-y divide-border md:hidden">
+                {audit.length === 0 ? (
+                  <p className="px-4 py-10 text-center text-xs text-muted-foreground">
+                    {ar ? "لا توجد أحداث تدقيق بعد." : "No audit events recorded yet."}
+                  </p>
+                ) : (
+                  audit.map((ev) => (
+                    <div key={ev.id} className="space-y-1 p-4">
+                      <p className="font-mono text-xs font-medium text-foreground" dir="ltr">{ev.action}</p>
+                      <p className="truncate text-xs text-muted-foreground" dir="ltr">
+                        {ev.user_email} · {ev.resource_type}
+                      </p>
+                      <p className="font-mono text-[11px] text-muted-foreground" dir="ltr">
+                        {new Date(ev.created_at).toLocaleString()}
+                      </p>
+                    </div>
+                  ))
+                )}
+              </div>
+              <div className="hidden overflow-x-auto md:block">
+                <table className="w-full text-start text-sm">
+                  <thead className="border-b border-border text-xs text-muted-foreground">
                     <tr>
-                      <td colSpan={4} className="px-4 py-10 text-center text-xs text-muted-foreground">
-                        {ar ? "لا توجد أحداث تدقيق بعد." : "No audit events recorded yet."}
-                      </td>
+                      <th className="px-4 py-3 text-start">{ar ? "الإجراء" : "Action"}</th>
+                      <th className="px-4 py-3 text-start">{ar ? "المستخدم" : "User"}</th>
+                      <th className="px-4 py-3 text-start">{ar ? "المورد" : "Resource"}</th>
+                      <th className="px-4 py-3 text-end">{ar ? "الوقت" : "Time"}</th>
                     </tr>
-                  ) : (
-                    audit.map((ev) => (
-                      <tr key={ev.id}>
-                        <td className="px-4 py-2.5 font-mono text-xs" dir="ltr">{ev.action}</td>
-                        <td className="px-4 py-2.5 text-xs" dir="ltr">{ev.user_email}</td>
-                        <td className="px-4 py-2.5 text-xs text-muted-foreground">{ev.resource_type}</td>
-                        <td className="px-4 py-2.5 text-end font-mono text-xs tabular-nums text-muted-foreground" dir="ltr">
-                          {new Date(ev.created_at).toLocaleString()}
+                  </thead>
+                  <tbody className="divide-y divide-border">
+                    {audit.length === 0 ? (
+                      <tr>
+                        <td colSpan={4} className="px-4 py-10 text-center text-xs text-muted-foreground">
+                          {ar ? "لا توجد أحداث تدقيق بعد." : "No audit events recorded yet."}
                         </td>
                       </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
+                    ) : (
+                      audit.map((ev) => (
+                        <tr key={ev.id}>
+                          <td className="px-4 py-2.5 font-mono text-xs" dir="ltr">{ev.action}</td>
+                          <td className="px-4 py-2.5 text-xs" dir="ltr">{ev.user_email}</td>
+                          <td className="px-4 py-2.5 text-xs text-muted-foreground">{ev.resource_type}</td>
+                          <td className="px-4 py-2.5 text-end font-mono text-xs tabular-nums text-muted-foreground" dir="ltr">
+                            {new Date(ev.created_at).toLocaleString()}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
             </CardContent>
           </Card>
         </TabsContent>
@@ -1279,7 +1612,7 @@ export function EmbeddedAdminConsole() {
           aria-modal="true"
           aria-labelledby="create-user-title"
         >
-          <div className="w-full max-w-md rounded-xl border border-border bg-card p-6 shadow-xl">
+          <div className="max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-2xl border border-border bg-card p-6 shadow-xl">
             <div className="flex items-start justify-between gap-4 border-b border-border pb-4">
               <h2 id="create-user-title" className="text-base font-semibold">
                 {ar ? "إنشاء مستخدم جديد" : "Create New User"}
@@ -1358,7 +1691,7 @@ export function EmbeddedAdminConsole() {
           aria-modal="true"
           aria-labelledby="emb-oauth-title"
         >
-          <div className="w-full max-w-2xl rounded-xl border border-border bg-card p-6 shadow-xl">
+          <div className="max-h-[90dvh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-border bg-card p-6 shadow-xl">
             <div className="flex items-start justify-between gap-4 border-b border-border pb-4">
               <div>
                 <h2 id="emb-oauth-title" className="text-base font-semibold">
@@ -1450,11 +1783,11 @@ export function EmbeddedAdminConsole() {
               </div>
               <div className="flex flex-wrap gap-6 text-xs">
                 <label className="inline-flex items-center gap-2">
-                  <input type="checkbox" checked={pUsePkce} onChange={(e) => setPUsePkce(e.target.checked)} />
+                  <Checkbox checked={pUsePkce} onCheckedChange={(c) => setPUsePkce(Boolean(c))} />
                   <span>{ar ? "تفعيل PKCE (S256)" : "Require PKCE (S256)"}</span>
                 </label>
                 <label className="inline-flex items-center gap-2">
-                  <input type="checkbox" checked={pEnabled} onChange={(e) => setPEnabled(e.target.checked)} />
+                  <Checkbox checked={pEnabled} onCheckedChange={(c) => setPEnabled(Boolean(c))} />
                   <span>{ar ? "مفعّل للمستخدمين" : "Enabled for users"}</span>
                 </label>
               </div>

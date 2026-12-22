@@ -9,6 +9,7 @@ import {
   UseGuards,
 } from "@nestjs/common";
 import nodemailer from "nodemailer";
+import { readAppConfig } from "../common/app-config";
 import { CurrentUser, SessionAuthGuard, type AuthenticatedUser } from "../common/auth.guard";
 import { isValidEmail, normalizeEmail } from "../common/validation";
 import { recordAuditEvent } from "../terminal-engine/host-loader";
@@ -62,11 +63,12 @@ export class SettingsController {
       secure: cfg.port === 465,
       auth: cfg.username ? { user: cfg.username, pass: cfg.password } : undefined,
     });
+    const appCfg = readAppConfig();
     await transporter.sendMail({
       from: cfg.from,
       to,
-      subject: "Momken Terminal SMTP test",
-      text: "SMTP delivery from Momken Terminal is configured and working.",
+      subject: `${appCfg.name} SMTP test`,
+      text: `SMTP delivery from ${appCfg.name} is configured and working.`,
     });
 
     recordAuditEvent({

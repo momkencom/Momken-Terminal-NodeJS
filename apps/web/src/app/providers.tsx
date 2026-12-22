@@ -2,7 +2,9 @@
 
 import { useEffect, useRef } from "react";
 import { ThemeProvider as NextThemeProvider, useTheme } from "next-themes";
+import { AppConfigProvider } from "@/components/app-config-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { DEFAULT_APP_CONFIG, type AppConfig } from "@/lib/app-config";
 import {
   PreferencesProvider,
   THEME_STORAGE_KEY,
@@ -42,19 +44,27 @@ function ThemeAndPreferenceSyncBridge() {
   return null;
 }
 
-export function Providers({ children }: { children: React.ReactNode }) {
+export function Providers({
+  initialAppConfig = DEFAULT_APP_CONFIG,
+  children,
+}: {
+  initialAppConfig?: AppConfig;
+  children: React.ReactNode;
+}) {
   return (
-    <NextThemeProvider
-      attribute="class"
-      defaultTheme="system"
-      enableSystem
-      storageKey={THEME_STORAGE_KEY}
-      disableTransitionOnChange
-    >
-      <PreferencesProvider>
-        <ThemeAndPreferenceSyncBridge />
-        <TooltipProvider delay={300}>{children}</TooltipProvider>
-      </PreferencesProvider>
-    </NextThemeProvider>
+    <AppConfigProvider initialConfig={initialAppConfig}>
+      <NextThemeProvider
+        attribute="class"
+        defaultTheme="system"
+        enableSystem
+        storageKey={THEME_STORAGE_KEY}
+        disableTransitionOnChange
+      >
+        <PreferencesProvider>
+          <ThemeAndPreferenceSyncBridge />
+          <TooltipProvider delay={300}>{children}</TooltipProvider>
+        </PreferencesProvider>
+      </NextThemeProvider>
+    </AppConfigProvider>
   );
 }

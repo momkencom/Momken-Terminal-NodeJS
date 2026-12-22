@@ -30,7 +30,6 @@ import {
   CommandItem,
   CommandList,
   CommandSeparator,
-  CommandShortcut,
 } from "@/components/ui/command";
 import { useWorkspace } from "@/components/workspace-context";
 import { useLocale } from "@/lib/preferences";
@@ -44,21 +43,22 @@ type NavEntry = {
 };
 
 const pages: NavEntry[] = [
-  { href: "/connect", labelEn: "Connect device (Agent)", labelAr: "إضافة جهاز عبر Agent", keywords: "enroll agent connector add", icon: Cloud },
+  { href: "/", labelEn: "Fleet overview (Home)", labelAr: "نظرة عامة على الأسطول (الرئيسية)", keywords: "fleet home dashboard cpu memory disk overview summary", icon: LayoutGrid },
   { href: "/devices", labelEn: "Devices", labelAr: "الأجهزة", keywords: "hosts servers list inventory", icon: Server },
+  { href: "/connect", labelEn: "Connect device (Agent)", labelAr: "إضافة جهاز عبر Agent", keywords: "enroll agent connector add", icon: Cloud },
+  { href: "/operations/alerts", labelEn: "Alerts center", labelAr: "مركز التنبيهات", keywords: "alerts acknowledge resolve offline csv", icon: BellRing },
+  { href: "/operations/jobs", labelEn: "Background jobs", labelAr: "المهام الخلفية", keywords: "scripts history", icon: TerminalSquare },
   { href: "/agents", labelEn: "AI agents & MCP", labelAr: "وكلاء الذكاء الاصطناعي وMCP", keywords: "tokens oauth scopes", icon: CommandIcon },
   { href: "/agents/gateway", labelEn: "MCP Gateway control plane", labelAr: "لوحة تحكم بوابة MCP", keywords: "gateway policy proxy upstreams router audit", icon: Network },
   { href: "/marketplace", labelEn: "App Marketplace", labelAr: "متجر التطبيقات", keywords: "marketplace openapi rest mcp install scan", icon: Store },
   { href: "/agents/myshell", labelEn: "MyShell MCP docs & console", labelAr: "توثيق ومختبر MyShell MCP", keywords: "mcp test oauth2 pkce jsonrpc", icon: BookOpenCheck },
-  { href: "/operations/fleet", labelEn: "Fleet overview", labelAr: "نظرة عامة على الأسطول", keywords: "fleet cpu memory disk overview summary", icon: LayoutGrid },
-  { href: "/operations/alerts", labelEn: "Alerts center", labelAr: "مركز التنبيهات", keywords: "alerts acknowledge resolve offline csv", icon: BellRing },
   { href: "/operations/device", labelEn: "Device overview", labelAr: "نظرة عامة على الجهاز", keywords: "cpu memory charts metrics alerts", icon: Activity },
   { href: "/operations/control", labelEn: "Device control & thresholds", labelAr: "التحكم في الجهاز والحدود", keywords: "reboot policy override thresholds", icon: SlidersHorizontal },
-  { href: "/operations/jobs", labelEn: "Background jobs", labelAr: "المهام الخلفية", keywords: "scripts history", icon: TerminalSquare },
   { href: "/security/secrets", labelEn: "Secrets vault", labelAr: "خزنة الأسرار", keywords: "credentials keys encrypted", icon: KeyRound },
   { href: "/security/environment", labelEn: "Environment variables", labelAr: "متغيرات البيئة", keywords: "env config", icon: Variable },
   { href: "/security/audit", labelEn: "Audit & activity log", labelAr: "سجل التدقيق والنشاط", keywords: "csv export history alerts webhooks", icon: ShieldAlert },
   { href: "/settings", labelEn: "Settings & webhooks", labelAr: "الإعدادات وWebhooks", keywords: "preferences email alerts thresholds", icon: Settings },
+  { href: "/settings/billing", labelEn: "Billing & quotas", labelAr: "الفوترة والباقات", keywords: "plan usage quota oauth billing", icon: Activity },
 ];
 
 export function WorkspaceCommandPalette() {
@@ -91,16 +91,16 @@ export function WorkspaceCommandPalette() {
     <>
       <Button
         type="button"
-        variant="outline"
+        variant="ghost"
         size="sm"
         onClick={() => setOpen(true)}
-        className="h-8 gap-2 text-xs text-muted-foreground"
+        className="h-9 gap-2 rounded-xl border border-border/70 bg-muted/60 px-3 text-xs font-normal text-muted-foreground hover:bg-muted hover:text-foreground"
         aria-label={ar ? "فتح البحث السريع (Cmd+K)" : "Open command palette (Cmd+K)"}
       >
         <Search className="size-3.5" />
         <span className="hidden sm:inline">{ar ? "انتقال سريع…" : "Jump to…"}</span>
         <kbd
-          className="hidden rounded border bg-muted px-1.5 py-0.5 font-mono text-[10px] font-medium text-muted-foreground md:inline-block"
+          className="hidden rounded-md border border-border/80 bg-background px-1.5 py-0.5 font-mono text-[10px] font-medium text-muted-foreground md:inline-block"
           dir="ltr"
         >
           ⌘K
@@ -113,8 +113,8 @@ export function WorkspaceCommandPalette() {
         title={ar ? "البحث والانتقال السريع" : "Command palette"}
         description={
           ar
-            ? "انتقل إلى أي صفحة أو جهاز أو افتح الطرفية والملفات."
-            : "Jump to any workspace page, switch device, or launch Terminal and Files."
+            ? "انتقل إلى أي صفحة أو اختر جهازاً بسرعة."
+            : "Jump to any workspace page or switch device."
         }
       >
         <Command dir={ar ? "rtl" : "ltr"}>
@@ -143,7 +143,6 @@ export function WorkspaceCommandPalette() {
                     </CommandItem>
                   ))}
                 </CommandGroup>
-                  {/* Terminal & files actions removed */}
                 <CommandSeparator />
               </>
             )}

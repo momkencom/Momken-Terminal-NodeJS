@@ -23,17 +23,17 @@ export class WebhooksController {
   constructor(private readonly webhooks: WebhooksService) {}
 
   @Get()
-  list(@CurrentUser() user: AuthenticatedUser) {
+  async list(@CurrentUser() user: AuthenticatedUser) {
     return this.webhooks.listWebhooks(user.id);
   }
 
   @Post()
-  create(
+  async create(
     @Body() body: CreateWebhookDto,
     @CurrentUser() user: AuthenticatedUser,
   ) {
-    const created = this.webhooks.createWebhook(user.id, body);
-    recordAuditEvent({
+    const created = await this.webhooks.createWebhook(user.id, body);
+    await recordAuditEvent({
       userId: user.id,
       action: "webhook.created",
       resourceType: "webhook",
@@ -44,7 +44,7 @@ export class WebhooksController {
   }
 
   @Get(":id")
-  getOne(
+  async getOne(
     @Param("id") id: string,
     @CurrentUser() user: AuthenticatedUser,
   ) {
@@ -52,13 +52,13 @@ export class WebhooksController {
   }
 
   @Put(":id")
-  update(
+  async update(
     @Param("id") id: string,
     @Body() body: UpdateWebhookDto,
     @CurrentUser() user: AuthenticatedUser,
   ) {
-    const updated = this.webhooks.updateWebhook(user.id, id, body);
-    recordAuditEvent({
+    const updated = await this.webhooks.updateWebhook(user.id, id, body);
+    await recordAuditEvent({
       userId: user.id,
       action: "webhook.updated",
       resourceType: "webhook",
@@ -70,12 +70,12 @@ export class WebhooksController {
 
   @Delete(":id")
   @HttpCode(200)
-  delete(
+  async delete(
     @Param("id") id: string,
     @CurrentUser() user: AuthenticatedUser,
   ) {
-    const res = this.webhooks.deleteWebhook(user.id, id);
-    recordAuditEvent({
+    const res = await this.webhooks.deleteWebhook(user.id, id);
+    await recordAuditEvent({
       userId: user.id,
       action: "webhook.deleted",
       resourceType: "webhook",
@@ -91,7 +91,7 @@ export class WebhooksController {
     @CurrentUser() user: AuthenticatedUser,
   ) {
     const res = await this.webhooks.sendTestWebhook(user.id, id);
-    recordAuditEvent({
+    await recordAuditEvent({
       userId: user.id,
       action: "webhook.tested",
       resourceType: "webhook",
@@ -102,7 +102,7 @@ export class WebhooksController {
   }
 
   @Get(":id/deliveries")
-  deliveries(
+  async deliveries(
     @Param("id") id: string,
     @CurrentUser() user: AuthenticatedUser,
   ) {

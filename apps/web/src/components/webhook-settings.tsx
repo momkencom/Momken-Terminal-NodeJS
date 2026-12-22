@@ -17,7 +17,6 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { ConfirmActionDialog } from "@/components/confirm-action-dialog";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -440,11 +439,11 @@ export function WebhookSettings({ locale }: { locale: Locale }) {
   }
 
   return (
-    <Card dir={ar ? "rtl" : "ltr"}>
+    <Card className="rounded-2xl border-border bg-card shadow-none" dir={ar ? "rtl" : "ltr"}>
       <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-3 space-y-0">
         <div className="space-y-1.5">
           <div className="flex items-center gap-2">
-            <BellRing className="size-5 text-primary" />
+            <BellRing className="size-4 text-muted-foreground" />
             <CardTitle>{t.title}</CardTitle>
           </div>
           <CardDescription className="max-w-2xl leading-6">{t.description}</CardDescription>
@@ -488,120 +487,204 @@ export function WebhookSettings({ locale }: { locale: Locale }) {
             </EmptyHeader>
           </Empty>
         ) : (
-          <div className="overflow-x-auto rounded-lg border">
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>{t.url}</TableHead>
-                  <TableHead>{t.events}</TableHead>
-                  <TableHead>{t.secretPreview}</TableHead>
-                  <TableHead>{t.status}</TableHead>
-                  <TableHead className="text-end">{t.actions}</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {items.map((item) => (
-                  <TableRow key={item.id}>
-                    <TableCell className="max-w-xs">
-                      <p className="truncate font-mono text-xs" dir="ltr" title={item.url}>
+          <>
+            <div className="space-y-2.5 md:hidden">
+              {items.map((item) => (
+                <div
+                  key={item.id}
+                  className="space-y-3 rounded-xl border border-border bg-card p-3.5"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="truncate font-mono text-xs font-medium text-foreground" dir="ltr" title={item.url}>
                         {item.url}
                       </p>
                       {item.description && (
                         <p className="truncate text-xs text-muted-foreground">{item.description}</p>
                       )}
-                    </TableCell>
-                    <TableCell>
-                      <div className="flex flex-wrap gap-1">
-                        {item.events.map((ev) => (
-                          <Badge key={ev} variant="outline" className="font-mono text-[11px]">
-                            {ev.replace(/^alert\./, "")}
-                          </Badge>
-                        ))}
-                      </div>
-                    </TableCell>
-                    <TableCell className="font-mono text-xs text-muted-foreground tabular-nums" dir="ltr">
+                    </div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={item.enabled ? "secondary" : "outline"}
+                      disabled={togglingId === item.id}
+                      aria-pressed={item.enabled}
+                      onClick={() => void toggleEnabled(item)}
+                      className="h-9 shrink-0 gap-1.5 text-xs"
+                    >
+                      <span
+                        className={`size-1.5 rounded-full ${
+                          item.enabled ? "bg-[#10a37f]" : "bg-muted-foreground"
+                        }`}
+                      />
+                      {item.enabled ? t.enabled : t.disabled}
+                    </Button>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+                    <span className="font-mono" dir="ltr">
+                      {item.events.map((ev) => ev.replace(/^alert\./, "")).join(" · ")}
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-mono tabular-nums" dir="ltr">
                       {item.secret_preview}
-                    </TableCell>
-                    <TableCell>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant={item.enabled ? "secondary" : "outline"}
-                        disabled={togglingId === item.id}
-                        aria-pressed={item.enabled}
-                        onClick={() => void toggleEnabled(item)}
-                        className="h-7 gap-1.5 text-xs"
-                      >
-                        <span
-                          className={`size-1.5 rounded-full ${
-                            item.enabled ? "bg-emerald-500" : "bg-muted-foreground"
-                          }`}
-                        />
-                        {item.enabled ? t.enabled : t.disabled}
-                      </Button>
-                    </TableCell>
-                    <TableCell>
-                      <div className="flex items-center justify-end gap-1">
-                        <Button
-                          size="icon-xs"
-                          variant="ghost"
-                          aria-label={t.test}
-                          title={t.test}
-                          disabled={testingId === item.id}
-                          onClick={() => void sendTest(item)}
-                        >
-                          {testingId === item.id ? (
-                            <LoaderCircle className="size-3.5 animate-spin" />
-                          ) : (
-                            <Send className="size-3.5" />
-                          )}
-                        </Button>
-                        <Button
-                          size="icon-xs"
-                          variant="ghost"
-                          aria-label={t.deliveries}
-                          title={t.deliveries}
-                          onClick={() => void openDeliveries(item)}
-                        >
-                          <History className="size-3.5" />
-                        </Button>
-                        <Button
-                          size="icon-xs"
-                          variant="ghost"
-                          aria-label={t.edit}
-                          title={t.edit}
-                          onClick={() => openEdit(item)}
-                        >
-                          <Pencil className="size-3.5" />
-                        </Button>
-                        <Button
-                          size="icon-xs"
-                          variant="ghost"
-                          className="text-destructive hover:text-destructive"
-                          aria-label={t.remove}
-                          title={t.remove}
-                          onClick={() => setDeleteTarget(item)}
-                        >
-                          <Trash2 className="size-3.5" />
-                        </Button>
-                      </div>
-                    </TableCell>
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-4 gap-1.5 pt-1">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="min-h-10 gap-1 px-2 text-xs"
+                      aria-label={t.test}
+                      disabled={testingId === item.id}
+                      onClick={() => void sendTest(item)}
+                    >
+                      {testingId === item.id ? (
+                        <LoaderCircle className="size-3.5 animate-spin" />
+                      ) : (
+                        <Send className="size-3.5" />
+                      )}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="min-h-10 gap-1 px-2 text-xs"
+                      aria-label={t.deliveries}
+                      onClick={() => void openDeliveries(item)}
+                    >
+                      <History className="size-3.5" />
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="min-h-10 gap-1 px-2 text-xs"
+                      aria-label={t.edit}
+                      onClick={() => openEdit(item)}
+                    >
+                      <Pencil className="size-3.5" />
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="min-h-10 gap-1 px-2 text-xs text-destructive hover:text-destructive"
+                      aria-label={t.remove}
+                      onClick={() => setDeleteTarget(item)}
+                    >
+                      <Trash2 className="size-3.5" />
+                    </Button>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="hidden overflow-x-auto rounded-xl border border-border md:block">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>{t.url}</TableHead>
+                    <TableHead>{t.events}</TableHead>
+                    <TableHead>{t.secretPreview}</TableHead>
+                    <TableHead>{t.status}</TableHead>
+                    <TableHead className="text-end">{t.actions}</TableHead>
                   </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          </div>
+                </TableHeader>
+                <TableBody>
+                  {items.map((item) => (
+                    <TableRow key={item.id}>
+                      <TableCell className="max-w-xs">
+                        <p className="truncate font-mono text-xs" dir="ltr" title={item.url}>
+                          {item.url}
+                        </p>
+                        {item.description && (
+                          <p className="truncate text-xs text-muted-foreground">{item.description}</p>
+                        )}
+                      </TableCell>
+                      <TableCell className="font-mono text-xs text-muted-foreground" dir="ltr">
+                        {item.events.map((ev) => ev.replace(/^alert\./, "")).join(" · ")}
+                      </TableCell>
+                      <TableCell className="font-mono text-xs text-muted-foreground tabular-nums" dir="ltr">
+                        {item.secret_preview}
+                      </TableCell>
+                      <TableCell>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant={item.enabled ? "secondary" : "outline"}
+                          disabled={togglingId === item.id}
+                          aria-pressed={item.enabled}
+                          onClick={() => void toggleEnabled(item)}
+                          className="h-7 gap-1.5 text-xs"
+                        >
+                          <span
+                            className={`size-1.5 rounded-full ${
+                              item.enabled ? "bg-[#10a37f]" : "bg-muted-foreground"
+                            }`}
+                          />
+                          {item.enabled ? t.enabled : t.disabled}
+                        </Button>
+                      </TableCell>
+                      <TableCell>
+                        <div className="flex items-center justify-end gap-1">
+                          <Button
+                            size="icon-xs"
+                            variant="ghost"
+                            aria-label={t.test}
+                            title={t.test}
+                            disabled={testingId === item.id}
+                            onClick={() => void sendTest(item)}
+                          >
+                            {testingId === item.id ? (
+                              <LoaderCircle className="size-3.5 animate-spin" />
+                            ) : (
+                              <Send className="size-3.5" />
+                            )}
+                          </Button>
+                          <Button
+                            size="icon-xs"
+                            variant="ghost"
+                            aria-label={t.deliveries}
+                            title={t.deliveries}
+                            onClick={() => void openDeliveries(item)}
+                          >
+                            <History className="size-3.5" />
+                          </Button>
+                          <Button
+                            size="icon-xs"
+                            variant="ghost"
+                            aria-label={t.edit}
+                            title={t.edit}
+                            onClick={() => openEdit(item)}
+                          >
+                            <Pencil className="size-3.5" />
+                          </Button>
+                          <Button
+                            size="icon-xs"
+                            variant="ghost"
+                            className="text-destructive hover:text-destructive"
+                            aria-label={t.remove}
+                            title={t.remove}
+                            onClick={() => setDeleteTarget(item)}
+                          >
+                            <Trash2 className="size-3.5" />
+                          </Button>
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
+          </>
         )}
 
         <p className="flex items-center gap-2 text-xs text-muted-foreground">
-          <ShieldCheck className="size-4 shrink-0 text-emerald-600" />
+          <ShieldCheck className="size-4 shrink-0 text-[#10a37f]" />
           {t.securityNote}
         </p>
       </CardContent>
 
       {/* Create / Edit Dialog */}
       <Dialog open={formOpen} onOpenChange={setFormOpen}>
-        <DialogContent dir={ar ? "rtl" : "ltr"}>
+        <DialogContent className="max-h-[90dvh] overflow-y-auto" dir={ar ? "rtl" : "ltr"}>
           <DialogHeader>
             <DialogTitle>{editing ? t.editTitle : t.createTitle}</DialogTitle>
             <DialogDescription>{t.formDesc}</DialogDescription>
@@ -686,7 +769,7 @@ export function WebhookSettings({ locale }: { locale: Locale }) {
 
       {/* One-time secret reveal dialog */}
       <Dialog open={revealedSecret !== null} onOpenChange={(open) => !open && setRevealedSecret(null)}>
-        <DialogContent dir={ar ? "rtl" : "ltr"}>
+        <DialogContent className="max-h-[90dvh] overflow-y-auto" dir={ar ? "rtl" : "ltr"}>
           <DialogHeader>
             <DialogTitle>{t.secretRevealTitle}</DialogTitle>
             <DialogDescription>{t.secretRevealDesc}</DialogDescription>
@@ -749,7 +832,7 @@ export function WebhookSettings({ locale }: { locale: Locale }) {
                       <TableCell className="space-y-0.5">
                         <div className="flex items-center gap-1.5">
                           {d.status === "success" ? (
-                            <CheckCircle2 className="size-3.5 text-emerald-600" />
+                            <CheckCircle2 className="size-3.5 text-[#10a37f]" />
                           ) : (
                             <XCircle className="size-3.5 text-destructive" />
                           )}

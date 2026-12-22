@@ -674,11 +674,11 @@ export function MarketplaceConsole() {
       {loading ? (
         <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
           {[1, 2, 3].map((i) => (
-            <div key={i} className="h-52 animate-pulse rounded-xl border border-border bg-card p-5" />
+            <div key={i} className="h-52 animate-pulse rounded-2xl border border-border bg-card p-5" />
           ))}
         </div>
       ) : filteredApps.length === 0 ? (
-        <div className="rounded-xl border border-dashed border-border bg-card p-10 text-center">
+        <div className="rounded-2xl border border-dashed border-border bg-card p-10 text-center">
           <Wrench className="mx-auto mb-2 h-6 w-6 text-muted-foreground" />
           <p className="text-sm font-medium text-foreground">
             {viewTab === "custom"
@@ -722,13 +722,13 @@ export function MarketplaceConsole() {
             return (
               <div
                 key={app.id}
-                className="flex flex-col justify-between rounded-xl border border-border bg-card p-5 transition-colors hover:border-foreground/20"
+                className="flex flex-col justify-between rounded-2xl border border-border bg-card p-5 transition-colors hover:border-foreground/20"
               >
                 <div className="space-y-2.5">
                   <div className="flex items-start justify-between gap-2">
                     <h3 className="text-base font-semibold tracking-tight text-foreground">{app.name}</h3>
                     {app.install_status === "connected" ? (
-                      <span className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-emerald-600 dark:text-emerald-400">
+                      <span className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-[#10a37f]">
                         <Check className="h-3.5 w-3.5" />
                         {ar ? "متصل" : "Connected"}
                       </span>
@@ -737,7 +737,7 @@ export function MarketplaceConsole() {
                         {ar ? "يلزم إعادة التفويض" : "Needs Re-auth"}
                       </span>
                     ) : app.install_status === "installed" ? (
-                      <span className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-blue-600 dark:text-blue-400">
+                      <span className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-foreground/80">
                         {ar ? "مثبّت" : "Installed"}
                       </span>
                     ) : null}
@@ -795,7 +795,7 @@ export function MarketplaceConsole() {
                         <button
                           type="button"
                           onClick={() => setManageApp(app)}
-                          className="shrink-0 font-medium text-primary hover:underline"
+                          className="shrink-0 font-medium text-foreground underline-offset-4 hover:underline"
                         >
                           {app.connections.length > 1
                             ? ar
@@ -835,7 +835,7 @@ export function MarketplaceConsole() {
                       <Button
                         variant="ghost"
                         size="icon"
-                        className="h-8 w-8 text-muted-foreground hover:text-destructive"
+                        className="h-10 w-10 text-muted-foreground hover:text-destructive sm:h-8 sm:w-8"
                         onClick={() => void handleUninstall(app)}
                         disabled={isBusy}
                         aria-label={ar ? `إلغاء تثبيت ${app.name}` : `Uninstall ${app.name}`}
@@ -899,7 +899,7 @@ export function MarketplaceConsole() {
                           <Button
                             variant="ghost"
                             size="icon"
-                            className="h-8 w-8 text-muted-foreground hover:text-destructive"
+                            className="h-10 w-10 text-muted-foreground hover:text-destructive sm:h-8 sm:w-8"
                             onClick={() => void handleDeleteCustomApp(app)}
                             disabled={isBusy}
                             aria-label={ar ? `حذف ${app.name}` : `Delete ${app.name}`}
@@ -939,7 +939,7 @@ export function MarketplaceConsole() {
           role="dialog"
           aria-modal="true"
         >
-          <div className="w-full max-w-lg rounded-xl border border-border bg-card p-6 shadow-xl">
+          <div className="max-h-[90dvh] w-full max-w-lg overflow-y-auto rounded-2xl border border-border bg-card p-6 shadow-xl">
             <div className="mb-3 flex items-start justify-between gap-2">
               <div>
                 <h2 className="text-base font-semibold text-foreground">
@@ -1036,7 +1036,7 @@ export function MarketplaceConsole() {
           role="dialog"
           aria-modal="true"
         >
-          <div className="w-full max-w-lg rounded-xl border border-border bg-card p-6 shadow-xl">
+          <div className="max-h-[90dvh] w-full max-w-lg overflow-y-auto rounded-2xl border border-border bg-card p-6 shadow-xl">
             <div className="mb-4 flex items-start justify-between gap-2">
               <div>
                 <h2 className="text-base font-semibold text-foreground">
@@ -1074,7 +1074,7 @@ export function MarketplaceConsole() {
                         <span className="truncate">{conn.external_account_label || conn.label}</span>
                         <span className="text-xs font-normal text-muted-foreground">· {conn.label}</span>
                         {conn.is_bound && (
-                          <span className="text-xs font-medium text-emerald-600 dark:text-emerald-400">
+                          <span className="text-xs font-medium text-[#10a37f]">
                             · {ar ? "مربوط" : "Active"}
                           </span>
                         )}
@@ -1163,7 +1163,7 @@ export function MarketplaceConsole() {
           role="dialog"
           aria-modal="true"
         >
-          <div className="w-full max-w-lg rounded-xl border border-border bg-card p-6 shadow-xl">
+          <div className="max-h-[90dvh] w-full max-w-lg overflow-y-auto rounded-2xl border border-border bg-card p-6 shadow-xl">
             <div className="mb-4 flex items-start justify-between gap-2">
               <div>
                 <h2 className="text-base font-semibold text-foreground">
@@ -1330,7 +1330,7 @@ export function MarketplaceConsole() {
           role="dialog"
           aria-modal="true"
         >
-          <div className="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-xl border border-border bg-card p-6 shadow-xl">
+          <div className="max-h-[90dvh] w-full max-w-xl overflow-y-auto rounded-2xl border border-border bg-card p-6 shadow-xl">
             <div className="mb-4 flex items-start justify-between gap-2">
               <div>
                 <h2 className="text-base font-semibold text-foreground">

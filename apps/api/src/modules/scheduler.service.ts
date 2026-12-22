@@ -1,10 +1,11 @@
 import crypto from "node:crypto";
 import { Injectable, OnModuleDestroy, OnModuleInit } from "@nestjs/common";
 import { eq } from "drizzle-orm";
-import { getDatabase } from "../db";
-import { jobSchedules, remoteJobs, users } from "../db/schema";
+import { getAsyncDb } from "../db";
+import type { jobSchedules as jobSchedulesTable } from "../db/schema";
 import { loadOwnedHostConfig, recordAuditEvent } from "../terminal-engine/host-loader";
 import { AgentsService } from "./agents.service";
+import { emitJobUpdatedEvent } from "./live-events.service";
 import { MonitoringService } from "./monitoring.service";
 import { computeNextRunAt, getMonitoringSettings, type CadenceType } from "./scheduler";
 
@@ -24,7 +25,6 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
     this.timer = setInterval(() => {
       void this.tick();
     }, 15_000);
-    // Allow CLI scripts / test runners to exit cleanly without waiting on the interval.
     this.timer.unref?.();
   }
 
@@ -42,19 +42,19 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
     let schedulesRun = 0;
 
     try {
-      const { db } = getDatabase();
-      const allUsers = db.select({ id: users.id }).from(users).all();
+      const { db, tables } = getAsyncDb();
+      const allUsers = await db.select({ id: tables.users.id }).from(tables.users);
       const nowMs = now.getTime();
 
       for (const user of allUsers) {
-        const settings = getMonitoringSettings(user.id);
+        const settings = await getMonitoringSettings(user.id);
         if (!settings.scheduler_enabled || settings.offline_check_interval_sec === 0) continue;
         const intervalMs = settings.offline_check_interval_sec * 1000;
         const lastCheck = this.lastOfflineCheckByUser.get(user.id) ?? 0;
         if (nowMs - lastCheck >= intervalMs) {
           this.lastOfflineCheckByUser.set(user.id, nowMs);
           try {
-            this.monitoring.checkOfflineAgentsAndDispatch(user.id);
+            await this.monitoring.checkOfflineAgentsAndDispatch(user.id);
             offlineChecks += 1;
           } catch {
             // Keep scheduler resilient across individual user check failures.
@@ -63,11 +63,10 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
       }
 
       const nowIso = now.toISOString();
-      const schedules = db
+      const schedules = await db
         .select()
-        .from(jobSchedules)
-        .where(eq(jobSchedules.enabled, true))
-        .all();
+        .from(tables.jobSchedules)
+        .where(eq(tables.jobSchedules.enabled, true));
 
       for (const schedule of schedules) {
         if (schedule.nextRunAt && schedule.nextRunAt > nowIso) continue;
@@ -86,10 +85,10 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
   }
 
   async executeSchedule(
-    schedule: typeof jobSchedules.$inferSelect,
+    schedule: typeof jobSchedulesTable.$inferSelect,
     trigger: "scheduler" | "manual",
   ) {
-    const { db } = getDatabase();
+    const { db, tables } = getAsyncDb();
     const now = new Date();
     const nowIso = now.toISOString();
     const batchId = crypto.randomUUID();
@@ -110,23 +109,29 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
     for (const hostId of hostIds) {
       let host;
       try {
-        host = loadOwnedHostConfig(schedule.userId, hostId);
+        host = await loadOwnedHostConfig(schedule.userId, hostId);
       } catch {
         continue;
       }
 
       const jobId = crypto.randomUUID();
-      db.insert(remoteJobs)
-        .values({
-          id: jobId,
-          userId: schedule.userId,
-          tokenId,
-          hostId: host.id,
-          command: schedule.command,
-          status: "running",
-          startedAt: nowIso,
-        })
-        .run();
+      await db.insert(tables.remoteJobs).values({
+        id: jobId,
+        userId: schedule.userId,
+        tokenId,
+        hostId: host.id,
+        command: schedule.command,
+        status: "running",
+        startedAt: nowIso,
+      });
+
+      emitJobUpdatedEvent(schedule.userId, {
+        source: "schedule",
+        hostId: host.id,
+        jobId,
+        status: "running",
+        updatedAt: nowIso,
+      });
 
       launched.push({ id: jobId, host_id: host.id });
 
@@ -138,33 +143,47 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
             schedule.command,
             schedule.timeoutSeconds * 1000,
           );
-          const output = res.output;
-          const exitCode = res.exitCode;
-
-          db.update(remoteJobs)
+          const finishedAt = new Date().toISOString();
+          await db
+            .update(tables.remoteJobs)
             .set({
               status: "finished",
-              output: output.slice(0, 65536),
-              exitCode,
-              finishedAt: new Date().toISOString(),
+              output: res.output.slice(0, 65536),
+              exitCode: res.exitCode,
+              finishedAt,
             })
-            .where(eq(remoteJobs.id, jobId))
-            .run();
+            .where(eq(tables.remoteJobs.id, jobId));
+          emitJobUpdatedEvent(schedule.userId, {
+            source: "schedule",
+            hostId: host.id,
+            jobId,
+            status: "finished",
+            updatedAt: finishedAt,
+          });
         } catch (err) {
-          db.update(remoteJobs)
+          const finishedAt = new Date().toISOString();
+          await db
+            .update(tables.remoteJobs)
             .set({
               status: "failed",
               error: err instanceof Error ? err.message : "Scheduled execution failed",
-              finishedAt: new Date().toISOString(),
+              finishedAt,
             })
-            .where(eq(remoteJobs.id, jobId))
-            .run();
+            .where(eq(tables.remoteJobs.id, jobId));
+          emitJobUpdatedEvent(schedule.userId, {
+            source: "schedule",
+            hostId: host.id,
+            jobId,
+            status: "failed",
+            updatedAt: finishedAt,
+          });
         }
       })();
     }
 
     const lastStatus = launched.length > 0 ? "ok" : "failed";
-    db.update(jobSchedules)
+    await db
+      .update(tables.jobSchedules)
       .set({
         lastRunAt: nowIso,
         nextRunAt: trigger === "scheduler" ? nextRunAt : (schedule.nextRunAt ?? nextRunAt),
@@ -172,10 +191,9 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
         lastBatchId: batchId,
         updatedAt: nowIso,
       })
-      .where(eq(jobSchedules.id, schedule.id))
-      .run();
+      .where(eq(tables.jobSchedules.id, schedule.id));
 
-    recordAuditEvent({
+    await recordAuditEvent({
       userId: schedule.userId,
       actorType: trigger === "scheduler" ? "system" : "user",
       action: trigger === "scheduler" ? "job_schedule.triggered" : "job_schedule.run_now",

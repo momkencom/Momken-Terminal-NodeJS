@@ -80,7 +80,6 @@ jobs:
           push: false
           build-args: |
             API_INTERNAL_URL=http://api:8081
-            NEXT_PUBLIC_DEMO_LOGIN_ENABLED=false
           tags: momken-terminal-web:ci
           cache-from: type=gha,scope=web
           cache-to: type=gha,mode=max,scope=web
@@ -127,7 +126,6 @@ jobs:
           push: true
           build-args: |
             API_INTERNAL_URL=http://api:8081
-            NEXT_PUBLIC_DEMO_LOGIN_ENABLED=false
           tags: |
             ghcr.io/momkencom/momken-terminal-nodejs/web:latest
             ghcr.io/momkencom/momken-terminal-nodejs/web:${{ github.sha }}

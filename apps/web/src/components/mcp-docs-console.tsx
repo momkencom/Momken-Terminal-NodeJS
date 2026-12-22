@@ -433,7 +433,7 @@ export function McpDocsConsole({ locale }: { locale: Locale }) {
 
         {/* Live Console Tab */}
         <TabsContent value="console" className="space-y-4">
-          <Card>
+          <Card className="rounded-2xl border-border bg-card shadow-none">
             <CardHeader>
               <CardTitle className="text-base">
                 {ar ? "الاتصال بخادم /mcp وتحديث الأدوات" : "Connect to /mcp & refresh tools"}
@@ -485,7 +485,7 @@ export function McpDocsConsole({ locale }: { locale: Locale }) {
           </Card>
 
           <div className="grid gap-4 lg:grid-cols-5">
-            <Card className="lg:col-span-2">
+            <Card className="rounded-2xl border-border bg-card shadow-none lg:col-span-2">
               <CardHeader className="pb-3">
                 <CardTitle className="text-sm">
                   {ar ? "الأدوات المكتشفة" : "Discovered tools"} ({liveTools.length})
@@ -522,7 +522,7 @@ export function McpDocsConsole({ locale }: { locale: Locale }) {
                       }}
                       className={`w-full rounded-lg border px-3 py-2 text-start transition-colors ${
                         selectedTool === tool.name
-                          ? "border-primary bg-primary/10"
+                          ? "border-foreground bg-muted"
                           : "hover:bg-muted/60"
                       }`}
                     >
@@ -547,7 +547,7 @@ export function McpDocsConsole({ locale }: { locale: Locale }) {
               </CardContent>
             </Card>
 
-            <Card className="lg:col-span-3">
+            <Card className="rounded-2xl border-border bg-card shadow-none lg:col-span-3">
               <CardHeader>
                 <CardTitle className="text-sm font-mono" dir="ltr">
                   {selectedTool ? `tools/call → ${selectedTool}` : "tools/call"}
@@ -626,7 +626,7 @@ export function McpDocsConsole({ locale }: { locale: Locale }) {
 
         {/* OAuth2 Flow Tab */}
         <TabsContent value="oauth" className="space-y-4">
-          <Card>
+          <Card className="rounded-2xl border-border bg-card shadow-none">
             <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-3 space-y-0">
               <div className="space-y-1">
                 <CardTitle className="text-base">
@@ -666,7 +666,7 @@ export function McpDocsConsole({ locale }: { locale: Locale }) {
                     {discovery.error ? (
                       <XCircle className="size-4 text-destructive" />
                     ) : (
-                      <CheckCircle2 className="size-4 text-emerald-600" />
+                      <CheckCircle2 className="size-4 text-[#10a37f]" />
                     )}
                     <span className="font-medium">
                       {discovery.error
@@ -699,7 +699,7 @@ export function McpDocsConsole({ locale }: { locale: Locale }) {
             </CardContent>
           </Card>
 
-          <Card>
+          <Card className="rounded-2xl border-border bg-card shadow-none">
             <CardHeader>
               <CardTitle className="text-base">
                 {ar ? "تسجيل عميل OAuth2 ديناميكي (/oauth/register)" : "Dynamic OAuth2 client registration (/oauth/register)"}
@@ -758,7 +758,7 @@ export function McpDocsConsole({ locale }: { locale: Locale }) {
 
         {/* Reference Tab */}
         <TabsContent value="reference" className="space-y-4">
-          <Card>
+          <Card className="rounded-2xl border-border bg-card shadow-none">
             <CardHeader>
               <CardTitle className="text-base">
                 {ar ? "نطاقات الصلاحيات (Scopes)" : "Authorization scopes"}
@@ -766,7 +766,7 @@ export function McpDocsConsole({ locale }: { locale: Locale }) {
             </CardHeader>
             <CardContent className="grid gap-3 md:grid-cols-3">
               {REFERENCE_SCOPES.map((item) => (
-                <div key={item.scope} className="rounded-lg border p-3 space-y-1.5">
+                <div key={item.scope} className="rounded-xl border border-border p-3 space-y-1.5">
                   <Badge variant="outline" className="font-mono text-xs">
                     {item.scope}
                   </Badge>
@@ -778,7 +778,7 @@ export function McpDocsConsole({ locale }: { locale: Locale }) {
             </CardContent>
           </Card>
 
-          <Card>
+          <Card className="rounded-2xl border-border bg-card shadow-none">
             <CardHeader>
               <CardTitle className="text-base">
                 {ar ? "كتالوج أدوات MCP المدمجة" : "Built-in MCP tool catalog"}
@@ -791,32 +791,55 @@ export function McpDocsConsole({ locale }: { locale: Locale }) {
             </CardHeader>
             <CardContent className="space-y-4">
               {KNOWN_TOOL_CATEGORIES.map((category) => (
-                <div key={category.group} className="overflow-x-auto rounded-lg border">
-                  <Table>
-                    <TableHeader>
-                      <TableRow>
-                        <TableHead>{ar ? category.arGroup : category.group}</TableHead>
-                        <TableHead className="w-28 text-end">{ar ? "النطاق" : "Scope"}</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {category.tools.map((tool) => (
-                        <TableRow key={tool.name}>
-                          <TableCell className="font-mono text-xs" dir="ltr">
-                            {tool.name}
-                          </TableCell>
-                          <TableCell className="text-end">
-                            <Badge
-                              variant={tool.scope === "exec" ? "secondary" : "outline"}
-                              className="font-mono text-[11px]"
-                            >
-                              {tool.scope}
-                            </Badge>
-                          </TableCell>
+                <div key={category.group} className="overflow-hidden rounded-xl border border-border">
+                  <div className="divide-y divide-border sm:hidden">
+                    <div className="bg-muted/30 px-3.5 py-2 text-xs font-semibold">
+                      {ar ? category.arGroup : category.group}
+                    </div>
+                    {category.tools.map((tool) => (
+                      <div
+                        key={tool.name}
+                        className="flex items-center justify-between gap-2 px-3.5 py-2.5"
+                      >
+                        <span className="min-w-0 truncate font-mono text-xs" dir="ltr">
+                          {tool.name}
+                        </span>
+                        <Badge
+                          variant={tool.scope === "exec" ? "secondary" : "outline"}
+                          className="shrink-0 font-mono text-[11px]"
+                        >
+                          {tool.scope}
+                        </Badge>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="hidden overflow-x-auto sm:block">
+                    <Table>
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead>{ar ? category.arGroup : category.group}</TableHead>
+                          <TableHead className="w-28 text-end">{ar ? "النطاق" : "Scope"}</TableHead>
                         </TableRow>
-                      ))}
-                    </TableBody>
-                  </Table>
+                      </TableHeader>
+                      <TableBody>
+                        {category.tools.map((tool) => (
+                          <TableRow key={tool.name}>
+                            <TableCell className="font-mono text-xs" dir="ltr">
+                              {tool.name}
+                            </TableCell>
+                            <TableCell className="text-end">
+                              <Badge
+                                variant={tool.scope === "exec" ? "secondary" : "outline"}
+                                className="font-mono text-[11px]"
+                              >
+                                {tool.scope}
+                              </Badge>
+                            </TableCell>
+                          </TableRow>
+                        ))}
+                      </TableBody>
+                    </Table>
+                  </div>
                 </div>
               ))}
             </CardContent>

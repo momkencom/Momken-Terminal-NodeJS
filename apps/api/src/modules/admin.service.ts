@@ -1,25 +1,11 @@
 import crypto from "node:crypto";
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from "@nestjs/common";
-import { desc, eq, gte } from "drizzle-orm";
-import { getDatabase } from "../db";
-import {
-  appConnections,
-  appMarketplaceInstalls,
-  appMarketplaceItems,
-  auditEvents,
-  hosts,
-  marketplaceOauthProviders,
-  mcpGatewayApprovals,
-  mcpGatewayAuditLogs,
-  mcpGateways,
-  mcpGatewayUpstreams,
-  subscriptionPlans,
-  users,
-  userSubscriptions,
-} from "../db/schema";
+import { desc, eq, gte, inArray } from "drizzle-orm";
+import { firstRow, getAsyncDb, pingActiveDatabase } from "../db";
+import { invalidateUserSessionsCache } from "../common/auth.guard";
 import { hashPassword } from "../common/crypto";
 import { encryptSecret, getEncryptionKey } from "../common/secretbox";
-import { recordAuditEvent } from "../terminal-engine/host-loader";
+import { isAgentOnline, recordAuditEvent } from "../terminal-engine/host-loader";
 import { validateUpstreamEndpointUrl } from "./mcp-gateway.policy";
 import {
   buildMarketplaceSlug,
@@ -35,45 +21,98 @@ import {
   validateOAuthEndpointUrl,
 } from "./marketplace-oauth";
 import { buildDailyUsageSeries } from "./quota.service";
+import { collectSystemStatus } from "./system-status";
 
 const VALID_ROLES = new Set(["user", "auditor", "admin", "super_admin"]);
 
 @Injectable()
 export class AdminService {
-  getOverview() {
-    const { db } = getDatabase();
-    const allUsers = db.select({ id: users.id, isActive: users.isActive, role: users.role }).from(users).all();
-    const allPlans = db.select().from(subscriptionPlans).all();
-    const allSubs = db.select().from(userSubscriptions).all();
-    const allApps = db.select({ id: appMarketplaceItems.id, verified: appMarketplaceItems.verified }).from(appMarketplaceItems).all();
-    const allInstalls = db.select({ id: appMarketplaceInstalls.id }).from(appMarketplaceInstalls).all();
-    const allGateways = db.select().from(mcpGateways).all();
-    const allUpstreams = db.select({ id: mcpGatewayUpstreams.id, circuitState: mcpGatewayUpstreams.circuitState }).from(mcpGatewayUpstreams).all();
-    const allHosts = db.select({ id: hosts.id }).from(hosts).all();
-
+  async getOverview() {
+    const { db, tables } = getAsyncDb();
     const last24hIso = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
-    const recentGatewayLogs = db
-      .select({ status: mcpGatewayAuditLogs.status, verdict: mcpGatewayAuditLogs.verdict })
-      .from(mcpGatewayAuditLogs)
-      .where(gte(mcpGatewayAuditLogs.createdAt, last24hIso))
-      .all();
-    const pendingApprovals = db
-      .select({ id: mcpGatewayApprovals.id })
-      .from(mcpGatewayApprovals)
-      .where(eq(mcpGatewayApprovals.status, "pending"))
-      .all();
+    const sevenDaysAgoIso = new Date(Date.now() - 7 * 86_400_000).toISOString();
+
+    const [
+      allUsers,
+      allPlans,
+      allSubs,
+      allApps,
+      allInstalls,
+      allGateways,
+      allUpstreams,
+      allHosts,
+      recentGatewayLogs,
+      pendingApprovals,
+      weekGatewayLogs,
+      allProviders,
+      allConnections,
+      activeAlertRows,
+      runningJobRows,
+    ] = await Promise.all([
+      db
+        .select({
+          id: tables.users.id,
+          isActive: tables.users.isActive,
+          role: tables.users.role,
+        })
+        .from(tables.users),
+      db.select().from(tables.subscriptionPlans),
+      db.select().from(tables.userSubscriptions),
+      db
+        .select({
+          id: tables.appMarketplaceItems.id,
+          verified: tables.appMarketplaceItems.verified,
+        })
+        .from(tables.appMarketplaceItems),
+      db.select({ id: tables.appMarketplaceInstalls.id }).from(tables.appMarketplaceInstalls),
+      db.select().from(tables.mcpGateways),
+      db
+        .select({
+          id: tables.mcpGatewayUpstreams.id,
+          circuitState: tables.mcpGatewayUpstreams.circuitState,
+        })
+        .from(tables.mcpGatewayUpstreams),
+      db
+        .select({
+          id: tables.hosts.id,
+          agentLastSeenAt: tables.hosts.agentLastSeenAt,
+        })
+        .from(tables.hosts),
+      db
+        .select({
+          status: tables.mcpGatewayAuditLogs.status,
+          verdict: tables.mcpGatewayAuditLogs.verdict,
+        })
+        .from(tables.mcpGatewayAuditLogs)
+        .where(gte(tables.mcpGatewayAuditLogs.createdAt, last24hIso)),
+      db
+        .select({ id: tables.mcpGatewayApprovals.id })
+        .from(tables.mcpGatewayApprovals)
+        .where(eq(tables.mcpGatewayApprovals.status, "pending")),
+      db
+        .select({
+          createdAt: tables.mcpGatewayAuditLogs.createdAt,
+          verdict: tables.mcpGatewayAuditLogs.verdict,
+        })
+        .from(tables.mcpGatewayAuditLogs)
+        .where(gte(tables.mcpGatewayAuditLogs.createdAt, sevenDaysAgoIso)),
+      db.select().from(tables.marketplaceOauthProviders),
+      db.select({ status: tables.appConnections.status }).from(tables.appConnections),
+      db
+        .select({ id: tables.resourceAlertEvents.id })
+        .from(tables.resourceAlertEvents)
+        .where(eq(tables.resourceAlertEvents.status, "active")),
+      db
+        .select({ id: tables.remoteJobs.id })
+        .from(tables.remoteJobs)
+        .where(inArray(tables.remoteJobs.status, ["running", "stopping"])),
+    ]);
 
     const planPriceMap = new Map(allPlans.map((p) => [p.id, p.monthlyPriceCents]));
     const estimatedMrrCents = allSubs
       .filter((s) => s.status === "active")
       .reduce((acc, s) => acc + (planPriceMap.get(s.planId) ?? 0), 0);
 
-    const sevenDaysAgoIso = new Date(Date.now() - 7 * 86_400_000).toISOString();
-    const weekGatewayLogs = db
-      .select({ createdAt: mcpGatewayAuditLogs.createdAt, verdict: mcpGatewayAuditLogs.verdict })
-      .from(mcpGatewayAuditLogs)
-      .where(gte(mcpGatewayAuditLogs.createdAt, sevenDaysAgoIso))
-      .all();
     const usageSeries = buildDailyUsageSeries(
       weekGatewayLogs.map((l) => l.createdAt),
       weekGatewayLogs.map((l) => l.verdict),
@@ -96,9 +135,6 @@ export class AdminService {
       };
     });
 
-    const allProviders = db.select().from(marketplaceOauthProviders).all();
-    const allConnections = db.select({ status: appConnections.status }).from(appConnections).all();
-
     return {
       users_total: allUsers.length,
       users_active: allUsers.filter((u) => u.isActive).length,
@@ -109,28 +145,36 @@ export class AdminService {
       marketplace_apps_verified: allApps.filter((a) => a.verified).length,
       marketplace_installs_total: allInstalls.length,
       oauth_providers_total: allProviders.length,
-      oauth_providers_configured: allProviders.filter((p) => resolveOAuthProviderCredentials(p).configured).length,
+      oauth_providers_configured: allProviders.filter(
+        (p) => resolveOAuthProviderCredentials(p).configured,
+      ).length,
       connections_active: allConnections.filter((c) => c.status === "active").length,
       connections_needs_reauth: allConnections.filter((c) => c.status === "needs_reauth").length,
       gateways_total: allGateways.length,
       upstreams_total: allUpstreams.length,
       circuits_open: allUpstreams.filter((u) => u.circuitState === "open").length,
       devices_total: allHosts.length,
+      agents_online: allHosts.filter((h) => isAgentOnline(h)).length,
+      active_alerts: activeAlertRows.length,
+      running_jobs: runningJobRows.length,
       gateway_calls_24h: recentGatewayLogs.length,
       firewall_blocks_24h: recentGatewayLogs.filter((l) => l.verdict === "blocked_firewall").length,
       pending_approvals: pendingApprovals.length,
       usage_series: usageSeries,
       plan_distribution: planDistribution,
+      updated_at: new Date().toISOString(),
     };
   }
 
-  listUsers() {
-    const { db } = getDatabase();
-    const userRows = db.select().from(users).orderBy(desc(users.createdAt)).all();
-    const subRows = db.select().from(userSubscriptions).all();
-    const planRows = db.select().from(subscriptionPlans).all();
-    const hostRows = db.select({ userId: hosts.userId }).from(hosts).all();
-    const gwRows = db.select({ userId: mcpGateways.userId }).from(mcpGateways).all();
+  async listUsers() {
+    const { db, tables } = getAsyncDb();
+    const [userRows, subRows, planRows, hostRows, gwRows] = await Promise.all([
+      db.select().from(tables.users).orderBy(desc(tables.users.createdAt)),
+      db.select().from(tables.userSubscriptions),
+      db.select().from(tables.subscriptionPlans),
+      db.select({ userId: tables.hosts.userId }).from(tables.hosts),
+      db.select({ userId: tables.mcpGateways.userId }).from(tables.mcpGateways),
+    ]);
 
     const subMap = new Map(subRows.map((s) => [s.userId, s]));
     const planMap = new Map(planRows.map((p) => [p.id, p]));
@@ -159,7 +203,7 @@ export class AdminService {
     });
   }
 
-  createUser(adminUserId: string, body: Record<string, unknown>) {
+  async createUser(adminUserId: string, body: Record<string, unknown>) {
     const email = String(body.email ?? "").trim().toLowerCase();
     if (!email || !email.includes("@") || email.length > 160) {
       throw new BadRequestException("A valid email address is required");
@@ -173,18 +217,27 @@ export class AdminService {
     if (!VALID_ROLES.has(role)) {
       throw new BadRequestException("role must be user, auditor, admin, or super_admin");
     }
-    const { db } = getDatabase();
-    const existing = db.select({ id: users.id }).from(users).where(eq(users.email, email)).get();
+
+    const { db, tables } = getAsyncDb();
+    const existing = firstRow(
+      await db
+        .select({ id: tables.users.id })
+        .from(tables.users)
+        .where(eq(tables.users.email, email))
+        .limit(1),
+    );
     if (existing) {
       throw new ConflictException(`A user with email "${email}" already exists`);
     }
 
     const planId = String(body.plan_id ?? "plan_free").trim() || "plan_free";
-    const plan = db
-      .select({ id: subscriptionPlans.id })
-      .from(subscriptionPlans)
-      .where(eq(subscriptionPlans.id, planId))
-      .get();
+    const plan = firstRow(
+      await db
+        .select({ id: tables.subscriptionPlans.id })
+        .from(tables.subscriptionPlans)
+        .where(eq(tables.subscriptionPlans.id, planId))
+        .limit(1),
+    );
     if (!plan) {
       throw new BadRequestException("Selected subscription plan not found");
     }
@@ -192,8 +245,9 @@ export class AdminService {
     const id = crypto.randomUUID();
     const now = new Date().toISOString();
     const passwordHash = hashPassword(password);
-    db.insert(users)
-      .values({
+
+    await db.transaction(async (tx) => {
+      await tx.insert(tables.users).values({
         id,
         email,
         name,
@@ -202,13 +256,16 @@ export class AdminService {
         role,
         createdAt: now,
         updatedAt: now,
-      })
-      .run();
-    db.insert(userSubscriptions)
-      .values({ userId: id, planId, status: "active", updatedAt: now })
-      .run();
+      });
+      await tx.insert(tables.userSubscriptions).values({
+        userId: id,
+        planId,
+        status: "active",
+        updatedAt: now,
+      });
+    });
 
-    recordAuditEvent({
+    await recordAuditEvent({
       userId: adminUserId,
       actorType: "user",
       action: "admin.user_created",
@@ -216,12 +273,15 @@ export class AdminService {
       resourceId: id,
       metadata: { email, role, plan_id: planId },
     });
-    return this.listUsers().find((u) => u.id === id);
+    const usersList = await this.listUsers();
+    return usersList.find((u) => u.id === id);
   }
 
-  updateUser(adminUserId: string, targetUserId: string, body: Record<string, unknown>) {
-    const { db } = getDatabase();
-    const target = db.select().from(users).where(eq(users.id, targetUserId)).get();
+  async updateUser(adminUserId: string, targetUserId: string, body: Record<string, unknown>) {
+    const { db, tables } = getAsyncDb();
+    const target = firstRow(
+      await db.select().from(tables.users).where(eq(tables.users.id, targetUserId)).limit(1),
+    );
     if (!target) throw new NotFoundException("User not found");
 
     const now = new Date().toISOString();
@@ -238,26 +298,36 @@ export class AdminService {
       throw new BadRequestException("Cannot suspend your own administrator account");
     }
 
-    db.update(users)
+    await db
+      .update(tables.users)
       .set({ role: nextRole, isActive: nextActive, updatedAt: now })
-      .where(eq(users.id, targetUserId))
-      .run();
+      .where(eq(tables.users.id, targetUserId));
 
     if (body.plan_id !== undefined && body.plan_id !== null && String(body.plan_id).trim()) {
       const planId = String(body.plan_id).trim();
-      const plan = db.select({ id: subscriptionPlans.id }).from(subscriptionPlans).where(eq(subscriptionPlans.id, planId)).get();
+      const plan = firstRow(
+        await db
+          .select({ id: tables.subscriptionPlans.id })
+          .from(tables.subscriptionPlans)
+          .where(eq(tables.subscriptionPlans.id, planId))
+          .limit(1),
+      );
       if (!plan) throw new NotFoundException("Subscription plan not found");
       const status = body.subscription_status ? String(body.subscription_status).trim() : "active";
-      db.insert(userSubscriptions)
+      await db
+        .insert(tables.userSubscriptions)
         .values({ userId: targetUserId, planId, status, updatedAt: now })
         .onConflictDoUpdate({
-          target: userSubscriptions.userId,
+          target: tables.userSubscriptions.userId,
           set: { planId, status, updatedAt: now },
-        })
-        .run();
+        });
     }
 
-    recordAuditEvent({
+    if (body.role !== undefined || body.is_active !== undefined) {
+      await invalidateUserSessionsCache(targetUserId);
+    }
+
+    await recordAuditEvent({
       userId: adminUserId,
       actorType: "user",
       action: "admin.user_updated",
@@ -266,14 +336,16 @@ export class AdminService {
       metadata: { role: nextRole, is_active: nextActive, plan_id: body.plan_id ?? null },
     });
 
-    const updated = this.listUsers().find((u) => u.id === targetUserId);
-    return updated;
+    const usersList = await this.listUsers();
+    return usersList.find((u) => u.id === targetUserId);
   }
 
-  listPlans() {
-    const { db } = getDatabase();
-    const plans = db.select().from(subscriptionPlans).all();
-    const subs = db.select().from(userSubscriptions).all();
+  async listPlans() {
+    const { db, tables } = getAsyncDb();
+    const [plans, subs] = await Promise.all([
+      db.select().from(tables.subscriptionPlans),
+      db.select().from(tables.userSubscriptions),
+    ]);
     const countMap = new Map<string, number>();
     for (const s of subs) {
       if (s.status === "active") countMap.set(s.planId, (countMap.get(s.planId) ?? 0) + 1);
@@ -296,17 +368,19 @@ export class AdminService {
     }));
   }
 
-  createPlan(adminUserId: string, body: Record<string, unknown>) {
+  async createPlan(adminUserId: string, body: Record<string, unknown>) {
     const name = String(body.name ?? "").trim().slice(0, 60);
     if (!name) throw new BadRequestException("Plan name is required");
     const slug = buildMarketplaceSlug(name, body.slug ? String(body.slug) : undefined);
 
-    const { db } = getDatabase();
-    const conflict = db
-      .select({ id: subscriptionPlans.id })
-      .from(subscriptionPlans)
-      .where(eq(subscriptionPlans.slug, slug))
-      .get();
+    const { db, tables } = getAsyncDb();
+    const conflict = firstRow(
+      await db
+        .select({ id: tables.subscriptionPlans.id })
+        .from(tables.subscriptionPlans)
+        .where(eq(tables.subscriptionPlans.slug, slug))
+        .limit(1),
+    );
     if (conflict) throw new ConflictException(`Plan slug "${slug}" already exists`);
 
     const id = `plan_${crypto.randomBytes(4).toString("hex")}`;
@@ -326,8 +400,8 @@ export class AdminService {
       updatedAt: now,
     };
 
-    db.insert(subscriptionPlans).values(record).run();
-    recordAuditEvent({
+    await db.insert(tables.subscriptionPlans).values(record);
+    await recordAuditEvent({
       userId: adminUserId,
       actorType: "user",
       action: "admin.plan_created",
@@ -335,16 +409,24 @@ export class AdminService {
       resourceId: id,
       metadata: { name, slug },
     });
-    return this.listPlans().find((p) => p.id === id);
+    const plans = await this.listPlans();
+    return plans.find((p) => p.id === id);
   }
 
-  updatePlan(adminUserId: string, planId: string, body: Record<string, unknown>) {
-    const { db } = getDatabase();
-    const existing = db.select().from(subscriptionPlans).where(eq(subscriptionPlans.id, planId)).get();
+  async updatePlan(adminUserId: string, planId: string, body: Record<string, unknown>) {
+    const { db, tables } = getAsyncDb();
+    const existing = firstRow(
+      await db
+        .select()
+        .from(tables.subscriptionPlans)
+        .where(eq(tables.subscriptionPlans.id, planId))
+        .limit(1),
+    );
     if (!existing) throw new NotFoundException("Subscription plan not found");
 
     const now = new Date().toISOString();
-    db.update(subscriptionPlans)
+    await db
+      .update(tables.subscriptionPlans)
       .set({
         name: body.name !== undefined ? String(body.name).trim().slice(0, 60) || existing.name : existing.name,
         description:
@@ -374,30 +456,39 @@ export class AdminService {
         isActive: body.is_active !== undefined ? Boolean(body.is_active) : existing.isActive,
         updatedAt: now,
       })
-      .where(eq(subscriptionPlans.id, planId))
-      .run();
+      .where(eq(tables.subscriptionPlans.id, planId));
 
-    recordAuditEvent({
+    await recordAuditEvent({
       userId: adminUserId,
       actorType: "user",
       action: "admin.plan_updated",
       resourceType: "subscription_plan",
       resourceId: planId,
     });
-    return this.listPlans().find((p) => p.id === planId);
+    const plans = await this.listPlans();
+    return plans.find((p) => p.id === planId);
   }
 
-  deletePlan(adminUserId: string, planId: string) {
-    const { db } = getDatabase();
-    const existing = db.select().from(subscriptionPlans).where(eq(subscriptionPlans.id, planId)).get();
+  async deletePlan(adminUserId: string, planId: string) {
+    const { db, tables } = getAsyncDb();
+    const existing = firstRow(
+      await db
+        .select()
+        .from(tables.subscriptionPlans)
+        .where(eq(tables.subscriptionPlans.id, planId))
+        .limit(1),
+    );
     if (!existing) throw new NotFoundException("Subscription plan not found");
 
-    const subs = db.select({ userId: userSubscriptions.userId }).from(userSubscriptions).where(eq(userSubscriptions.planId, planId)).all();
+    const subs = await db
+      .select({ userId: tables.userSubscriptions.userId })
+      .from(tables.userSubscriptions)
+      .where(eq(tables.userSubscriptions.planId, planId));
     if (subs.length > 0) {
       throw new ConflictException(`Cannot delete plan with ${subs.length} assigned user(s); reassign them first`);
     }
-    db.delete(subscriptionPlans).where(eq(subscriptionPlans.id, planId)).run();
-    recordAuditEvent({
+    await db.delete(tables.subscriptionPlans).where(eq(tables.subscriptionPlans.id, planId));
+    await recordAuditEvent({
       userId: adminUserId,
       actorType: "user",
       action: "admin.plan_deleted",
@@ -407,13 +498,12 @@ export class AdminService {
     return { deleted: true, id: planId };
   }
 
-  listMarketplaceApps() {
-    const { db } = getDatabase();
-    const rows = db
+  async listMarketplaceApps() {
+    const { db, tables } = getAsyncDb();
+    const rows = await db
       .select()
-      .from(appMarketplaceItems)
-      .orderBy(desc(appMarketplaceItems.createdAt))
-      .all();
+      .from(tables.appMarketplaceItems)
+      .orderBy(desc(tables.appMarketplaceItems.createdAt));
     return rows.map((item) => ({
       id: item.id,
       name: item.name,
@@ -433,7 +523,7 @@ export class AdminService {
     }));
   }
 
-  createMarketplaceApp(adminUserId: string, body: Record<string, unknown>) {
+  async createMarketplaceApp(adminUserId: string, body: Record<string, unknown>) {
     const appType = normalizeMarketplaceAppType(body.app_type);
     const authType = normalizeMarketplaceAuthType(body.auth_type ?? "api_key");
     let name = String(body.name ?? "").trim().slice(0, 80);
@@ -459,37 +549,41 @@ export class AdminService {
     }
 
     const baseSlug = buildMarketplaceSlug(name, body.slug ? String(body.slug) : undefined);
-    const { db } = getDatabase();
-    const conflict = db.select({ id: appMarketplaceItems.id }).from(appMarketplaceItems).where(eq(appMarketplaceItems.slug, baseSlug)).get();
+    const { db, tables } = getAsyncDb();
+    const conflict = firstRow(
+      await db
+        .select({ id: tables.appMarketplaceItems.id })
+        .from(tables.appMarketplaceItems)
+        .where(eq(tables.appMarketplaceItems.slug, baseSlug))
+        .limit(1),
+    );
     const slug = conflict ? `${baseSlug}-${crypto.randomBytes(2).toString("hex")}` : baseSlug;
 
     const id = crypto.randomUUID();
     const now = new Date().toISOString();
-    db.insert(appMarketplaceItems)
-      .values({
-        id,
-        publisherId: adminUserId,
-        name,
-        slug,
-        category: String(body.category ?? "developer_tools").trim().slice(0, 50) || "developer_tools",
-        appType,
-        description,
-        manifestUrl: appType === "mcp" ? `${endpointUrl.replace(/\/+$/, "")}/.well-known/mcp.json` : "",
-        endpointUrl,
-        authType,
-        authHeaderName: String(body.auth_header_name ?? "").trim().slice(0, 64),
-        capabilities: appType === "openapi" ? ["tools", "openapi"] : ["tools", "resources"],
-        discoveredTools: discoveredTools as never,
-        openapiSpecJson,
-        verified: body.verified !== false,
-        isPublic: body.is_public !== false,
-        downloadsCount: 0,
-        createdAt: now,
-        updatedAt: now,
-      })
-      .run();
+    await db.insert(tables.appMarketplaceItems).values({
+      id,
+      publisherId: adminUserId,
+      name,
+      slug,
+      category: String(body.category ?? "developer_tools").trim().slice(0, 50) || "developer_tools",
+      appType,
+      description,
+      manifestUrl: appType === "mcp" ? `${endpointUrl.replace(/\/+$/, "")}/.well-known/mcp.json` : "",
+      endpointUrl,
+      authType,
+      authHeaderName: String(body.auth_header_name ?? "").trim().slice(0, 64),
+      capabilities: appType === "openapi" ? ["tools", "openapi"] : ["tools", "resources"],
+      discoveredTools: discoveredTools as never,
+      openapiSpecJson,
+      verified: body.verified !== false,
+      isPublic: body.is_public !== false,
+      downloadsCount: 0,
+      createdAt: now,
+      updatedAt: now,
+    });
 
-    recordAuditEvent({
+    await recordAuditEvent({
       userId: adminUserId,
       actorType: "user",
       action: "admin.marketplace_created",
@@ -498,16 +592,24 @@ export class AdminService {
       metadata: { name, slug, app_type: appType, auth_type: authType },
     });
 
-    return this.listMarketplaceApps().find((a) => a.id === id);
+    const apps = await this.listMarketplaceApps();
+    return apps.find((a) => a.id === id);
   }
 
-  updateMarketplaceApp(adminUserId: string, appId: string, body: Record<string, unknown>) {
-    const { db } = getDatabase();
-    const existing = db.select().from(appMarketplaceItems).where(eq(appMarketplaceItems.id, appId)).get();
+  async updateMarketplaceApp(adminUserId: string, appId: string, body: Record<string, unknown>) {
+    const { db, tables } = getAsyncDb();
+    const existing = firstRow(
+      await db
+        .select()
+        .from(tables.appMarketplaceItems)
+        .where(eq(tables.appMarketplaceItems.id, appId))
+        .limit(1),
+    );
     if (!existing) throw new NotFoundException("Marketplace app not found");
 
     const now = new Date().toISOString();
-    db.update(appMarketplaceItems)
+    await db
+      .update(tables.appMarketplaceItems)
       .set({
         name: body.name !== undefined ? String(body.name).trim().slice(0, 80) || existing.name : existing.name,
         description:
@@ -518,10 +620,9 @@ export class AdminService {
         isPublic: body.is_public !== undefined ? Boolean(body.is_public) : existing.isPublic,
         updatedAt: now,
       })
-      .where(eq(appMarketplaceItems.id, appId))
-      .run();
+      .where(eq(tables.appMarketplaceItems.id, appId));
 
-    recordAuditEvent({
+    await recordAuditEvent({
       userId: adminUserId,
       actorType: "user",
       action: "admin.marketplace_updated",
@@ -530,15 +631,22 @@ export class AdminService {
       metadata: { verified: body.verified, is_public: body.is_public },
     });
 
-    return this.listMarketplaceApps().find((a) => a.id === appId);
+    const apps = await this.listMarketplaceApps();
+    return apps.find((a) => a.id === appId);
   }
 
-  deleteMarketplaceApp(adminUserId: string, appId: string) {
-    const { db } = getDatabase();
-    const existing = db.select().from(appMarketplaceItems).where(eq(appMarketplaceItems.id, appId)).get();
+  async deleteMarketplaceApp(adminUserId: string, appId: string) {
+    const { db, tables } = getAsyncDb();
+    const existing = firstRow(
+      await db
+        .select()
+        .from(tables.appMarketplaceItems)
+        .where(eq(tables.appMarketplaceItems.id, appId))
+        .limit(1),
+    );
     if (!existing) throw new NotFoundException("Marketplace app not found");
-    db.delete(appMarketplaceItems).where(eq(appMarketplaceItems.id, appId)).run();
-    recordAuditEvent({
+    await db.delete(tables.appMarketplaceItems).where(eq(tables.appMarketplaceItems.id, appId));
+    await recordAuditEvent({
       userId: adminUserId,
       actorType: "user",
       action: "admin.marketplace_deleted",
@@ -549,10 +657,18 @@ export class AdminService {
     return { deleted: true, id: appId };
   }
 
-  listGateways() {
-    const { db } = getDatabase();
-    const gwRows = db.select().from(mcpGateways).orderBy(desc(mcpGateways.createdAt)).all();
-    const ownerRows = db.select({ id: users.id, email: users.email, name: users.name }).from(users).all();
+  async listGateways() {
+    const { db, tables } = getAsyncDb();
+    const [gwRows, ownerRows] = await Promise.all([
+      db.select().from(tables.mcpGateways).orderBy(desc(tables.mcpGateways.createdAt)),
+      db
+        .select({
+          id: tables.users.id,
+          email: tables.users.email,
+          name: tables.users.name,
+        })
+        .from(tables.users),
+    ]);
     const ownerMap = new Map(ownerRows.map((o) => [o.id, o]));
     return gwRows.map((g) => ({
       id: g.id,
@@ -567,10 +683,12 @@ export class AdminService {
     }));
   }
 
-  listAuditEvents() {
-    const { db } = getDatabase();
-    const events = db.select().from(auditEvents).orderBy(desc(auditEvents.id)).limit(80).all();
-    const userRows = db.select({ id: users.id, email: users.email }).from(users).all();
+  async listAuditEvents() {
+    const { db, tables } = getAsyncDb();
+    const [events, userRows] = await Promise.all([
+      db.select().from(tables.auditEvents).orderBy(desc(tables.auditEvents.id)).limit(80),
+      db.select({ id: tables.users.id, email: tables.users.email }).from(tables.users),
+    ]);
     const userMap = new Map(userRows.map((u) => [u.id, u.email]));
     return events.map((ev) => ({
       id: ev.id,
@@ -584,15 +702,19 @@ export class AdminService {
     }));
   }
 
-  listOAuthProviders() {
-    const { db } = getDatabase();
-    const apps = db.select().from(appMarketplaceItems).all();
+  async listOAuthProviders() {
+    const { db, tables } = getAsyncDb();
+    const [apps, providers, conns] = await Promise.all([
+      db.select().from(tables.appMarketplaceItems),
+      db.select().from(tables.marketplaceOauthProviders),
+      db
+        .select({
+          appId: tables.appConnections.appId,
+          status: tables.appConnections.status,
+        })
+        .from(tables.appConnections),
+    ]);
     const appMap = new Map(apps.map((a) => [a.id, a]));
-    const providers = db.select().from(marketplaceOauthProviders).all();
-    const conns = db
-      .select({ appId: appConnections.appId, status: appConnections.status })
-      .from(appConnections)
-      .all();
 
     const activeCount = new Map<string, number>();
     const reauthCount = new Map<string, number>();
@@ -632,18 +754,26 @@ export class AdminService {
     });
   }
 
-  upsertOAuthProvider(adminUserId: string, appId: string, body: Record<string, unknown>) {
-    const { db } = getDatabase();
-    const app = db.select().from(appMarketplaceItems).where(eq(appMarketplaceItems.id, appId)).get();
+  async upsertOAuthProvider(adminUserId: string, appId: string, body: Record<string, unknown>) {
+    const { db, tables } = getAsyncDb();
+    const app = firstRow(
+      await db
+        .select()
+        .from(tables.appMarketplaceItems)
+        .where(eq(tables.appMarketplaceItems.id, appId))
+        .limit(1),
+    );
     if (!app) {
       throw new NotFoundException("Marketplace app not found");
     }
 
-    const existing = db
-      .select()
-      .from(marketplaceOauthProviders)
-      .where(eq(marketplaceOauthProviders.appId, appId))
-      .get();
+    const existing = firstRow(
+      await db
+        .select()
+        .from(tables.marketplaceOauthProviders)
+        .where(eq(tables.marketplaceOauthProviders.appId, appId))
+        .limit(1),
+    );
 
     const authorizeUrlRaw =
       body.authorize_url !== undefined ? String(body.authorize_url) : existing?.authorizeUrl ?? "";
@@ -687,11 +817,12 @@ export class AdminService {
       }
     }
 
-    const providerKey = String(body.provider_key ?? existing?.providerKey ?? app.slug)
-      .trim()
-      .toLowerCase()
-      .replace(/[^a-z0-9_-]+/g, "")
-      .slice(0, 40) || "custom";
+    const providerKey =
+      String(body.provider_key ?? existing?.providerKey ?? app.slug)
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]+/g, "")
+        .slice(0, 40) || "custom";
     const providerKind = normalizeProviderKind(body.provider_kind ?? existing?.providerKind ?? "oauth2");
     const envPrefix = String(body.env_prefix ?? existing?.envPrefix ?? "")
       .trim()
@@ -712,28 +843,28 @@ export class AdminService {
     const enabled = body.enabled !== undefined ? Boolean(body.enabled) : existing?.enabled ?? true;
     const now = new Date().toISOString();
 
-    if (existing) {
-      db.update(marketplaceOauthProviders)
-        .set({
-          providerKey,
-          providerKind,
-          authorizeUrl,
-          tokenUrl,
-          revokeUrl,
-          userinfoUrl,
-          clientId,
-          clientSecretCiphertext,
-          envPrefix,
-          defaultScopes,
-          usePkce,
-          enabled,
-          updatedAt: now,
-        })
-        .where(eq(marketplaceOauthProviders.id, existing.id))
-        .run();
-    } else {
-      db.insert(marketplaceOauthProviders)
-        .values({
+    await db.transaction(async (tx) => {
+      if (existing) {
+        await tx
+          .update(tables.marketplaceOauthProviders)
+          .set({
+            providerKey,
+            providerKind,
+            authorizeUrl,
+            tokenUrl,
+            revokeUrl,
+            userinfoUrl,
+            clientId,
+            clientSecretCiphertext,
+            envPrefix,
+            defaultScopes,
+            usePkce,
+            enabled,
+            updatedAt: now,
+          })
+          .where(eq(tables.marketplaceOauthProviders.id, existing.id));
+      } else {
+        await tx.insert(tables.marketplaceOauthProviders).values({
           id: `oauthp_${crypto.randomBytes(6).toString("hex")}`,
           appId,
           providerKey,
@@ -750,23 +881,23 @@ export class AdminService {
           enabled,
           createdAt: now,
           updatedAt: now,
+        });
+      }
+
+      // Ensure the Marketplace app reflects official managed_oauth mode
+      await tx
+        .update(tables.appMarketplaceItems)
+        .set({
+          sourceType: "official",
+          authMode: "managed_oauth",
+          authType: "oauth2",
+          requestedScopes: defaultScopes,
+          updatedAt: now,
         })
-        .run();
-    }
+        .where(eq(tables.appMarketplaceItems.id, appId));
+    });
 
-    // Ensure the Marketplace app reflects official managed_oauth mode
-    db.update(appMarketplaceItems)
-      .set({
-        sourceType: "official",
-        authMode: "managed_oauth",
-        authType: "oauth2",
-        requestedScopes: defaultScopes,
-        updatedAt: now,
-      })
-      .where(eq(appMarketplaceItems.id, appId))
-      .run();
-
-    recordAuditEvent({
+    await recordAuditEvent({
       userId: adminUserId,
       actorType: "user",
       action: "admin.oauth_provider_updated",
@@ -780,26 +911,29 @@ export class AdminService {
       },
     });
 
-    return this.listOAuthProviders().find((p) => p.app_id === appId);
+    const providers = await this.listOAuthProviders();
+    return providers.find((p) => p.app_id === appId);
   }
 
-  resetOAuthProviderSecret(adminUserId: string, appId: string) {
-    const { db } = getDatabase();
-    const existing = db
-      .select()
-      .from(marketplaceOauthProviders)
-      .where(eq(marketplaceOauthProviders.appId, appId))
-      .get();
+  async resetOAuthProviderSecret(adminUserId: string, appId: string) {
+    const { db, tables } = getAsyncDb();
+    const existing = firstRow(
+      await db
+        .select()
+        .from(tables.marketplaceOauthProviders)
+        .where(eq(tables.marketplaceOauthProviders.appId, appId))
+        .limit(1),
+    );
     if (!existing) {
       throw new NotFoundException("OAuth provider not found");
     }
     const now = new Date().toISOString();
-    db.update(marketplaceOauthProviders)
+    await db
+      .update(tables.marketplaceOauthProviders)
       .set({ clientSecretCiphertext: "", updatedAt: now })
-      .where(eq(marketplaceOauthProviders.id, existing.id))
-      .run();
+      .where(eq(tables.marketplaceOauthProviders.id, existing.id));
 
-    recordAuditEvent({
+    await recordAuditEvent({
       userId: adminUserId,
       actorType: "user",
       action: "admin.oauth_provider_secret_reset",
@@ -807,15 +941,34 @@ export class AdminService {
       resourceId: appId,
     });
 
-    return this.listOAuthProviders().find((p) => p.app_id === appId);
+    const providers = await this.listOAuthProviders();
+    return providers.find((p) => p.app_id === appId);
   }
 
-  listOAuthConnections() {
-    const { db } = getDatabase();
-    const conns = db.select().from(appConnections).orderBy(desc(appConnections.updatedAt)).all();
-    const userRows = db.select({ id: users.id, email: users.email, name: users.name }).from(users).all();
-    const appRows = db.select({ id: appMarketplaceItems.id, name: appMarketplaceItems.name }).from(appMarketplaceItems).all();
-    const provRows = db.select({ appId: marketplaceOauthProviders.appId, providerKey: marketplaceOauthProviders.providerKey }).from(marketplaceOauthProviders).all();
+  async listOAuthConnections() {
+    const { db, tables } = getAsyncDb();
+    const [conns, userRows, appRows, provRows] = await Promise.all([
+      db.select().from(tables.appConnections).orderBy(desc(tables.appConnections.updatedAt)),
+      db
+        .select({
+          id: tables.users.id,
+          email: tables.users.email,
+          name: tables.users.name,
+        })
+        .from(tables.users),
+      db
+        .select({
+          id: tables.appMarketplaceItems.id,
+          name: tables.appMarketplaceItems.name,
+        })
+        .from(tables.appMarketplaceItems),
+      db
+        .select({
+          appId: tables.marketplaceOauthProviders.appId,
+          providerKey: tables.marketplaceOauthProviders.providerKey,
+        })
+        .from(tables.marketplaceOauthProviders),
+    ]);
 
     const userMap = new Map(userRows.map((u) => [u.id, u]));
     const appMap = new Map(appRows.map((a) => [a.id, a]));
@@ -838,27 +991,31 @@ export class AdminService {
     }));
   }
 
-  forceDisconnectOAuthConnection(adminUserId: string, connectionId: string) {
-    const { db } = getDatabase();
-    const conn = db
-      .select()
-      .from(appConnections)
-      .where(eq(appConnections.id, connectionId))
-      .get();
+  async forceDisconnectOAuthConnection(adminUserId: string, connectionId: string) {
+    const { db, tables } = getAsyncDb();
+    const conn = firstRow(
+      await db
+        .select()
+        .from(tables.appConnections)
+        .where(eq(tables.appConnections.id, connectionId))
+        .limit(1),
+    );
     if (!conn) {
       throw new NotFoundException("OAuth connection not found");
     }
 
     const now = new Date().toISOString();
-    // Unbind any install referencing this connection so gateway stops injecting revoked tokens
-    db.update(appMarketplaceInstalls)
-      .set({ connectionId: null, status: "installed" })
-      .where(eq(appMarketplaceInstalls.connectionId, connectionId))
-      .run();
+    await db.transaction(async (tx) => {
+      // Unbind any install referencing this connection so gateway stops injecting revoked tokens
+      await tx
+        .update(tables.appMarketplaceInstalls)
+        .set({ connectionId: null, status: "installed" })
+        .where(eq(tables.appMarketplaceInstalls.connectionId, connectionId));
 
-    db.delete(appConnections).where(eq(appConnections.id, connectionId)).run();
+      await tx.delete(tables.appConnections).where(eq(tables.appConnections.id, connectionId));
+    });
 
-    recordAuditEvent({
+    await recordAuditEvent({
       userId: adminUserId,
       actorType: "user",
       action: "admin.oauth_connection_revoked",
@@ -872,5 +1029,13 @@ export class AdminService {
       },
     });
     return { deleted: true, id: connectionId };
+  }
+
+  async getSystemStatus() {
+    const databaseHealth = await pingActiveDatabase();
+    return collectSystemStatus({
+      databaseHealth,
+      redisUrl: process.env.REDIS_URL,
+    });
   }
 }

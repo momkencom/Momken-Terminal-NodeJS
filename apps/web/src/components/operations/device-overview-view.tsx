@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   AlertTriangle,
@@ -168,6 +168,55 @@ export function DeviceOverviewView() {
   useEffect(() => {
     void Promise.resolve().then(refresh);
   }, [refresh]);
+
+  const hostIdRef = useRef(hostID);
+  const alertRefreshTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    hostIdRef.current = hostID;
+  }, [hostID]);
+
+  useEffect(() => {
+    if (typeof EventSource === "undefined") return;
+    const source = new EventSource("/api/v1/events/stream", {
+      withCredentials: true,
+    });
+
+    const onAlertUpdated = (event: MessageEvent<string>) => {
+      const currentHost = hostIdRef.current;
+      if (!currentHost) return;
+      try {
+        const parsed = JSON.parse(event.data) as { hostId?: string };
+        if (parsed.hostId && parsed.hostId !== currentHost) return;
+      } catch {
+        // Refresh anyway on unparseable payload
+      }
+      if (alertRefreshTimerRef.current !== null) return;
+      alertRefreshTimerRef.current = window.setTimeout(() => {
+        alertRefreshTimerRef.current = null;
+        const target = hostIdRef.current;
+        if (!target) return;
+        fetch(`/api/v1/hosts/${encodeURIComponent(target)}/alerts`, { cache: "no-store" })
+          .then(async (res) => (res.ok ? ((await res.json()) as AlertRow[]) : null))
+          .then((rows) => {
+            if (Array.isArray(rows) && hostIdRef.current === target) {
+              setAlerts(rows);
+            }
+          })
+          .catch(() => {});
+      }, 200);
+    };
+
+    source.addEventListener("alert.updated", onAlertUpdated as EventListener);
+    return () => {
+      source.removeEventListener("alert.updated", onAlertUpdated as EventListener);
+      source.close();
+      if (alertRefreshTimerRef.current !== null) {
+        window.clearTimeout(alertRefreshTimerRef.current);
+        alertRefreshTimerRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!hostID || telemetryPaused) return;
@@ -353,7 +402,7 @@ export function DeviceOverviewView() {
             ].map((item) => {
               const Icon = item.icon;
               return (
-                <Card key={item.label} className="shadow-none">
+                <Card key={item.label} className="rounded-2xl border-border bg-card shadow-none">
                   <CardHeader className="flex-row items-center justify-between pb-2">
                     <CardDescription>{item.label}</CardDescription>
                     <Icon className="size-4 text-muted-foreground" />
@@ -382,7 +431,7 @@ export function DeviceOverviewView() {
             formatBytes={formatBytesCompact}
           />
 
-          <Card className="shadow-none">
+          <Card className="rounded-2xl border-border bg-card shadow-none">
             <CardHeader>
               <CardTitle>{snapshot.metrics.hostname}</CardTitle>
               <CardDescription>
@@ -396,7 +445,10 @@ export function DeviceOverviewView() {
               </div>
               <div>
                 <p className="text-xs text-muted-foreground">{ar ? "حالة الاتصال" : "Status"}</p>
-                <p className="font-semibold text-emerald-600 dark:text-emerald-400">{ar ? "نشط ومتصل" : "Online & Healthy"}</p>
+                <p className="inline-flex items-center gap-1.5 font-semibold text-[#10a37f]">
+                  <span className="size-1.5 rounded-full bg-[#10a37f]" aria-hidden="true" />
+                  {ar ? "نشط ومتصل" : "Online & Healthy"}
+                </p>
               </div>
               <div>
                 <p className="text-xs text-muted-foreground">{ar ? "مدة التشغيل" : "Uptime"}</p>
@@ -428,7 +480,7 @@ export function DeviceOverviewView() {
                   key={mod.id}
                   href={workspaceRouteBySection[mod.id]}
                   onClick={() => setPreferredDeviceHost(hostID)}
-                  className="group flex items-start gap-3 rounded-xl border border-border bg-card p-3.5 transition-colors hover:bg-muted/40"
+                  className="group flex items-start gap-3 rounded-2xl border border-border bg-card p-3.5 transition-colors hover:bg-muted/40"
                 >
                   <span className="grid size-8 shrink-0 place-items-center rounded-lg border border-border bg-background">
                     <Icon className="size-4 text-muted-foreground" />

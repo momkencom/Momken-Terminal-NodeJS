@@ -22,25 +22,9 @@ import {
   UnauthorizedException,
 } from "@nestjs/common";
 import { and, asc, desc, eq, gt, inArray, isNull, lte, or } from "drizzle-orm";
-import { getDatabase } from "../db";
+import { firstRow, getAsyncDb } from "../db";
+import { readAppConfig, resolvePublicOrigin } from "../common/app-config";
 import {
-  auditEvents,
-  agentEnrollments,
-  ephemeralDownloadLinks,
-  hosts,
-  localMcpServerRuntime,
-  localMcpServers,
-  localMcpServerTools,
-  mcpApprovals,
-  mcpTokenHosts,
-  mcpTokens,
-  remoteJobs,
-  resourceAlertEvents,
-  terminalSessions,
-  agentTerminalIo,
-} from "../db/schema";
-import {
-  requestOrigin,
   resolveSessionUser,
 } from "../common/auth.guard";
 import { randomToken, safeEqualStrings, sha256Hex } from "../common/crypto";
@@ -62,6 +46,8 @@ import {
 } from "../terminal-engine/host-loader";
 import { AgentsService } from "./agents.service";
 import { runLocalStdioMcpRpc } from "./local-mcp.controller";
+import { emitJobUpdatedEvent } from "./live-events.service";
+import { AsyncDrizzleMcpPlatformDataSource } from "./mcp-drizzle-datasource";
 import {
   METRICS_COMMAND,
   MonitoringService,
@@ -74,7 +60,6 @@ import {
   ENHANCED_MCP_RESOURCES,
   readEnhancedResource,
   renderEnhancedPrompt,
-  SqliteMcpPlatformDataSource,
   type McpCallerContext,
 } from "../../../mcp-server/dist/index";
 
@@ -118,15 +103,15 @@ interface McpToolRuntime {
   origin: string;
   requireScope: (scope: "read" | "write" | "exec") => void;
   checkPath: (targetPath: string) => void;
-  loadHost: (hostId: string) => RuntimeHostConfig;
+  loadHost: (hostId: string) => Promise<RuntimeHostConfig>;
   authorizeMutation: (
     tool: string,
     hostId: string | null,
     approvalId: string | undefined,
     payload: unknown,
     summary: Record<string, unknown>,
-  ) => void;
-  audit: (tool: string, hostId: string | null, metadata: Record<string, unknown>) => void;
+  ) => Promise<void>;
+  audit: (tool: string, hostId: string | null, metadata: Record<string, unknown>) => Promise<void>;
 }
 
 interface ActiveMcpJob {
@@ -162,22 +147,24 @@ function approvalPayloadHash(tool: string, hostId: string | null, payload: unkno
   );
 }
 
-function checkMcpHostAllowed(auth: McpAuthContext, hostId: string): boolean {
+async function checkMcpHostAllowed(auth: McpAuthContext, hostId: string): Promise<boolean> {
   if (!auth.hostRestrictionsEnabled) return true;
   if (!hostId) return false;
-  const { db } = getDatabase();
-  const row = db
-    .select({ tokenId: mcpTokenHosts.tokenId })
-    .from(mcpTokenHosts)
-    .innerJoin(hosts, eq(hosts.id, mcpTokenHosts.hostId))
-    .where(
-      and(
-        eq(mcpTokenHosts.tokenId, auth.tokenId),
-        eq(mcpTokenHosts.hostId, hostId),
-        eq(hosts.userId, auth.userId),
-      ),
-    )
-    .get();
+  const { db, tables } = getAsyncDb();
+  const row = firstRow(
+    await db
+      .select({ tokenId: tables.mcpTokenHosts.tokenId })
+      .from(tables.mcpTokenHosts)
+      .innerJoin(tables.hosts, eq(tables.hosts.id, tables.mcpTokenHosts.hostId))
+      .where(
+        and(
+          eq(tables.mcpTokenHosts.tokenId, auth.tokenId),
+          eq(tables.mcpTokenHosts.hostId, hostId),
+          eq(tables.hosts.userId, auth.userId),
+        ),
+      )
+      .limit(1),
+  );
   return Boolean(row);
 }
 
@@ -185,15 +172,15 @@ function hasScope(scopes: string[], required: string): boolean {
   return scopes.includes(required);
 }
 
-function requireAdminUserId(req: Request): string {
-  const sessionUser = resolveSessionUser(req);
+async function requireAdminUserId(req: Request): Promise<string> {
+  const sessionUser = await resolveSessionUser(req);
   if (sessionUser) return sessionUser.id;
 
   const adminKey = process.env.MCP_ADMIN_KEY?.trim() || "";
   const supplied = String(req.headers["x-momken-admin-key"] ?? "");
   if (adminKey.length >= 32 && supplied && safeEqualStrings(supplied, adminKey)) {
-    const { db } = getDatabase();
-    const first = db.select().from(hosts).limit(1).get();
+    const { db, tables } = getAsyncDb();
+    const first = firstRow(await db.select().from(tables.hosts).limit(1));
     if (first) return first.userId;
   }
   throw new UnauthorizedException("Authentication required for MCP administration");
@@ -219,36 +206,35 @@ export class McpController {
   // ---------------- Web Admin Endpoints (/api/v1/mcp/*) ----------------
 
   @Get("api/v1/mcp/tokens")
-  listTokens(@Req() req: Request) {
-    const userId = requireAdminUserId(req);
-    const { db } = getDatabase();
-    return db
+  async listTokens(@Req() req: Request) {
+    const userId = await requireAdminUserId(req);
+    const { db, tables } = getAsyncDb();
+    const rows = await db
       .select({
-        id: mcpTokens.id,
-        name: mcpTokens.name,
-        scopes: mcpTokens.scopes,
-        created_at: mcpTokens.createdAt,
-        last_used_at: mcpTokens.lastUsedAt,
-        revoked_at: mcpTokens.revokedAt,
+        id: tables.mcpTokens.id,
+        name: tables.mcpTokens.name,
+        scopes: tables.mcpTokens.scopes,
+        created_at: tables.mcpTokens.createdAt,
+        last_used_at: tables.mcpTokens.lastUsedAt,
+        revoked_at: tables.mcpTokens.revokedAt,
       })
-      .from(mcpTokens)
-      .where(eq(mcpTokens.userId, userId))
-      .orderBy(desc(mcpTokens.createdAt))
-      .all()
-      .map((r) => ({
-        id: r.id,
-        name: r.name,
-        scopes: r.scopes,
-        created_at: r.created_at,
-        last_used_at: r.last_used_at ?? undefined,
-        revoked_at: r.revoked_at ?? undefined,
-      }));
+      .from(tables.mcpTokens)
+      .where(eq(tables.mcpTokens.userId, userId))
+      .orderBy(desc(tables.mcpTokens.createdAt));
+    return rows.map((r) => ({
+      id: r.id,
+      name: r.name,
+      scopes: r.scopes,
+      created_at: r.created_at,
+      last_used_at: r.last_used_at ?? undefined,
+      revoked_at: r.revoked_at ?? undefined,
+    }));
   }
 
   @Post("api/v1/mcp/tokens")
   @HttpCode(201)
-  createToken(@Req() req: Request, @Body() body: Record<string, unknown>) {
-    const userId = requireAdminUserId(req);
+  async createToken(@Req() req: Request, @Body() body: Record<string, unknown>) {
+    const userId = await requireAdminUserId(req);
     const name = String(body?.name ?? "").trim();
     if (name.length < 1 || name.length > 80) {
       throw new BadRequestException("token name must be 1 to 80 characters");
@@ -274,15 +260,14 @@ export class McpController {
       throw new BadRequestException("a token can be assigned to at most 100 hosts");
     }
 
-    const { db, sqlite } = getDatabase();
+    const { db, tables } = getAsyncDb();
     if (hostIds.length === 0) {
-      hostIds = db
-        .select({ id: hosts.id })
-        .from(hosts)
-        .where(eq(hosts.userId, userId))
-        .orderBy(asc(hosts.name))
-        .all()
-        .map((h) => h.id);
+      const ownedHosts = await db
+        .select({ id: tables.hosts.id })
+        .from(tables.hosts)
+        .where(eq(tables.hosts.userId, userId))
+        .orderBy(asc(tables.hosts.name));
+      hostIds = ownedHosts.map((h) => h.id);
     }
 
     const rawToken = randomToken("mcp_", 32);
@@ -290,23 +275,21 @@ export class McpController {
     const id = crypto.randomUUID();
     const now = new Date().toISOString();
 
-    const item = sqlite.transaction(() => {
-      db.insert(mcpTokens)
-        .values({
-          id,
-          userId,
-          name,
-          tokenHash,
-          scopes,
-          hostRestrictionsEnabled: true,
-          pathRestrictionsEnabled: allowedPaths.length > 0,
-          allowedPaths,
-          commandRestrictionsEnabled: allowedCommands.length > 0,
-          allowedCommands,
-          requireApproval: false,
-          createdAt: now,
-        })
-        .run();
+    const item = await db.transaction(async (tx) => {
+      await tx.insert(tables.mcpTokens).values({
+        id,
+        userId,
+        name,
+        tokenHash,
+        scopes,
+        hostRestrictionsEnabled: true,
+        pathRestrictionsEnabled: allowedPaths.length > 0,
+        allowedPaths,
+        commandRestrictionsEnabled: allowedCommands.length > 0,
+        allowedCommands,
+        requireApproval: false,
+        createdAt: now,
+      });
 
       const seen = new Set<string>();
       for (const hid of hostIds) {
@@ -314,15 +297,17 @@ export class McpController {
           throw new BadRequestException("host_ids must contain unique valid host IDs");
         }
         seen.add(hid);
-        const owned = db
-          .select({ id: hosts.id })
-          .from(hosts)
-          .where(and(eq(hosts.id, hid), eq(hosts.userId, userId)))
-          .get();
+        const owned = firstRow(
+          await tx
+            .select({ id: tables.hosts.id })
+            .from(tables.hosts)
+            .where(and(eq(tables.hosts.id, hid), eq(tables.hosts.userId, userId)))
+            .limit(1),
+        );
         if (!owned) {
           throw new BadRequestException("one or more selected hosts are invalid");
         }
-        db.insert(mcpTokenHosts).values({ tokenId: id, hostId: hid }).run();
+        await tx.insert(tables.mcpTokenHosts).values({ tokenId: id, hostId: hid });
       }
 
       return {
@@ -331,9 +316,9 @@ export class McpController {
         scopes,
         created_at: now,
       };
-    })();
+    });
 
-    recordAuditEvent({
+    await recordAuditEvent({
       userId,
       action: "mcp.token.created",
       resourceType: "mcp_token",
@@ -346,115 +331,129 @@ export class McpController {
 
   @Delete("api/v1/mcp/tokens/:id")
   @HttpCode(200)
-  revokeToken(@Param("id") id: string, @Req() req: Request) {
-    const userId = requireAdminUserId(req);
-    const { db } = getDatabase();
+  async revokeToken(@Param("id") id: string, @Req() req: Request) {
+    const userId = await requireAdminUserId(req);
+    const { db, tables } = getAsyncDb();
     const now = new Date().toISOString();
-    const res = db
-      .update(mcpTokens)
+    const updated = await db
+      .update(tables.mcpTokens)
       .set({ revokedAt: now })
-      .where(and(eq(mcpTokens.id, id), eq(mcpTokens.userId, userId), isNull(mcpTokens.revokedAt)))
-      .run();
-    if (res.changes === 0) {
+      .where(
+        and(
+          eq(tables.mcpTokens.id, id),
+          eq(tables.mcpTokens.userId, userId),
+          isNull(tables.mcpTokens.revokedAt),
+        ),
+      )
+      .returning({ id: tables.mcpTokens.id });
+    if (updated.length === 0) {
       throw new NotFoundException("MCP token not found");
     }
     return { status: "revoked" };
   }
 
   @Put("api/v1/mcp/tokens/:id/hosts")
-  updateTokenHosts(
+  async updateTokenHosts(
     @Param("id") id: string,
     @Req() req: Request,
     @Body() body: Record<string, unknown>,
   ) {
-    const userId = requireAdminUserId(req);
+    const userId = await requireAdminUserId(req);
     const hostIds = Array.isArray(body?.host_ids) ? body.host_ids.map(String).filter(Boolean) : [];
     if (hostIds.length > 100) {
       throw new BadRequestException("a token can be assigned to at most 100 hosts");
     }
-    const { db, sqlite } = getDatabase();
-    sqlite.transaction(() => {
-      const res = db
-        .update(mcpTokens)
+    const { db, tables } = getAsyncDb();
+    await db.transaction(async (tx) => {
+      const res = await tx
+        .update(tables.mcpTokens)
         .set({ hostRestrictionsEnabled: true })
-        .where(and(eq(mcpTokens.id, id), eq(mcpTokens.userId, userId), isNull(mcpTokens.revokedAt)))
-        .run();
-      if (res.changes === 0) throw new NotFoundException("MCP token not found");
+        .where(
+          and(
+            eq(tables.mcpTokens.id, id),
+            eq(tables.mcpTokens.userId, userId),
+            isNull(tables.mcpTokens.revokedAt),
+          ),
+        )
+        .returning({ id: tables.mcpTokens.id });
+      if (res.length === 0) throw new NotFoundException("MCP token not found");
 
-      db.delete(mcpTokenHosts).where(eq(mcpTokenHosts.tokenId, id)).run();
+      await tx.delete(tables.mcpTokenHosts).where(eq(tables.mcpTokenHosts.tokenId, id));
       const seen = new Set<string>();
       for (const hid of hostIds) {
         if (seen.has(hid)) throw new BadRequestException("Duplicate host_id");
         seen.add(hid);
-        const owned = db
-          .select({ id: hosts.id })
-          .from(hosts)
-          .where(and(eq(hosts.id, hid), eq(hosts.userId, userId)))
-          .get();
+        const owned = firstRow(
+          await tx
+            .select({ id: tables.hosts.id })
+            .from(tables.hosts)
+            .where(and(eq(tables.hosts.id, hid), eq(tables.hosts.userId, userId)))
+            .limit(1),
+        );
         if (!owned) throw new BadRequestException("Invalid host_id");
-        db.insert(mcpTokenHosts).values({ tokenId: id, hostId: hid }).run();
+        await tx.insert(tables.mcpTokenHosts).values({ tokenId: id, hostId: hid });
       }
-    })();
+    });
 
     return { host_ids: hostIds };
   }
 
   @Get("api/v1/mcp/approvals")
-  listApprovals(@Req() req: Request) {
-    const userId = requireAdminUserId(req);
-    const { db } = getDatabase();
+  async listApprovals(@Req() req: Request) {
+    const userId = await requireAdminUserId(req);
+    const { db, tables } = getAsyncDb();
     const now = new Date().toISOString();
 
-    db.update(mcpApprovals)
+    await db
+      .update(tables.mcpApprovals)
       .set({ status: "expired" })
       .where(
         and(
-          eq(mcpApprovals.userId, userId),
-          eq(mcpApprovals.status, "pending"),
-          lte(mcpApprovals.expiresAt, now),
+          eq(tables.mcpApprovals.userId, userId),
+          eq(tables.mcpApprovals.status, "pending"),
+          lte(tables.mcpApprovals.expiresAt, now),
         ),
-      )
-      .run();
+      );
 
-    return db
+    const rows = await db
       .select({
-        id: mcpApprovals.id,
-        tool: mcpApprovals.tool,
-        status: mcpApprovals.status,
-        requested_at: mcpApprovals.requestedAt,
-        expires_at: mcpApprovals.expiresAt,
-        token_name: mcpTokens.name,
-        host_name: hosts.name,
-        payload_sha256: mcpApprovals.payloadSha256,
-        payload_summary: mcpApprovals.payloadSummary,
+        id: tables.mcpApprovals.id,
+        tool: tables.mcpApprovals.tool,
+        status: tables.mcpApprovals.status,
+        requested_at: tables.mcpApprovals.requestedAt,
+        expires_at: tables.mcpApprovals.expiresAt,
+        token_name: tables.mcpTokens.name,
+        host_name: tables.hosts.name,
+        payload_sha256: tables.mcpApprovals.payloadSha256,
+        payload_summary: tables.mcpApprovals.payloadSummary,
       })
-      .from(mcpApprovals)
-      .innerJoin(mcpTokens, eq(mcpTokens.id, mcpApprovals.tokenId))
-      .leftJoin(hosts, eq(hosts.id, mcpApprovals.hostId))
+      .from(tables.mcpApprovals)
+      .innerJoin(tables.mcpTokens, eq(tables.mcpTokens.id, tables.mcpApprovals.tokenId))
+      .leftJoin(tables.hosts, eq(tables.hosts.id, tables.mcpApprovals.hostId))
       .where(
         and(
-          eq(mcpApprovals.userId, userId),
-          inArray(mcpApprovals.status, ["pending", "approved"]),
-          gt(mcpApprovals.expiresAt, now),
+          eq(tables.mcpApprovals.userId, userId),
+          inArray(tables.mcpApprovals.status, ["pending", "approved"]),
+          gt(tables.mcpApprovals.expiresAt, now),
         ),
       )
-      .orderBy(desc(mcpApprovals.requestedAt))
-      .limit(100)
-      .all()
-      .map((r) => ({
-        ...r,
-        host_name: r.host_name || "Terminal host",
-      }));
+      .orderBy(desc(tables.mcpApprovals.requestedAt))
+      .limit(100);
+
+    return rows.map((r) => ({
+      ...r,
+      host_name: r.host_name || "Terminal host",
+    }));
   }
 
   @Post("api/v1/mcp/approvals/:id")
   @HttpCode(200)
-  decideApproval(
+  async decideApproval(
     @Param("id") id: string,
     @Req() req: Request,
     @Body() body: Record<string, unknown>,
   ) {
-    const userId = requireAdminUserId(req);
+    const userId = await requireAdminUserId(req);
     const decision = String(body?.decision ?? "").trim();
     const note = String(body?.note ?? "").trim();
     if (decision !== "approved" && decision !== "rejected") {
@@ -463,34 +462,34 @@ export class McpController {
     if (note.length > 500) {
       throw new BadRequestException("note must be at most 500 characters");
     }
-    const { db } = getDatabase();
+    const { db, tables } = getAsyncDb();
     const now = new Date().toISOString();
-    db.update(mcpApprovals)
+    await db
+      .update(tables.mcpApprovals)
       .set({ status: "expired" })
       .where(
         and(
-          eq(mcpApprovals.id, id),
-          eq(mcpApprovals.userId, userId),
-          eq(mcpApprovals.status, "pending"),
-          lte(mcpApprovals.expiresAt, now),
+          eq(tables.mcpApprovals.id, id),
+          eq(tables.mcpApprovals.userId, userId),
+          eq(tables.mcpApprovals.status, "pending"),
+          lte(tables.mcpApprovals.expiresAt, now),
         ),
-      )
-      .run();
+      );
 
-    const res = db
-      .update(mcpApprovals)
+    const updated = await db
+      .update(tables.mcpApprovals)
       .set({ status: decision, decidedAt: now, decisionNote: note })
       .where(
         and(
-          eq(mcpApprovals.id, id),
-          eq(mcpApprovals.userId, userId),
-          eq(mcpApprovals.status, "pending"),
-          gt(mcpApprovals.expiresAt, now),
+          eq(tables.mcpApprovals.id, id),
+          eq(tables.mcpApprovals.userId, userId),
+          eq(tables.mcpApprovals.status, "pending"),
+          gt(tables.mcpApprovals.expiresAt, now),
         ),
       )
-      .run();
+      .returning({ id: tables.mcpApprovals.id });
 
-    if (res.changes !== 1) {
+    if (updated.length !== 1) {
       throw new BadRequestException("approval request is expired or already decided");
     }
     return { id, status: decision };
@@ -498,8 +497,8 @@ export class McpController {
 
   // ---------------- Streamable HTTP MCP Endpoint (/mcp) ----------------
 
-  private authenticateBearerMcp(req: Request, res: Response): McpAuthContext | null {
-    const origin = (process.env.MCP_PUBLIC_ORIGIN?.trim() || requestOrigin(req)).replace(/\/+$/, "");
+  private async authenticateBearerMcp(req: Request, res: Response): Promise<McpAuthContext | null> {
+    const origin = resolvePublicOrigin(req);
     const resourceMetadata = `${origin}/.well-known/oauth-protected-resource/mcp`;
 
     const secFetchSite = req.headers["sec-fetch-site"];
@@ -517,19 +516,21 @@ export class McpController {
     }
 
     const tokenHash = sha256Hex(parts[1]);
-    const { db } = getDatabase();
+    const { db, tables } = getAsyncDb();
     const now = new Date().toISOString();
-    const row = db
-      .select()
-      .from(mcpTokens)
-      .where(
-        and(
-          eq(mcpTokens.tokenHash, tokenHash),
-          isNull(mcpTokens.revokedAt),
-          or(isNull(mcpTokens.expiresAt), gt(mcpTokens.expiresAt, now)),
-        ),
-      )
-      .get();
+    const row = firstRow(
+      await db
+        .select()
+        .from(tables.mcpTokens)
+        .where(
+          and(
+            eq(tables.mcpTokens.tokenHash, tokenHash),
+            isNull(tables.mcpTokens.revokedAt),
+            or(isNull(tables.mcpTokens.expiresAt), gt(tables.mcpTokens.expiresAt, now)),
+          ),
+        )
+        .limit(1),
+    );
 
     if (!row) {
       res.setHeader("WWW-Authenticate", `Bearer resource_metadata="${resourceMetadata}", scope="read"`);
@@ -537,15 +538,15 @@ export class McpController {
       return null;
     }
 
-    db.update(mcpTokens).set({ lastUsedAt: now }).where(eq(mcpTokens.id, row.id)).run();
+    await db.update(tables.mcpTokens).set({ lastUsedAt: now }).where(eq(tables.mcpTokens.id, row.id));
 
     const allowedHosts = row.hostRestrictionsEnabled
-      ? db
-          .select({ hostId: mcpTokenHosts.hostId })
-          .from(mcpTokenHosts)
-          .where(eq(mcpTokenHosts.tokenId, row.id))
-          .all()
-          .map((h) => h.hostId)
+      ? (
+          await db
+            .select({ hostId: tables.mcpTokenHosts.hostId })
+            .from(tables.mcpTokenHosts)
+            .where(eq(tables.mcpTokenHosts.tokenId, row.id))
+        ).map((h) => h.hostId)
       : [];
 
     return {
@@ -566,7 +567,7 @@ export class McpController {
     authenticateBearer: (
       authHeader: string,
       gatewaySlug: string,
-    ) => { gateway: unknown; caller: unknown } | null;
+    ) => Promise<{ gateway: unknown; caller: unknown } | null>;
     executeRpc: (input: {
       gateway: unknown;
       caller: unknown;
@@ -583,10 +584,10 @@ export class McpController {
   } | null = null;
 
   @Get("mcp")
-  mcpGet(@Req() req: Request, @Res() res: Response) {
+  async mcpGet(@Req() req: Request, @Res() res: Response) {
     const authHeader = String(req.headers.authorization ?? "");
     if (authHeader.trim().toLowerCase().includes("mgw_") && McpController.gatewayBridge) {
-      const gwAuth = McpController.gatewayBridge.authenticateBearer(authHeader, "default");
+      const gwAuth = await McpController.gatewayBridge.authenticateBearer(authHeader, "default");
       if (!gwAuth) {
         res.setHeader("WWW-Authenticate", 'Bearer realm="momken-mcp-gateway", scope="read"');
         res.status(401).json({ error: "Valid Gateway API key (mgw_...) or OAuth2 MCP token required" });
@@ -595,7 +596,7 @@ export class McpController {
       res.status(405).json({ error: "Use POST /mcp for JSON-RPC Streamable HTTP requests" });
       return;
     }
-    const auth = this.authenticateBearerMcp(req, res);
+    const auth = await this.authenticateBearerMcp(req, res);
     if (!auth) return;
     res.status(405).json({ error: "Use POST /mcp for JSON-RPC Streamable HTTP requests" });
   }
@@ -606,7 +607,8 @@ export class McpController {
     @Body() rpcBody: Record<string, unknown>,
     @Res() res: Response,
   ) {
-    const origin = (process.env.MCP_PUBLIC_ORIGIN?.trim() || requestOrigin(req)).replace(/\/+$/, "");
+    const origin = resolvePublicOrigin(req);
+    const appCfg = readAppConfig();
     const authHeader = String(req.headers.authorization ?? "");
     const method = String(rpcBody?.method ?? "");
     const params = (rpcBody?.params && typeof rpcBody.params === "object"
@@ -615,9 +617,9 @@ export class McpController {
 
     // Unified Gateway routing: mgw_ keys always route through the MCP Gateway control plane
     if (authHeader.trim().toLowerCase().includes("mgw_") && McpController.gatewayBridge) {
-      const gwAuth = McpController.gatewayBridge.authenticateBearer(authHeader, "default");
+      const gwAuth = await McpController.gatewayBridge.authenticateBearer(authHeader, "default");
       if (!gwAuth) {
-        res.setHeader("WWW-Authenticate", 'Bearer realm="momken-mcp-gateway", scope="read"');
+        res.setHeader("WWW-Authenticate", `Bearer realm="${appCfg.slug}-mcp-gateway", scope="read"`);
         res.status(401).json({ error: "Valid Gateway API key (mgw_...) or OAuth2 MCP token required" });
         return;
       }
@@ -643,7 +645,7 @@ export class McpController {
       String(params?.name ?? "").includes("__") &&
       McpController.gatewayBridge
     ) {
-      const gwAuth = McpController.gatewayBridge.authenticateBearer(authHeader, "default");
+      const gwAuth = await McpController.gatewayBridge.authenticateBearer(authHeader, "default");
       if (gwAuth) {
         const outcome = await McpController.gatewayBridge.executeRpc({
           gateway: gwAuth.gateway,
@@ -661,7 +663,7 @@ export class McpController {
       }
     }
 
-    const auth = this.authenticateBearerMcp(req, res);
+    const auth = await this.authenticateBearerMcp(req, res);
     if (!auth) return;
 
     const resourceMetadata = `${origin}/.well-known/oauth-protected-resource/mcp`;
@@ -687,12 +689,12 @@ export class McpController {
             prompts: { listChanged: true },
           },
           serverInfo: {
-            name: "momken-terminal",
-            title: "Momken Terminal",
+            name: appCfg.slug,
+            title: appCfg.name,
             version: "0.4.0",
           },
           instructions:
-            "Only operate on devices returned by hosts_list or list_devices. All managed devices communicate through the outbound Momken Connector Agent. read scope allows discovery, fleet/marketplace/gateway/billing inspection, and reads; write scope allows changes and alert/circuit triage; exec scope allows commands, jobs, and terminal sessions.",
+            `Only operate on devices returned by hosts_list or list_devices. All managed devices communicate through the outbound ${appCfg.shortName} Connector Agent. read scope allows discovery, fleet/marketplace/gateway/billing inspection, and reads; write scope allows changes and alert/circuit triage; exec scope allows commands, jobs, and terminal sessions.`,
         },
       });
       return;
@@ -751,8 +753,7 @@ export class McpController {
         return;
       }
       const uri = String(params?.uri ?? "").trim();
-      const { sqlite } = getDatabase();
-      const ds = new SqliteMcpPlatformDataSource(sqlite);
+      const ds = new AsyncDrizzleMcpPlatformDataSource();
       const callerCtx: McpCallerContext = {
         tokenId: auth.tokenId,
         userId: auth.userId,
@@ -762,7 +763,7 @@ export class McpController {
         allowedHostIds: auth.allowedHosts,
         requireApproval: auth.requireApproval,
       };
-      const readPayload = readEnhancedResource(uri, callerCtx, ds);
+      const readPayload = await readEnhancedResource(uri, callerCtx, ds);
       if (!readPayload) {
         res.status(200).json({
           jsonrpc: "2.0",
@@ -833,11 +834,11 @@ export class McpController {
             throw new Error("MCP token is not allowed to access this path");
           }
         },
-        loadHost: (hostId) => {
+        loadHost: async (hostId) => {
           const cleanId = hostId.trim();
           if (!cleanId) throw new Error("host_id is required");
-          if (!checkMcpHostAllowed(auth, cleanId)) {
-            recordAuditEvent({
+          if (!(await checkMcpHostAllowed(auth, cleanId))) {
+            await recordAuditEvent({
               userId: auth.userId,
               actorType: "mcp",
               action: "mcp.host.access.denied",
@@ -849,53 +850,51 @@ export class McpController {
           }
           return loadOwnedHostConfig(auth.userId, cleanId);
         },
-        authorizeMutation: (tName, hostId, approvalId, payload, summary) => {
+        authorizeMutation: async (tName, hostId, approvalId, payload, summary) => {
           if (!auth.requireApproval) return;
-          const { db } = getDatabase();
+          const { db, tables } = getAsyncDb();
           const hash = approvalPayloadHash(tName, hostId, payload);
           const now = new Date();
           if (!approvalId) {
             const newId = crypto.randomUUID();
             const exp = new Date(now.getTime() + 10 * 60 * 1000).toISOString();
-            db.insert(mcpApprovals)
-              .values({
-                id: newId,
-                userId: auth.userId,
-                tokenId: auth.tokenId,
-                hostId: hostId || null,
-                tool: tName,
-                payloadSha256: hash,
-                payloadSummary: summary,
-                status: "pending",
-                requestedAt: now.toISOString(),
-                expiresAt: exp,
-              })
-              .run();
+            await db.insert(tables.mcpApprovals).values({
+              id: newId,
+              userId: auth.userId,
+              tokenId: auth.tokenId,
+              hostId: hostId || null,
+              tool: tName,
+              payloadSha256: hash,
+              payloadSummary: summary,
+              status: "pending",
+              requestedAt: now.toISOString(),
+              expiresAt: exp,
+            });
             throw new Error(`human approval required; approval_id=${newId}; expires in 10 minutes`);
           }
           const nowIso = now.toISOString();
-          const resUpd = db
-            .update(mcpApprovals)
+          const consumed = await db
+            .update(tables.mcpApprovals)
             .set({ status: "consumed", consumedAt: nowIso })
             .where(
               and(
-                eq(mcpApprovals.id, approvalId),
-                eq(mcpApprovals.userId, auth.userId),
-                eq(mcpApprovals.tokenId, auth.tokenId),
-                eq(mcpApprovals.tool, tName),
-                eq(mcpApprovals.payloadSha256, hash),
-                eq(mcpApprovals.status, "approved"),
-                gt(mcpApprovals.expiresAt, nowIso),
-                isNull(mcpApprovals.consumedAt),
+                eq(tables.mcpApprovals.id, approvalId),
+                eq(tables.mcpApprovals.userId, auth.userId),
+                eq(tables.mcpApprovals.tokenId, auth.tokenId),
+                eq(tables.mcpApprovals.tool, tName),
+                eq(tables.mcpApprovals.payloadSha256, hash),
+                eq(tables.mcpApprovals.status, "approved"),
+                gt(tables.mcpApprovals.expiresAt, nowIso),
+                isNull(tables.mcpApprovals.consumedAt),
               ),
             )
-            .run();
-          if (resUpd.changes !== 1) {
+            .returning({ id: tables.mcpApprovals.id });
+          if (consumed.length !== 1) {
             throw new Error("approval is missing, expired, already used, or does not match this operation");
           }
         },
-        audit: (tName, hostId, metadata) => {
-          recordAuditEvent({
+        audit: async (tName, hostId, metadata) => {
+          await recordAuditEvent({
             userId: auth.userId,
             actorType: "mcp",
             action: "mcp.tool.called",
@@ -978,13 +977,12 @@ export class McpController {
 
     const listDevicesHandler = async (rt: McpToolRuntime) => {
       rt.requireScope("read");
-      const { db } = getDatabase();
-      const rows = db
+      const { db, tables } = getAsyncDb();
+      const rows = await db
         .select()
-        .from(hosts)
-        .where(eq(hosts.userId, rt.auth.userId))
-        .orderBy(asc(hosts.name))
-        .all();
+        .from(tables.hosts)
+        .where(eq(tables.hosts.userId, rt.auth.userId))
+        .orderBy(asc(tables.hosts.name));
 
       const devices = rows
         .filter((r) => !rt.auth.hostRestrictionsEnabled || rt.auth.allowedHosts.includes(r.id))
@@ -1000,33 +998,33 @@ export class McpController {
             agent_online: agentOnline,
           };
         });
-      rt.audit("list_devices", null, { device_count: devices.length });
+      await rt.audit("list_devices", null, { device_count: devices.length });
       return devices;
     };
 
     const runAgentList = async (rt: McpToolRuntime, hostId: string, remotePath: string) => {
       rt.requireScope("read");
       if (remotePath) rt.checkPath(remotePath);
-      const host = rt.loadHost(hostId);
+      const host = await rt.loadHost(hostId);
       const { output } = await this.agents.runAgentTask(host.id, rt.auth.userId, "fs_list", {
         path: remotePath || ".",
       });
       const out = { path: remotePath || ".", entries: JSON.parse(output) };
-      rt.audit("list_files", hostId, { path: out.path, entry_count: out.entries.length });
+      await rt.audit("list_files", hostId, { path: out.path, entry_count: out.entries.length });
       return out;
     };
 
     const runAgentRead = async (rt: McpToolRuntime, hostId: string, remotePath: string) => {
       rt.requireScope("read");
       rt.checkPath(remotePath);
-      const host = rt.loadHost(hostId);
+      const host = await rt.loadHost(hostId);
       const { output } = await this.agents.runAgentTask(host.id, rt.auth.userId, "fs_read", {
         path: remotePath,
         max_bytes: 2 * 1024 * 1024,
       });
       const parsed = JSON.parse(output) as { content_base64: string; sha256: string };
       const content = Buffer.from(parsed.content_base64, "base64").toString("utf8");
-      rt.audit("read_file", hostId, { path: remotePath, bytes: content.length });
+      await rt.audit("read_file", hostId, { path: remotePath, bytes: content.length });
       return { path: remotePath, content, sha256: parsed.sha256 };
     };
 
@@ -1042,8 +1040,8 @@ export class McpController {
       const expectedSha = strArg(args, "expected_sha256");
       const approvalId = strArg(args, "approval_id");
       rt.checkPath(remotePath);
-      const host = rt.loadHost(hostId);
-      rt.authorizeMutation(
+      const host = await rt.loadHost(hostId);
+      await rt.authorizeMutation(
         "write_file",
         hostId,
         approvalId || undefined,
@@ -1059,7 +1057,7 @@ export class McpController {
       });
       const parsed = JSON.parse(output) as { sha256: string; backup_path: string };
 
-      rt.audit(toolName, hostId, {
+      await rt.audit(toolName, hostId, {
         path: remotePath,
         bytes: Buffer.byteLength(content),
         sha256: parsed.sha256,
@@ -1088,8 +1086,8 @@ export class McpController {
       if (timeoutSec < 1 || timeoutSec > 60) {
         throw new Error("timeout_seconds must be between 1 and 60");
       }
-      const host = rt.loadHost(hostId);
-      rt.authorizeMutation(
+      const host = await rt.loadHost(hostId);
+      await rt.authorizeMutation(
         "run_command",
         hostId,
         approvalId || undefined,
@@ -1098,9 +1096,11 @@ export class McpController {
       );
 
       const started = Date.now();
-      const r = await this.agents.runAgentCommand(host.id, rt.auth.userId, command, timeoutSec * 1000);
+      const r = await this.agents.runAgentTask(host.id, rt.auth.userId, "job_exec", { command }, timeoutSec * 1000).catch(async () =>
+        this.agents.runAgentCommand(host.id, rt.auth.userId, command, timeoutSec * 1000),
+      );
       const durationMs = Date.now() - started;
-      rt.audit(toolName, hostId, {
+      await rt.audit(toolName, hostId, {
         command_sha256: sha256Hex(command),
         exit_code: r.exitCode,
         output_bytes: Buffer.byteLength(r.output),
@@ -1132,7 +1132,7 @@ export class McpController {
             timeout: 120_000,
           });
           const parsed = JSON.parse(stdout);
-          rt.audit("compose_preview_list", null, { project: strArg(args, "project") });
+          await rt.audit("compose_preview_list", null, { project: strArg(args, "project") });
           return { project: strArg(args, "project"), previews: parsed.Previews ?? parsed.previews ?? [] };
         },
       ),
@@ -1149,7 +1149,7 @@ export class McpController {
           }
           rt.checkPath(previewRoot);
           const fqns = Array.isArray(args.fqns) ? args.fqns.map(String) : [];
-          rt.audit("compose_preview_render", null, { project: strArg(args, "project"), count: fqns.length });
+          await rt.audit("compose_preview_render", null, { project: strArg(args, "project"), count: fqns.length });
           return { project: strArg(args, "project"), preview_count: fqns.length, images: [], output: "Rendered" };
         },
       ),
@@ -1165,7 +1165,7 @@ export class McpController {
             throw new Error("Compose preview project root is not configured on this host");
           }
           rt.checkPath(previewRoot);
-          rt.audit("compose_preview_audit", null, { project: strArg(args, "project") });
+          await rt.audit("compose_preview_audit", null, { project: strArg(args, "project") });
           return { project: strArg(args, "project"), preview_count: 0, errors: 0, warnings: 0, findings: [] };
         },
       ),
@@ -1182,11 +1182,11 @@ export class McpController {
         async (rt, args) => {
           rt.requireScope("write");
           const hostId = strArg(args, "host_id");
-          rt.loadHost(hostId);
-          rt.authorizeMutation("host_delete", hostId, strArg(args, "approval_id"), { host_id: hostId, action: "delete" }, { host_id: hostId, action: "delete" });
-          const { db } = getDatabase();
-          db.delete(hosts).where(and(eq(hosts.id, hostId), eq(hosts.userId, rt.auth.userId))).run();
-          rt.audit("host_delete", hostId, { deleted: true });
+          await rt.loadHost(hostId);
+          await rt.authorizeMutation("host_delete", hostId, strArg(args, "approval_id"), { host_id: hostId, action: "delete" }, { host_id: hostId, action: "delete" });
+          const { db, tables } = getAsyncDb();
+          await db.delete(tables.hosts).where(and(eq(tables.hosts.id, hostId), eq(tables.hosts.userId, rt.auth.userId)));
+          await rt.audit("host_delete", hostId, { deleted: true });
           return { status: "deleted" };
         },
       ),
@@ -1200,14 +1200,14 @@ export class McpController {
         { properties: { host_id: hostIdProp }, required: ["host_id"] },
         async (rt, args) => {
           rt.requireScope("read");
-          const host = rt.loadHost(strArg(args, "host_id"));
+          const host = await rt.loadHost(strArg(args, "host_id"));
           if (rt.auth.commandRestrictionsEnabled && !rt.auth.allowedCommands.includes(METRICS_COMMAND)) {
             throw new Error("MCP token command policy does not allow system metrics diagnostic");
           }
           const res = await this.monitoring.runMonitoringCommand(host, METRICS_COMMAND, 10_000);
           if (res.exitCode !== 0) throw new Error(`system metrics failed (exit ${res.exitCode})`);
           const metrics = parseSystemMetrics(res.output);
-          rt.audit("system_metrics", host.id, { uptime_seconds: metrics.uptime_seconds });
+          await rt.audit("system_metrics", host.id, { uptime_seconds: metrics.uptime_seconds });
           return metrics;
         },
       ),
@@ -1219,16 +1219,15 @@ export class McpController {
         { properties: { host_id: hostIdProp }, required: ["host_id"] },
         async (rt, args) => {
           rt.requireScope("read");
-          const host = rt.loadHost(strArg(args, "host_id"));
-          const { db } = getDatabase();
-          const out = db
+          const host = await rt.loadHost(strArg(args, "host_id"));
+          const { db, tables } = getAsyncDb();
+          const out = await db
             .select()
-            .from(resourceAlertEvents)
-            .where(and(eq(resourceAlertEvents.userId, rt.auth.userId), eq(resourceAlertEvents.hostId, host.id)))
-            .orderBy(desc(resourceAlertEvents.lastSeenAt))
-            .limit(100)
-            .all();
-          rt.audit("resource_alerts", host.id, { count: out.length });
+            .from(tables.resourceAlertEvents)
+            .where(and(eq(tables.resourceAlertEvents.userId, rt.auth.userId), eq(tables.resourceAlertEvents.hostId, host.id)))
+            .orderBy(desc(tables.resourceAlertEvents.lastSeenAt))
+            .limit(100);
+          await rt.audit("resource_alerts", host.id, { count: out.length });
           return out;
         },
       ),
@@ -1240,10 +1239,10 @@ export class McpController {
         { properties: { host_id: hostIdProp }, required: ["host_id"] },
         async (rt, args) => {
           rt.requireScope("read");
-          const host = rt.loadHost(strArg(args, "host_id"));
+          const host = await rt.loadHost(strArg(args, "host_id"));
           const snap = await this.monitoring.collectSnapshot(host);
-          this.monitoring.persistSnapshot(rt.auth.userId, host.id, snap);
-          rt.audit("monitoring_snapshot", host.id, { warnings: snap.warnings.length });
+          await this.monitoring.persistSnapshot(rt.auth.userId, host.id, snap);
+          await rt.audit("monitoring_snapshot", host.id, { warnings: snap.warnings.length });
           return snap;
         },
       ),
@@ -1255,10 +1254,10 @@ export class McpController {
         { properties: { host_id: hostIdProp, hours: { type: "integer" } }, required: ["host_id"] },
         async (rt, args) => {
           rt.requireScope("read");
-          const host = rt.loadHost(strArg(args, "host_id"));
+          const host = await rt.loadHost(strArg(args, "host_id"));
           const hours = numArg(args, "hours", 24);
-          const out = this.monitoring.getMonitoringHistory(rt.auth.userId, host.id, hours);
-          rt.audit("monitoring_history", host.id, { hours, count: out.length });
+          const out = await this.monitoring.getMonitoringHistory(rt.auth.userId, host.id, hours);
+          await rt.audit("monitoring_history", host.id, { hours, count: out.length });
           return out;
         },
       ),
@@ -1278,7 +1277,7 @@ export class McpController {
           const hostId = strArg(args, "host_id");
           const remotePath = strArg(args, "path");
           rt.checkPath(remotePath);
-          const host = rt.loadHost(hostId);
+          const host = await rt.loadHost(hostId);
           const mins = Math.min(Math.max(numArg(args, "expires_minutes", 30), 1), 1440);
           const { output } = await this.agents.runAgentTask(host.id, rt.auth.userId, "fs_download", { path: remotePath, max_bytes: MAX_EPHEMERAL_BYTES }, 300_000);
           const parsed = JSON.parse(output) as { content_base64: string };
@@ -1294,21 +1293,19 @@ export class McpController {
 
           const now = new Date();
           const exp = new Date(now.getTime() + mins * 60_000);
-          const { db } = getDatabase();
-          db.insert(ephemeralDownloadLinks)
-            .values({
-              tokenHash,
-              userId: rt.auth.userId,
-              hostId,
-              filePath,
-              fileName,
-              fileSize: data.length,
-              createdAt: now.toISOString(),
-              expiresAt: exp.toISOString(),
-            })
-            .run();
+          const { db, tables } = getAsyncDb();
+          await db.insert(tables.ephemeralDownloadLinks).values({
+            tokenHash,
+            userId: rt.auth.userId,
+            hostId,
+            filePath,
+            fileName,
+            fileSize: data.length,
+            createdAt: now.toISOString(),
+            expiresAt: exp.toISOString(),
+          });
 
-          rt.audit("download_link_create", hostId, { path: remotePath, file_size: data.length });
+          await rt.audit("download_link_create", hostId, { path: remotePath, file_size: data.length });
           return {
             url: `${rt.origin}/d/${token}`,
             expires_at: exp.toISOString(),
@@ -1331,11 +1328,11 @@ export class McpController {
           rt.checkPath(remotePath);
           const data = Buffer.from(b64, "base64");
           if (data.length > MAX_MCP_UPLOAD_BYTES) throw new Error("Upload exceeds 200 MiB");
-          const host = rt.loadHost(hostId);
+          const host = await rt.loadHost(hostId);
           const sum = sha256Hex(data);
-          rt.authorizeMutation("upload_file", hostId, strArg(args, "approval_id"), { path: remotePath, sha256: sum, bytes: data.length }, { path: remotePath, content_sha256: sum, content_bytes: data.length });
+          await rt.authorizeMutation("upload_file", hostId, strArg(args, "approval_id"), { path: remotePath, sha256: sum, bytes: data.length }, { path: remotePath, content_sha256: sum, content_bytes: data.length });
           await this.agents.runAgentTask(host.id, rt.auth.userId, "fs_upload", { path: remotePath, content_base64: b64, max_bytes: MAX_MCP_UPLOAD_BYTES }, 300_000);
-          rt.audit("upload_file", hostId, { path: remotePath, bytes: data.length, sha256: sum });
+          await rt.audit("upload_file", hostId, { path: remotePath, bytes: data.length, sha256: sum });
           return { path: remotePath, bytes: data.length, sha256: sum };
         },
       ),
@@ -1350,10 +1347,10 @@ export class McpController {
           const hostId = strArg(args, "host_id");
           const remotePath = strArg(args, "path");
           rt.checkPath(remotePath);
-          const host = rt.loadHost(hostId);
-          rt.authorizeMutation("delete_file", hostId, strArg(args, "approval_id"), remotePath, { path: remotePath });
+          const host = await rt.loadHost(hostId);
+          await rt.authorizeMutation("delete_file", hostId, strArg(args, "approval_id"), remotePath, { path: remotePath });
           await this.agents.runAgentTask(host.id, rt.auth.userId, "fs_delete", { path: remotePath });
-          rt.audit("delete_file", hostId, { path: remotePath });
+          await rt.audit("delete_file", hostId, { path: remotePath });
           return { status: "deleted", path: remotePath };
         },
       ),
@@ -1370,10 +1367,10 @@ export class McpController {
           const to = strArg(args, "to");
           rt.checkPath(from);
           rt.checkPath(to);
-          const host = rt.loadHost(hostId);
-          rt.authorizeMutation("rename_file", hostId, strArg(args, "approval_id"), { from, to }, { from, to });
+          const host = await rt.loadHost(hostId);
+          await rt.authorizeMutation("rename_file", hostId, strArg(args, "approval_id"), { from, to }, { from, to });
           await this.agents.runAgentTask(host.id, rt.auth.userId, "fs_rename", { path: from, to });
-          rt.audit("rename_file", hostId, { from, to });
+          await rt.audit("rename_file", hostId, { from, to });
           return { status: "renamed", from, to };
         },
       ),
@@ -1388,10 +1385,10 @@ export class McpController {
           const hostId = strArg(args, "host_id");
           const remotePath = strArg(args, "path");
           rt.checkPath(remotePath);
-          const host = rt.loadHost(hostId);
-          rt.authorizeMutation("make_directory", hostId, strArg(args, "approval_id"), remotePath, { path: remotePath });
+          const host = await rt.loadHost(hostId);
+          await rt.authorizeMutation("make_directory", hostId, strArg(args, "approval_id"), remotePath, { path: remotePath });
           await this.agents.runAgentTask(host.id, rt.auth.userId, "fs_mkdir", { path: remotePath });
-          rt.audit("make_directory", hostId, { path: remotePath });
+          await rt.audit("make_directory", hostId, { path: remotePath });
           return { status: "created", path: remotePath };
         },
       ),
@@ -1433,10 +1430,10 @@ export class McpController {
           if (timeoutSec < 1 || timeoutSec > 60) throw new Error("timeout_seconds must be 1-60");
           if (!SUPPORTED_SECRET_ENVIRONMENTS.has(envName)) throw new Error("unsupported job environment");
 
-          const host = rt.loadHost(hostId);
-          rt.authorizeMutation("run_command", hostId, strArg(args, "approval_id"), { command, timeout_seconds: timeoutSec, environment: envName }, { command, job: true });
+          await rt.loadHost(hostId);
+          await rt.authorizeMutation("run_command", hostId, strArg(args, "approval_id"), { command, timeout_seconds: timeoutSec, environment: envName }, { command, job: true });
 
-          const { env: secretEnv, secretIds } = resolveJobSecretBindings(rt.auth.userId, hostId, envName, secretRefs);
+          const { env: secretEnv, secretIds } = await resolveJobSecretBindings(rt.auth.userId, hostId, envName, secretRefs);
           const activeCount = Array.from(activeMcpJobs.values()).filter(
             (j) => j.tokenId === rt.auth.tokenId && j.status === "running",
           ).length;
@@ -1444,18 +1441,23 @@ export class McpController {
 
           const jobId = crypto.randomUUID();
           const startedAt = new Date().toISOString();
-          const { db } = getDatabase();
-          db.insert(remoteJobs)
-            .values({
-              id: jobId,
-              userId: rt.auth.userId,
-              tokenId: rt.auth.tokenId,
-              hostId,
-              command,
-              status: "running",
-              startedAt,
-            })
-            .run();
+          const { db, tables } = getAsyncDb();
+          await db.insert(tables.remoteJobs).values({
+            id: jobId,
+            userId: rt.auth.userId,
+            tokenId: rt.auth.tokenId,
+            hostId,
+            command,
+            status: "running",
+            startedAt,
+          });
+          emitJobUpdatedEvent(rt.auth.userId, {
+            source: "remote_job",
+            jobId,
+            hostId,
+            status: "running",
+            updatedAt: startedAt,
+          });
 
           const controller = new AbortController();
           const jobObj: ActiveMcpJob = {
@@ -1484,7 +1486,8 @@ export class McpController {
               jobObj.status = controller.signal.aborted ? "stopped" : "failed";
             } finally {
               jobObj.finishedAt = new Date().toISOString();
-              db.update(remoteJobs)
+              await db
+                .update(tables.remoteJobs)
                 .set({
                   status: jobObj.status,
                   output: jobObj.output,
@@ -1492,13 +1495,19 @@ export class McpController {
                   error: jobObj.error,
                   finishedAt: jobObj.finishedAt,
                 })
-                .where(eq(remoteJobs.id, jobId))
-                .run();
+                .where(eq(tables.remoteJobs.id, jobId));
               activeMcpJobs.delete(jobId);
+              emitJobUpdatedEvent(rt.auth.userId, {
+                source: "remote_job",
+                jobId,
+                hostId,
+                status: jobObj.status,
+                updatedAt: jobObj.finishedAt,
+              });
             }
           })();
 
-          rt.audit("job_start", hostId, { job_id: jobId, secret_ids: secretIds });
+          await rt.audit("job_start", hostId, { job_id: jobId, secret_ids: secretIds });
           return { job_id: jobId, status: "running" };
         },
       ),
@@ -1511,18 +1520,20 @@ export class McpController {
         async (rt, args) => {
           rt.requireScope("read");
           const jobId = strArg(args, "job_id");
-          const { db } = getDatabase();
-          const row = db
-            .select()
-            .from(remoteJobs)
-            .where(
-              and(
-                eq(remoteJobs.id, jobId),
-                eq(remoteJobs.userId, rt.auth.userId),
-                eq(remoteJobs.tokenId, rt.auth.tokenId),
-              ),
-            )
-            .get();
+          const { db, tables } = getAsyncDb();
+          const row = firstRow(
+            await db
+              .select()
+              .from(tables.remoteJobs)
+              .where(
+                and(
+                  eq(tables.remoteJobs.id, jobId),
+                  eq(tables.remoteJobs.userId, rt.auth.userId),
+                  eq(tables.remoteJobs.tokenId, rt.auth.tokenId),
+                ),
+              )
+              .limit(1),
+          );
           if (!row) throw new Error("job not found for this MCP identity");
           return row;
         },
@@ -1542,9 +1553,16 @@ export class McpController {
           }
           active.controller.abort();
           active.status = "stopping";
-          const { db } = getDatabase();
-          db.update(remoteJobs).set({ status: "stopping" }).where(eq(remoteJobs.id, jobId)).run();
-          rt.audit("job_stop", active.hostId, { job_id: jobId });
+          const { db, tables } = getAsyncDb();
+          await db.update(tables.remoteJobs).set({ status: "stopping" }).where(eq(tables.remoteJobs.id, jobId));
+          emitJobUpdatedEvent(rt.auth.userId, {
+            source: "remote_job",
+            jobId,
+            hostId: active.hostId,
+            status: "stopping",
+            updatedAt: new Date().toISOString(),
+          });
+          await rt.audit("job_stop", active.hostId, { job_id: jobId });
           return { status: "stopping", job_id: jobId };
         },
       ),
@@ -1556,14 +1574,13 @@ export class McpController {
         { properties: {} },
         async (rt) => {
           rt.requireScope("read");
-          const { db } = getDatabase();
+          const { db, tables } = getAsyncDb();
           return db
             .select()
-            .from(remoteJobs)
-            .where(and(eq(remoteJobs.userId, rt.auth.userId), eq(remoteJobs.tokenId, rt.auth.tokenId)))
-            .orderBy(desc(remoteJobs.startedAt))
-            .limit(20)
-            .all();
+            .from(tables.remoteJobs)
+            .where(and(eq(tables.remoteJobs.userId, rt.auth.userId), eq(tables.remoteJobs.tokenId, rt.auth.tokenId)))
+            .orderBy(desc(tables.remoteJobs.startedAt))
+            .limit(20);
         },
       ),
 
@@ -1579,29 +1596,30 @@ export class McpController {
           if (rt.auth.requireApproval || rt.auth.commandRestrictionsEnabled) {
             throw new Error("persistent shell requires approval disabled and no command allowlist");
           }
-          const host = rt.loadHost(strArg(args, "host_id"));
+          const host = await rt.loadHost(strArg(args, "host_id"));
           const sessionId = crypto.randomUUID();
           const now = new Date().toISOString();
-          const { db } = getDatabase();
+          const { db, tables } = getAsyncDb();
           const transport = "agent";
-          db.insert(terminalSessions)
-            .values({
-              id: sessionId,
-              userId: rt.auth.userId,
-              hostId: host.id,
-              state: "connecting",
-              cols: 120,
-              rows: 40,
-              transportType: transport,
-              startedAt: now,
-            })
-            .run();
+          await db.insert(tables.terminalSessions).values({
+            id: sessionId,
+            userId: rt.auth.userId,
+            hostId: host.id,
+            state: "connecting",
+            cols: 120,
+            rows: 40,
+            transportType: transport,
+            startedAt: now,
+          });
 
           await this.agents.runAgentTask(host.id, rt.auth.userId, "terminal_open", { session_id: sessionId, cols: 120, rows: 40 }, 15_000);
-          db.update(terminalSessions).set({ state: "active", transportType: transport }).where(eq(terminalSessions.id, sessionId)).run();
+          await db
+            .update(tables.terminalSessions)
+            .set({ state: "active", transportType: transport })
+            .where(eq(tables.terminalSessions.id, sessionId));
           mcpSessionOwners.set(sessionId, rt.auth.tokenId);
           mcpSessionCursors.set(sessionId, 0);
-          rt.audit("session_open", host.id, { session_id: sessionId, transport_type: transport });
+          await rt.audit("session_open", host.id, { session_id: sessionId, transport_type: transport });
           return { session_id: sessionId, host_id: host.id, status: "connected" };
         },
       ),
@@ -1618,13 +1636,33 @@ export class McpController {
           if (mcpSessionOwners.get(sessionId) !== rt.auth.tokenId) {
             throw new Error("session not found for this MCP identity");
           }
-          const { db } = getDatabase();
-          const row = db.select().from(terminalSessions).where(and(eq(terminalSessions.id, sessionId), eq(terminalSessions.userId, rt.auth.userId))).get();
+          const { db, tables } = getAsyncDb();
+          const row = firstRow(
+            await db
+              .select()
+              .from(tables.terminalSessions)
+              .where(and(eq(tables.terminalSessions.id, sessionId), eq(tables.terminalSessions.userId, rt.auth.userId)))
+              .limit(1),
+          );
           if (!row || row.state !== "active") throw new Error("session is not active");
-          db.insert(agentTerminalIo).values({ sessionId, direction: "input", data: Buffer.from(`${cmd}\n`, "utf8").toString("base64"), createdAt: new Date().toISOString() }).run();
+          await db.insert(tables.agentTerminalIo).values({
+            sessionId,
+            direction: "input",
+            data: Buffer.from(`${cmd}\n`, "utf8").toString("base64"),
+            createdAt: new Date().toISOString(),
+          });
           await new Promise((r) => setTimeout(r, 600));
           const cur = mcpSessionCursors.get(sessionId) ?? 0;
-          const outRows = db.select().from(agentTerminalIo).where(and(eq(agentTerminalIo.sessionId, sessionId), eq(agentTerminalIo.direction, "output"), gt(agentTerminalIo.id, cur))).all();
+          const outRows = await db
+            .select()
+            .from(tables.agentTerminalIo)
+            .where(
+              and(
+                eq(tables.agentTerminalIo.sessionId, sessionId),
+                eq(tables.agentTerminalIo.direction, "output"),
+                gt(tables.agentTerminalIo.id, cur),
+              ),
+            );
           let text = "";
           let nextCur = cur;
           for (const o of outRows) {
@@ -1632,7 +1670,7 @@ export class McpController {
             nextCur = o.id;
           }
           mcpSessionCursors.set(sessionId, nextCur);
-          rt.audit("session_exec", row.hostId, { session_id: sessionId });
+          await rt.audit("session_exec", row.hostId, { session_id: sessionId });
           return { session_id: sessionId, host_id: row.hostId, output: text, status: "completed" };
         },
       ),
@@ -1650,9 +1688,12 @@ export class McpController {
           }
           mcpSessionOwners.delete(sessionId);
           mcpSessionCursors.delete(sessionId);
-          const { db } = getDatabase();
-          db.update(terminalSessions).set({ state: "closed", endedAt: new Date().toISOString() }).where(eq(terminalSessions.id, sessionId)).run();
-          rt.audit("session_close", null, { session_id: sessionId });
+          const { db, tables } = getAsyncDb();
+          await db
+            .update(tables.terminalSessions)
+            .set({ state: "closed", endedAt: new Date().toISOString() })
+            .where(eq(tables.terminalSessions.id, sessionId));
+          await rt.audit("session_close", null, { session_id: sessionId });
           return { status: "closed" };
         },
       ),
@@ -1664,11 +1705,13 @@ export class McpController {
         { properties: {} },
         async (rt) => {
           rt.requireScope("read");
-          const { db } = getDatabase();
+          const { db, tables } = getAsyncDb();
           const out = [];
           for (const [sid, owner] of mcpSessionOwners.entries()) {
             if (owner !== rt.auth.tokenId) continue;
-            const row = db.select().from(terminalSessions).where(eq(terminalSessions.id, sid)).get();
+            const row = firstRow(
+              await db.select().from(tables.terminalSessions).where(eq(tables.terminalSessions.id, sid)).limit(1),
+            );
             if (row && row.state === "active") {
               out.push({ session_id: sid, host_id: row.hostId, status: "connected" });
             }
@@ -1684,24 +1727,25 @@ export class McpController {
         { properties: {} },
         async (rt) => {
           rt.requireScope("read");
-          const { db } = getDatabase();
-          const rows = db
+          const { db, tables } = getAsyncDb();
+          const fetched = await db
             .select({
-              id: terminalSessions.id,
-              host_id: terminalSessions.hostId,
-              host_name: hosts.name,
-              state: terminalSessions.state,
-              started_at: terminalSessions.startedAt,
-              ended_at: terminalSessions.endedAt,
+              id: tables.terminalSessions.id,
+              host_id: tables.terminalSessions.hostId,
+              host_name: tables.hosts.name,
+              state: tables.terminalSessions.state,
+              started_at: tables.terminalSessions.startedAt,
+              ended_at: tables.terminalSessions.endedAt,
             })
-            .from(terminalSessions)
-            .innerJoin(hosts, eq(hosts.id, terminalSessions.hostId))
-            .where(eq(terminalSessions.userId, rt.auth.userId))
-            .orderBy(desc(terminalSessions.startedAt))
-            .limit(50)
-            .all()
-            .filter((r) => !rt.auth.hostRestrictionsEnabled || rt.auth.allowedHosts.includes(r.host_id));
-          rt.audit("terminal_sessions_list", null, { session_count: rows.length });
+            .from(tables.terminalSessions)
+            .innerJoin(tables.hosts, eq(tables.hosts.id, tables.terminalSessions.hostId))
+            .where(eq(tables.terminalSessions.userId, rt.auth.userId))
+            .orderBy(desc(tables.terminalSessions.startedAt))
+            .limit(50);
+          const rows = fetched.filter(
+            (r) => !rt.auth.hostRestrictionsEnabled || rt.auth.allowedHosts.includes(r.host_id),
+          );
+          await rt.audit("terminal_sessions_list", null, { session_count: rows.length });
           return rows;
         },
       ),
@@ -1715,15 +1759,24 @@ export class McpController {
           rt.requireScope("exec");
           const cols = numArg(args, "cols", 120);
           const rows = numArg(args, "rows", 36);
-          const host = rt.loadHost(strArg(args, "host_id"));
-          rt.authorizeMutation("terminal_session_open", host.id, strArg(args, "approval_id"), { cols, rows }, { cols, rows });
+          const host = await rt.loadHost(strArg(args, "host_id"));
+          await rt.authorizeMutation("terminal_session_open", host.id, strArg(args, "approval_id"), { cols, rows }, { cols, rows });
           const sessionId = crypto.randomUUID();
           const now = new Date().toISOString();
-          const { db } = getDatabase();
-          db.insert(terminalSessions).values({ id: sessionId, userId: rt.auth.userId, hostId: host.id, state: "connecting", cols, rows, transportType: "agent", startedAt: now }).run();
+          const { db, tables } = getAsyncDb();
+          await db.insert(tables.terminalSessions).values({
+            id: sessionId,
+            userId: rt.auth.userId,
+            hostId: host.id,
+            state: "connecting",
+            cols,
+            rows,
+            transportType: "agent",
+            startedAt: now,
+          });
           await this.agents.runAgentTask(host.id, rt.auth.userId, "terminal_open", { session_id: sessionId, cols, rows }, 15_000);
-          db.update(terminalSessions).set({ state: "active" }).where(eq(terminalSessions.id, sessionId)).run();
-          rt.audit("terminal_session_open", host.id, { session_id: sessionId, cols, rows });
+          await db.update(tables.terminalSessions).set({ state: "active" }).where(eq(tables.terminalSessions.id, sessionId));
+          await rt.audit("terminal_session_open", host.id, { session_id: sessionId, cols, rows });
           return { session_id: sessionId, host_id: host.id, status: "active", stream_url: `/api/v1/terminal/sessions/${sessionId}/stream` };
         },
       ),
@@ -1738,13 +1791,24 @@ export class McpController {
           const sessionId = strArg(args, "session_id");
           const data = strArg(args, "data");
           if (Buffer.byteLength(data) > 16384) throw new Error("terminal input exceeds 16 KiB");
-          const { db } = getDatabase();
-          const row = db.select().from(terminalSessions).where(and(eq(terminalSessions.id, sessionId), eq(terminalSessions.userId, rt.auth.userId))).get();
+          const { db, tables } = getAsyncDb();
+          const row = firstRow(
+            await db
+              .select()
+              .from(tables.terminalSessions)
+              .where(and(eq(tables.terminalSessions.id, sessionId), eq(tables.terminalSessions.userId, rt.auth.userId)))
+              .limit(1),
+          );
           if (!row || row.state !== "active") throw new Error("active terminal session not found");
-          rt.loadHost(row.hostId);
-          rt.authorizeMutation("terminal_session_write", row.hostId, strArg(args, "approval_id"), { session_id: sessionId, sha256: sha256Hex(data), bytes: data.length }, { session_id: sessionId, input_bytes: data.length });
-          db.insert(agentTerminalIo).values({ sessionId, direction: "input", data: Buffer.from(data, "utf8").toString("base64"), createdAt: new Date().toISOString() }).run();
-          rt.audit("terminal_session_write", row.hostId, { session_id: sessionId, input_bytes: data.length });
+          await rt.loadHost(row.hostId);
+          await rt.authorizeMutation("terminal_session_write", row.hostId, strArg(args, "approval_id"), { session_id: sessionId, sha256: sha256Hex(data), bytes: data.length }, { session_id: sessionId, input_bytes: data.length });
+          await db.insert(tables.agentTerminalIo).values({
+            sessionId,
+            direction: "input",
+            data: Buffer.from(data, "utf8").toString("base64"),
+            createdAt: new Date().toISOString(),
+          });
+          await rt.audit("terminal_session_write", row.hostId, { session_id: sessionId, input_bytes: data.length });
           return { status: "sent" };
         },
       ),
@@ -1759,12 +1823,28 @@ export class McpController {
           const sessionId = strArg(args, "session_id");
           const cursor = numArg(args, "cursor", 0);
           const waitMs = Math.min(Math.max(numArg(args, "wait_ms", 0), 0), 1000);
-          const { db } = getDatabase();
-          const row = db.select().from(terminalSessions).where(and(eq(terminalSessions.id, sessionId), eq(terminalSessions.userId, rt.auth.userId))).get();
+          const { db, tables } = getAsyncDb();
+          const row = firstRow(
+            await db
+              .select()
+              .from(tables.terminalSessions)
+              .where(and(eq(tables.terminalSessions.id, sessionId), eq(tables.terminalSessions.userId, rt.auth.userId)))
+              .limit(1),
+          );
           if (!row) throw new Error("terminal session not found");
-          rt.loadHost(row.hostId);
+          await rt.loadHost(row.hostId);
           if (waitMs > 0) await new Promise((r) => setTimeout(r, waitMs));
-          const outRows = db.select().from(agentTerminalIo).where(and(eq(agentTerminalIo.sessionId, sessionId), eq(agentTerminalIo.direction, "output"), gt(agentTerminalIo.id, cursor))).limit(256).all();
+          const outRows = await db
+            .select()
+            .from(tables.agentTerminalIo)
+            .where(
+              and(
+                eq(tables.agentTerminalIo.sessionId, sessionId),
+                eq(tables.agentTerminalIo.direction, "output"),
+                gt(tables.agentTerminalIo.id, cursor),
+              ),
+            )
+            .limit(256);
           let output = "";
           let nextCur = cursor;
           for (const o of outRows) {
@@ -1785,13 +1865,19 @@ export class McpController {
           const sessionId = strArg(args, "session_id");
           const cols = numArg(args, "cols", 120);
           const rows = numArg(args, "rows", 36);
-          const { db } = getDatabase();
-          const row = db.select().from(terminalSessions).where(and(eq(terminalSessions.id, sessionId), eq(terminalSessions.userId, rt.auth.userId))).get();
+          const { db, tables } = getAsyncDb();
+          const row = firstRow(
+            await db
+              .select()
+              .from(tables.terminalSessions)
+              .where(and(eq(tables.terminalSessions.id, sessionId), eq(tables.terminalSessions.userId, rt.auth.userId)))
+              .limit(1),
+          );
           if (!row || row.state !== "active") throw new Error("active terminal session not found");
-          rt.loadHost(row.hostId);
-          rt.authorizeMutation("terminal_session_resize", row.hostId, strArg(args, "approval_id"), { session_id: sessionId, cols, rows }, { session_id: sessionId, cols, rows });
-          db.update(terminalSessions).set({ cols, rows }).where(eq(terminalSessions.id, sessionId)).run();
-          rt.audit("terminal_session_resize", row.hostId, { session_id: sessionId, cols, rows });
+          await rt.loadHost(row.hostId);
+          await rt.authorizeMutation("terminal_session_resize", row.hostId, strArg(args, "approval_id"), { session_id: sessionId, cols, rows }, { session_id: sessionId, cols, rows });
+          await db.update(tables.terminalSessions).set({ cols, rows }).where(eq(tables.terminalSessions.id, sessionId));
+          await rt.audit("terminal_session_resize", row.hostId, { session_id: sessionId, cols, rows });
           return { status: "resized" };
         },
       ),
@@ -1804,13 +1890,19 @@ export class McpController {
         async (rt, args) => {
           rt.requireScope("exec");
           const sessionId = strArg(args, "session_id");
-          const { db } = getDatabase();
-          const row = db.select().from(terminalSessions).where(and(eq(terminalSessions.id, sessionId), eq(terminalSessions.userId, rt.auth.userId))).get();
+          const { db, tables } = getAsyncDb();
+          const row = firstRow(
+            await db
+              .select()
+              .from(tables.terminalSessions)
+              .where(and(eq(tables.terminalSessions.id, sessionId), eq(tables.terminalSessions.userId, rt.auth.userId)))
+              .limit(1),
+          );
           if (!row) throw new Error("terminal session not found");
-          rt.loadHost(row.hostId);
-          rt.authorizeMutation("terminal_session_close", row.hostId, strArg(args, "approval_id"), { session_id: sessionId }, { session_id: sessionId });
-          db.update(terminalSessions).set({ state: "closed", endedAt: new Date().toISOString() }).where(eq(terminalSessions.id, sessionId)).run();
-          rt.audit("terminal_session_close", row.hostId, { session_id: sessionId });
+          await rt.loadHost(row.hostId);
+          await rt.authorizeMutation("terminal_session_close", row.hostId, strArg(args, "approval_id"), { session_id: sessionId }, { session_id: sessionId });
+          await db.update(tables.terminalSessions).set({ state: "closed", endedAt: new Date().toISOString() }).where(eq(tables.terminalSessions.id, sessionId));
+          await rt.audit("terminal_session_close", row.hostId, { session_id: sessionId });
           return { status: "closed" };
         },
       ),
@@ -1829,19 +1921,18 @@ export class McpController {
           if (rt.auth.hostRestrictionsEnabled && !hostId) {
             throw new Error("host_id is required for device-restricted MCP tokens");
           }
-          if (hostId) rt.loadHost(hostId);
-          const { db } = getDatabase();
-          const rows = db
+          if (hostId) await rt.loadHost(hostId);
+          const { db, tables } = getAsyncDb();
+          const rows = await db
             .select()
-            .from(auditEvents)
+            .from(tables.auditEvents)
             .where(
               hostId
-                ? and(eq(auditEvents.userId, rt.auth.userId), eq(auditEvents.resourceId, hostId))
-                : eq(auditEvents.userId, rt.auth.userId),
+                ? and(eq(tables.auditEvents.userId, rt.auth.userId), eq(tables.auditEvents.resourceId, hostId))
+                : eq(tables.auditEvents.userId, rt.auth.userId),
             )
-            .orderBy(desc(auditEvents.createdAt))
-            .limit(limit)
-            .all();
+            .orderBy(desc(tables.auditEvents.createdAt))
+            .limit(limit);
           return rows;
         },
       ),
@@ -1854,29 +1945,27 @@ export class McpController {
         async (rt, args) => {
           rt.requireScope("write");
           if (rt.auth.hostRestrictionsEnabled) throw new Error("Agent enrollment requires an unrestricted MCP token");
-          const host = rt.loadHost(strArg(args, "host_id"));
+          const host = await rt.loadHost(strArg(args, "host_id"));
           const code = randomToken("mtenroll_", 24);
           const id = crypto.randomUUID();
           const now = new Date();
-          const { db } = getDatabase();
-          db.insert(agentEnrollments)
-            .values({
-              id,
-              userId: rt.auth.userId,
-              name: host.name,
-              hostId: host.id,
-              codeHash: sha256Hex(code),
-              createdAt: now.toISOString(),
-              expiresAt: new Date(now.getTime() + 10 * 60_000).toISOString(),
-            })
-            .run();
-          rt.audit("agent_enrollment_create", host.id, { linked_host: true });
+          const { db, tables } = getAsyncDb();
+          await db.insert(tables.agentEnrollments).values({
+            id,
+            userId: rt.auth.userId,
+            name: host.name,
+            hostId: host.id,
+            codeHash: sha256Hex(code),
+            createdAt: now.toISOString(),
+            expiresAt: new Date(now.getTime() + 10 * 60_000).toISOString(),
+          });
+          await rt.audit("agent_enrollment_create", host.id, { linked_host: true });
           return {
             code,
             host_id: host.id,
             expires_in: 600,
             server_url: rt.origin,
-            install_command: `momken-terminal-agent enroll --server ${rt.origin} --code ${code}`,
+            install_command: `${readAppConfig().agentBinaryName} enroll --server ${rt.origin} --code ${code}`,
           };
         },
       ),
@@ -1888,11 +1977,11 @@ export class McpController {
         { properties: { host_id: hostIdProp, approval_id: { type: "string" } }, required: ["host_id"] },
         async (rt, args) => {
           rt.requireScope("write");
-          const host = rt.loadHost(strArg(args, "host_id"));
-          rt.authorizeMutation("agent_revoke", host.id, strArg(args, "approval_id"), { host_id: host.id, action: "revoke" }, { host_id: host.id, action: "revoke" });
-          const { db } = getDatabase();
-          db.delete(hosts).where(eq(hosts.id, host.id)).run();
-          rt.audit("agent_revoke", host.id, { revoked: true });
+          const host = await rt.loadHost(strArg(args, "host_id"));
+          await rt.authorizeMutation("agent_revoke", host.id, strArg(args, "approval_id"), { host_id: host.id, action: "revoke" }, { host_id: host.id, action: "revoke" });
+          const { db, tables } = getAsyncDb();
+          await db.delete(tables.hosts).where(eq(tables.hosts.id, host.id));
+          await rt.audit("agent_revoke", host.id, { revoked: true });
           return { status: "revoked" };
         },
       ),
@@ -1904,14 +1993,13 @@ export class McpController {
         { properties: {} },
         async (rt) => {
           rt.requireScope("read");
-          const { db } = getDatabase();
+          const { db, tables } = getAsyncDb();
           return db
             .select()
-            .from(mcpApprovals)
-            .where(and(eq(mcpApprovals.userId, rt.auth.userId), eq(mcpApprovals.tokenId, rt.auth.tokenId)))
-            .orderBy(desc(mcpApprovals.requestedAt))
-            .limit(50)
-            .all();
+            .from(tables.mcpApprovals)
+            .where(and(eq(tables.mcpApprovals.userId, rt.auth.userId), eq(tables.mcpApprovals.tokenId, rt.auth.tokenId)))
+            .orderBy(desc(tables.mcpApprovals.requestedAt))
+            .limit(50);
         },
       ),
 
@@ -1924,29 +2012,30 @@ export class McpController {
         { properties: {} },
         async (rt) => {
           rt.requireScope("read");
-          const { db } = getDatabase();
-          const rows = db
+          const { db, tables } = getAsyncDb();
+          const fetched = await db
             .select({
-              id: localMcpServers.id,
-              name: localMcpServers.name,
-              description: localMcpServers.description,
-              target: localMcpServers.target,
-              host_id: localMcpServers.hostId,
-              command: localMcpServers.command,
-              working_directory: localMcpServers.workingDirectory,
-              enabled: localMcpServers.enabled,
-              approval_required: localMcpServers.approvalRequired,
-              state: localMcpServerRuntime.state,
-              last_seen_at: localMcpServerRuntime.lastSeenAt,
-              created_at: localMcpServers.createdAt,
-              updated_at: localMcpServers.updatedAt,
+              id: tables.localMcpServers.id,
+              name: tables.localMcpServers.name,
+              description: tables.localMcpServers.description,
+              target: tables.localMcpServers.target,
+              host_id: tables.localMcpServers.hostId,
+              command: tables.localMcpServers.command,
+              working_directory: tables.localMcpServers.workingDirectory,
+              enabled: tables.localMcpServers.enabled,
+              approval_required: tables.localMcpServers.approvalRequired,
+              state: tables.localMcpServerRuntime.state,
+              last_seen_at: tables.localMcpServerRuntime.lastSeenAt,
+              created_at: tables.localMcpServers.createdAt,
+              updated_at: tables.localMcpServers.updatedAt,
             })
-            .from(localMcpServers)
-            .leftJoin(localMcpServerRuntime, eq(localMcpServerRuntime.serverId, localMcpServers.id))
-            .where(eq(localMcpServers.ownerUserId, rt.auth.userId))
-            .all()
-            .filter((r) => r.target !== "device" || !rt.auth.hostRestrictionsEnabled || (r.host_id && rt.auth.allowedHosts.includes(r.host_id)));
-          rt.audit("local_mcp_servers_list", null, { server_count: rows.length });
+            .from(tables.localMcpServers)
+            .leftJoin(tables.localMcpServerRuntime, eq(tables.localMcpServerRuntime.serverId, tables.localMcpServers.id))
+            .where(eq(tables.localMcpServers.ownerUserId, rt.auth.userId));
+          const rows = fetched.filter(
+            (r) => r.target !== "device" || !rt.auth.hostRestrictionsEnabled || (r.host_id && rt.auth.allowedHosts.includes(r.host_id)),
+          );
+          await rt.audit("local_mcp_servers_list", null, { server_count: rows.length });
           return rows;
         },
       ),
@@ -1959,17 +2048,26 @@ export class McpController {
         async (rt, args) => {
           rt.requireScope("read");
           const serverId = strArg(args, "server_id");
-          const { db } = getDatabase();
-          const srv = db.select().from(localMcpServers).where(and(eq(localMcpServers.id, serverId), eq(localMcpServers.ownerUserId, rt.auth.userId))).get();
+          const { db, tables } = getAsyncDb();
+          const srv = firstRow(
+            await db
+              .select()
+              .from(tables.localMcpServers)
+              .where(and(eq(tables.localMcpServers.id, serverId), eq(tables.localMcpServers.ownerUserId, rt.auth.userId)))
+              .limit(1),
+          );
           if (!srv) throw new Error("local MCP server not found");
           if (!srv.enabled) throw new Error("local MCP server is disabled");
-          if (srv.target === "device" && srv.hostId) rt.loadHost(srv.hostId);
-          return db
-            .select({ tool_name: localMcpServerTools.toolName, description: localMcpServerTools.toolDescription, input_schema: localMcpServerTools.inputSchema })
-            .from(localMcpServerTools)
-            .where(and(eq(localMcpServerTools.serverId, serverId), eq(localMcpServerTools.enabled, true)))
-            .all()
-            .map((t) => ({ name: `local_mcp.${serverId}.${t.tool_name}`, ...t }));
+          if (srv.target === "device" && srv.hostId) await rt.loadHost(srv.hostId);
+          const toolRows = await db
+            .select({
+              tool_name: tables.localMcpServerTools.toolName,
+              description: tables.localMcpServerTools.toolDescription,
+              input_schema: tables.localMcpServerTools.inputSchema,
+            })
+            .from(tables.localMcpServerTools)
+            .where(and(eq(tables.localMcpServerTools.serverId, serverId), eq(tables.localMcpServerTools.enabled, true)));
+          return toolRows.map((t) => ({ name: `local_mcp.${serverId}.${t.tool_name}`, ...t }));
         },
       ),
       tool(
@@ -1983,15 +2081,33 @@ export class McpController {
           const serverId = strArg(args, "server_id");
           const toolName = strArg(args, "tool_name");
           const toolArgs = (args.arguments && typeof args.arguments === "object" ? args.arguments : {}) as Record<string, unknown>;
-          const { db } = getDatabase();
-          const srv = db.select().from(localMcpServers).where(and(eq(localMcpServers.id, serverId), eq(localMcpServers.ownerUserId, rt.auth.userId))).get();
+          const { db, tables } = getAsyncDb();
+          const srv = firstRow(
+            await db
+              .select()
+              .from(tables.localMcpServers)
+              .where(and(eq(tables.localMcpServers.id, serverId), eq(tables.localMcpServers.ownerUserId, rt.auth.userId)))
+              .limit(1),
+          );
           if (!srv || !srv.enabled) throw new Error("local MCP server not found or disabled");
-          if (srv.target === "device" && srv.hostId) rt.loadHost(srv.hostId);
-          const allowedTool = db.select().from(localMcpServerTools).where(and(eq(localMcpServerTools.serverId, serverId), eq(localMcpServerTools.toolName, toolName), eq(localMcpServerTools.enabled, true))).get();
+          if (srv.target === "device" && srv.hostId) await rt.loadHost(srv.hostId);
+          const allowedTool = firstRow(
+            await db
+              .select()
+              .from(tables.localMcpServerTools)
+              .where(
+                and(
+                  eq(tables.localMcpServerTools.serverId, serverId),
+                  eq(tables.localMcpServerTools.toolName, toolName),
+                  eq(tables.localMcpServerTools.enabled, true),
+                ),
+              )
+              .limit(1),
+          );
           if (!allowedTool) throw new Error("local MCP tool is not enabled in allowlist");
 
           if (srv.approvalRequired || rt.auth.requireApproval) {
-            rt.authorizeMutation("local_mcp_tool_call", srv.hostId, strArg(args, "approval_id"), { server_id: serverId, tool_name: toolName, arguments: toolArgs }, { server_id: serverId, tool_name: toolName });
+            await rt.authorizeMutation("local_mcp_tool_call", srv.hostId, strArg(args, "approval_id"), { server_id: serverId, tool_name: toolName, arguments: toolArgs }, { server_id: serverId, tool_name: toolName });
           }
 
           if (srv.target === "device" && srv.hostId) {
@@ -2009,7 +2125,7 @@ export class McpController {
           const parsedArgs = JSON.parse(decryptSecret(encKey, srv.argsCiphertext)) as string[];
           const parsedEnv = JSON.parse(decryptSecret(encKey, srv.environmentCiphertext)) as Record<string, string>;
           const result = await runLocalStdioMcpRpc(srv.command, parsedArgs, srv.workingDirectory, parsedEnv, "tools/call", toolName, toolArgs);
-          rt.audit("local_mcp_tool_call", srv.hostId, { server_id: serverId, tool_name: toolName });
+          await rt.audit("local_mcp_tool_call", srv.hostId, { server_id: serverId, tool_name: toolName });
           return result;
         },
       ),
@@ -2022,12 +2138,18 @@ export class McpController {
         async (rt, args) => {
           rt.requireScope("exec");
           const serverId = strArg(args, "server_id");
-          const { db, sqlite } = getDatabase();
-          const srv = db.select().from(localMcpServers).where(and(eq(localMcpServers.id, serverId), eq(localMcpServers.ownerUserId, rt.auth.userId))).get();
+          const { db, tables } = getAsyncDb();
+          const srv = firstRow(
+            await db
+              .select()
+              .from(tables.localMcpServers)
+              .where(and(eq(tables.localMcpServers.id, serverId), eq(tables.localMcpServers.ownerUserId, rt.auth.userId)))
+              .limit(1),
+          );
           if (!srv || !srv.enabled) throw new Error("local MCP server not found or disabled");
           let toolsList: Array<{ name: string; description?: string; inputSchema?: Record<string, unknown> }> = [];
           if (srv.target === "device" && srv.hostId) {
-            rt.loadHost(srv.hostId);
+            await rt.loadHost(srv.hostId);
             const { output } = await this.agents.runAgentTask(srv.hostId, rt.auth.userId, "local_mcp_discover", {
               command: srv.command,
               args_ciphertext: srv.argsCiphertext,
@@ -2043,12 +2165,12 @@ export class McpController {
             toolsList = res?.tools ?? [];
           }
           const now = new Date().toISOString();
-          sqlite.transaction(() => {
-            const existing = db.select().from(localMcpServerTools).where(eq(localMcpServerTools.serverId, serverId)).all();
+          await db.transaction(async (tx) => {
+            const existing = await tx.select().from(tables.localMcpServerTools).where(eq(tables.localMcpServerTools.serverId, serverId));
             const enabledMap = new Map(existing.map((e) => [e.toolName, e.enabled]));
-            db.delete(localMcpServerTools).where(eq(localMcpServerTools.serverId, serverId)).run();
+            await tx.delete(tables.localMcpServerTools).where(eq(tables.localMcpServerTools.serverId, serverId));
             for (const item of toolsList) {
-              db.insert(localMcpServerTools).values({
+              await tx.insert(tables.localMcpServerTools).values({
                 id: crypto.randomUUID(),
                 serverId,
                 toolName: item.name,
@@ -2056,10 +2178,10 @@ export class McpController {
                 inputSchema: item.inputSchema ?? {},
                 enabled: enabledMap.get(item.name) ?? false,
                 discoveredAt: now,
-              }).run();
+              });
             }
-          })();
-          rt.audit("local_mcp_server_tools_refresh", srv.hostId, { server_id: serverId, discovered_count: toolsList.length });
+          });
+          await rt.audit("local_mcp_server_tools_refresh", srv.hostId, { server_id: serverId, discovered_count: toolsList.length });
           return { server_id: serverId, discovered_count: toolsList.length, tools_require_owner_allowlist: true };
         },
       ),
@@ -2072,8 +2194,7 @@ export class McpController {
           enhanced.inputSchema,
           async (rt, args) => {
             rt.requireScope(enhanced.requiredScope);
-            const { sqlite } = getDatabase();
-            const dataSource = new SqliteMcpPlatformDataSource(sqlite);
+            const dataSource = new AsyncDrizzleMcpPlatformDataSource();
             const caller: McpCallerContext = {
               tokenId: rt.auth.tokenId,
               userId: rt.auth.userId,
@@ -2144,16 +2265,16 @@ export class McpController {
       checkPath: () => {
         // Gateway policy layer enforces path/tool constraints
       },
-      loadHost: (hostId) => {
+      loadHost: async (hostId) => {
         const cleanId = hostId.trim();
         if (!cleanId) throw new Error("host_id is required");
         return loadOwnedHostConfig(auth.userId, cleanId);
       },
-      authorizeMutation: () => {
+      authorizeMutation: async () => {
         // Gateway policy & approval engine already evaluated mutation approval before routing
       },
-      audit: (tName, hostId, metadata) => {
-        recordAuditEvent({
+      audit: async (tName, hostId, metadata) => {
+        await recordAuditEvent({
           userId: auth.userId,
           actorType: "mcp",
           action: "mcp.gateway.builtin_tool",

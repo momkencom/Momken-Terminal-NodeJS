@@ -9,11 +9,9 @@ import {
   Search,
   Server,
   ShieldCheck,
-  Wifi,
   WifiOff,
   Trash2,
   Eye,
-  Folder,
   Pencil,
   Tag,
 } from "lucide-react";
@@ -183,7 +181,7 @@ export function DeviceOverview(props: Props) {
         ))}
       </section>
 
-      <Card className="gap-0 rounded-lg border-border py-0 shadow-none">
+      <Card className="gap-0 rounded-2xl border-border py-0 shadow-none">
         <CardHeader className="gap-3 border-b border-border px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
           <div className="min-w-0 space-y-1">
             <CardTitle className="text-base font-semibold">
@@ -284,9 +282,9 @@ export function DeviceOverview(props: Props) {
                     <div key={device.id} className="space-y-3 p-4">
                       <div className="flex items-start justify-between gap-3">
                         <div className="flex min-w-0 items-center gap-3">
-                          <span className="grid size-10 shrink-0 place-items-center rounded-lg border border-border bg-muted/40">
+                          <span className="grid size-10 shrink-0 place-items-center rounded-xl border border-border bg-muted/40">
                             {agent ? (
-                              <Cloud className="size-4.5 text-primary" />
+                              <Cloud className="size-4.5 text-foreground" />
                             ) : (
                               <Server className="size-4.5 text-muted-foreground" />
                             )}
@@ -300,35 +298,27 @@ export function DeviceOverview(props: Props) {
                             </p>
                           </div>
                         </div>
-                        <span
-                          className={`inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-xs font-medium ${
-                            online
-                              ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
-                              : "bg-muted text-muted-foreground"
-                          }`}
-                        >
-                          {online ? <Wifi className="size-3.5" /> : <WifiOff className="size-3.5" />}
-                          {connectionStatus}
+                        <span className="inline-flex shrink-0 items-center gap-1.5 text-xs font-medium">
+                          <span
+                            className={`size-2 rounded-full ${
+                              online ? "bg-[#10a37f]" : "bg-muted-foreground/40"
+                            }`}
+                          />
+                          <span className={online ? "text-foreground" : "text-muted-foreground"}>
+                            {connectionStatus}
+                          </span>
                         </span>
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-                        <span className="font-medium text-foreground">{connectionLabel}</span>
-                        {device.folder_id && folderMap.get(device.folder_id) && (
-                          <span className="inline-flex items-center gap-1 rounded-md bg-muted px-2 py-0.5 text-[11px] font-medium text-foreground">
-                            <Folder className="size-3" />
-                            {folderMap.get(device.folder_id)}
-                          </span>
-                        )}
-                        {(device.tags ?? []).map((tag) => (
-                          <span
-                            key={tag}
-                            className="rounded-md border border-border px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground"
-                          >
-                            #{tag}
-                          </span>
-                        ))}
-                      </div>
+                      <p className="truncate text-xs text-muted-foreground">
+                        {[
+                          connectionLabel,
+                          device.folder_id ? folderMap.get(device.folder_id) : null,
+                          ...(device.tags ?? []).slice(0, 3).map((tag) => `#${tag}`),
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </p>
 
                       <div className="grid grid-cols-2 gap-2 pt-1">
                         <Button
@@ -413,38 +403,26 @@ export function DeviceOverview(props: Props) {
                         <TableRow key={device.id} className="h-12 hover:bg-muted/30">
                           <TableCell className="ps-5">
                             <div className="flex min-w-44 items-center gap-3">
-                              <span className="grid size-8 shrink-0 place-items-center rounded-md border border-border bg-muted/40">
-                                {agent ? <Cloud className="size-4 text-primary" /> : <Server className="size-4 text-muted-foreground" />}
+                              <span className="grid size-8 shrink-0 place-items-center rounded-lg border border-border bg-muted/40">
+                                {agent ? <Cloud className="size-4 text-foreground" /> : <Server className="size-4 text-muted-foreground" />}
                               </span>
                               <span className="min-w-0">
                                 <span className="block truncate text-sm font-medium text-foreground">
                                   {device.name}
                                 </span>
-                                <span className="block truncate font-mono text-xs tabular-nums text-muted-foreground">
+                                <span className="block truncate font-mono text-xs tabular-nums text-muted-foreground" dir="ltr">
                                   {device.hostname}:{device.port}
                                 </span>
                                 {(Boolean(device.folder_id && folderMap.get(device.folder_id)) ||
                                   (device.tags && device.tags.length > 0)) && (
-                                  <span className="mt-1 flex flex-wrap items-center gap-1">
-                                    {device.folder_id && folderMap.get(device.folder_id) && (
-                                      <span className="inline-flex items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
-                                        <Folder className="size-2.5" />
-                                        {folderMap.get(device.folder_id)}
-                                      </span>
-                                    )}
-                                    {(device.tags ?? []).slice(0, 3).map((tag) => (
-                                      <span
-                                        key={tag}
-                                        className="rounded border border-border px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground"
-                                      >
-                                        #{tag}
-                                      </span>
-                                    ))}
-                                    {(device.tags ?? []).length > 3 && (
-                                      <span className="text-[10px] text-muted-foreground">
-                                        +{(device.tags ?? []).length - 3}
-                                      </span>
-                                    )}
+                                  <span className="mt-0.5 block truncate font-mono text-[11px] text-muted-foreground">
+                                    {[
+                                      device.folder_id ? folderMap.get(device.folder_id) : null,
+                                      ...(device.tags ?? []).slice(0, 3).map((tag) => `#${tag}`),
+                                      (device.tags ?? []).length > 3 ? `+${(device.tags ?? []).length - 3}` : null,
+                                    ]
+                                      .filter(Boolean)
+                                      .join(" · ")}
                                   </span>
                                 )}
                               </span>
@@ -460,19 +438,15 @@ export function DeviceOverview(props: Props) {
                             )}
                           </TableCell>
                           <TableCell>
-                            <span
-                              className={`inline-flex items-center gap-1.5 text-xs font-medium ${
-                                online
-                                  ? "text-emerald-700 dark:text-emerald-400"
-                                  : "text-muted-foreground"
-                              }`}
-                            >
-                              {online ? (
-                                <Wifi className="size-3.5" />
-                              ) : (
-                                <WifiOff className="size-3.5" />
-                              )}
-                              {connectionStatus}
+                            <span className="inline-flex items-center gap-1.5 text-xs font-medium">
+                              <span
+                                className={`size-2 rounded-full ${
+                                  online ? "bg-[#10a37f]" : "bg-muted-foreground/40"
+                                }`}
+                              />
+                              <span className={online ? "text-foreground" : "text-muted-foreground"}>
+                                {connectionStatus}
+                              </span>
                             </span>
                           </TableCell>
                           <TableCell className="font-mono text-xs text-muted-foreground">
@@ -511,7 +485,7 @@ export function DeviceOverview(props: Props) {
         </CardContent>
       </Card>
       <Dialog open={renameTarget !== null} onOpenChange={(open) => { if (!open && !renaming) setRenameTarget(null); }}>
-        <DialogContent dir={ar ? "rtl" : "ltr"}>
+        <DialogContent dir={ar ? "rtl" : "ltr"} className="max-h-[90dvh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>{ar ? "تغيير اسم الجهاز" : "Rename device"}</DialogTitle>
             <DialogDescription>{ar ? "غيّر الاسم المعروض في قائمة Devices فقط. لن تتغير هوية الجهاز أو عنوان الخادم أو إعدادات الاتصال." : "Change only the label shown in the Devices list. Device identity, server address and connection settings will remain unchanged."}</DialogDescription>
@@ -532,7 +506,7 @@ export function DeviceOverview(props: Props) {
           if (!open && !organizing) setOrganizeTarget(null);
         }}
       >
-        <DialogContent dir={ar ? "rtl" : "ltr"}>
+        <DialogContent dir={ar ? "rtl" : "ltr"} className="max-h-[90dvh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>
               {ar ? "تنظيم الجهاز" : "Organize device"} · {organizeTarget?.name}
@@ -626,11 +600,11 @@ export function DeviceOverview(props: Props) {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-      <ConfirmActionDialog open={deleteTarget !== null} onOpenChange={(open) => { if (!open) setDeleteTarget(null); }} title={ar ? "حذف الجهاز؟" : "Delete device?"} description={ar ? "سيتم حذف بيانات الاتصال واعتماد Agent لهذا الجهاز. أغلق جلسات الطرفية النشطة أولاً." : "This removes the saved connection and Agent enrollment. Close active terminal sessions first."} cancelLabel={ar ? "إلغاء" : "Cancel"} confirmLabel={ar ? "حذف الجهاز" : "Delete device"} busy={deleting} onConfirm={async () => { if (!deleteTarget) return; setDeleting(true); try { await props.onDeleteDevice(deleteTarget.id); setDeleteTarget(null); } finally { setDeleting(false); } }} />
+      <ConfirmActionDialog open={deleteTarget !== null} onOpenChange={(open) => { if (!open) setDeleteTarget(null); }} title={ar ? "حذف الجهاز؟" : "Delete device?"} description={ar ? "سيتم حذف بيانات الاتصال واعتماد Agent وسجل القياسات لهذا الجهاز." : "This removes the saved connection, Agent enrollment, and telemetry history for this device."} cancelLabel={ar ? "إلغاء" : "Cancel"} confirmLabel={ar ? "حذف الجهاز" : "Delete device"} busy={deleting} onConfirm={async () => { if (!deleteTarget) return; setDeleting(true); try { await props.onDeleteDevice(deleteTarget.id); setDeleteTarget(null); } finally { setDeleting(false); } }} />
       <div className="grid gap-3 lg:grid-cols-2">
-        <Card className="shadow-none">
+        <Card className="rounded-2xl border-border bg-card shadow-none">
           <CardContent className="flex items-start gap-3 p-4">
-            <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-muted">
+            <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-muted">
               <ShieldCheck className="size-4" />
             </span>
             <div className="min-w-0">
@@ -644,12 +618,12 @@ export function DeviceOverview(props: Props) {
               </p>
             </div>
             <Badge variant="secondary" className="ms-auto shrink-0">
-              <CircleCheck className="me-1 size-3" />
+              <CircleCheck className="me-1 size-3 text-[#10a37f]" />
               {ar ? "مفعّل" : "Enabled"}
             </Badge>
           </CardContent>
         </Card>
-        <Card className="shadow-none">
+        <Card className="rounded-2xl border-border bg-card shadow-none">
           <CardContent className="flex items-start gap-3 p-4">
             <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-muted">
               <Activity className="size-4" />

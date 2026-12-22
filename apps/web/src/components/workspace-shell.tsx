@@ -1,15 +1,15 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
+import { useEffect, useRef, useState } from "react";
+import { toast } from "sonner";
+import { createReconnectingSseClient } from "@/lib/sse-reconnect";
 import {
-  Activity,
   BellRing,
   ChevronDown,
   Cloud,
   Command,
-  CreditCard,
-  Folder,
   Globe2,
   KeyRound,
   LayoutGrid,
@@ -20,15 +20,14 @@ import {
   Shield,
   ShieldAlert,
   ShieldCheck,
-  SlidersHorizontal,
   Store,
   Sun,
-  Terminal,
   TerminalSquare,
   Variable,
 } from "lucide-react";
 import { useTheme } from "next-themes";
 import type { ReactNode } from "react";
+import { useAppConfig } from "@/components/app-config-provider";
 import { WorkspacePageHeader } from "@/components/workspace-components";
 import { WorkspaceCommandPalette } from "@/components/workspace-command-palette";
 import { useWorkspace } from "@/components/workspace-context";
@@ -73,8 +72,8 @@ import {
   SidebarMenuButton,
   SidebarMenuItem,
   SidebarProvider,
-  SidebarSeparator,
   SidebarTrigger,
+  useSidebar,
 } from "@/components/ui/sidebar";
 import {
   Tooltip,
@@ -94,29 +93,25 @@ const shellCopy: Record<
     appearance: string;
     online: string;
     offline: string;
-    encryptedTitle: string;
     encryptedNotice: string;
     signOut: string;
-    adminLabel: string;
     accountMenu: string;
     primaryNav: string;
-    mobileNav: Record<"hosts" | "connect" | "terminal" | "files" | "settings", string>;
+    mobileNav: Record<"fleet" | "hosts" | "connect" | "agents" | "settings", string>;
   }
 > = {
   en: {
     titles: {
-      connect: "Connect Agent",
+      fleet: "Fleet overview",
       hosts: "Devices",
-      terminal: "Terminal",
-      files: "Files",
+      connect: "Connect Agent",
+      alerts: "Alerts center",
+      jobs: "Jobs & Alerts",
+      device: "Device overview",
+      control: "Device control",
       agents: "MCP access",
       gateway: "MCP Gateway",
       marketplace: "Marketplace",
-      fleet: "Fleet overview",
-      alerts: "Alerts center",
-      device: "Device overview",
-      control: "Device control",
-      jobs: "Jobs & Alerts",
       secrets: "Secrets Vault",
       environment: "Environment Variables",
       audit: "Audit Log",
@@ -125,27 +120,25 @@ const shellCopy: Record<
       admin: "Admin Console",
     },
     descriptions: {
+      fleet:
+        "Real-time CPU, memory, disk, Agent health, and active alerts across all devices.",
+      hosts: "Devices connected and managed via Connector Agent.",
       connect:
         "Enroll a device with Connector Agent and track registration and connectivity in one place.",
-      hosts: "Devices connected and managed via Connector Agent.",
-      terminal: "Run interactive remote shell sessions on connected devices.",
-      files: "Browse and manage files on connected devices.",
+      alerts:
+        "Filter, acknowledge, resolve, and export fleet resource and offline Agent alerts.",
+      jobs:
+        "Execute bounded remote commands with Vault secret injection and review resource alert history.",
+      device:
+        "Real-time CPU and memory utilization, host identity and active resource alerts.",
+      control:
+        "Manage host identity, Connector Agent status, alert thresholds, privileged policy and guarded power actions.",
       agents:
         "Manage MCP access, local integrations and the tool permissions available to agents.",
       gateway:
         "Single control layer routing AI agent calls across upstream MCP servers with encrypted auth, access policies, and unified audit logs.",
       marketplace:
         "Discover, scan, and bind external MCP servers and OpenAPI REST APIs into your unified MCP Gateway with one click.",
-      fleet:
-        "Real-time CPU, memory, disk, Agent health, and active alerts across all devices.",
-      alerts:
-        "Filter, acknowledge, resolve, and export fleet resource and offline Agent alerts.",
-      device:
-        "Real-time CPU and memory utilization, host identity and active resource alerts.",
-      control:
-        "Manage host identity, Connector Agent status, alert thresholds, privileged policy and guarded power actions.",
-      jobs:
-        "Execute bounded remote commands with Vault secret injection and review resource alert history.",
       secrets:
         "Manage secrets centrally while keeping stored values write-only in the interface.",
       environment:
@@ -161,7 +154,7 @@ const shellCopy: Record<
     },
     groups: {
       WORKSPACE: "Workspace",
-      OPERATIONS: "Operations",
+      AI: "AI & MCP",
       SECURITY: "Security & Vault",
       ACCOUNT: "Account",
     },
@@ -171,34 +164,30 @@ const shellCopy: Record<
     appearance: "Toggle theme",
     online: "API connected",
     offline: "API unavailable",
-    encryptedTitle: "Zero-trust vault",
-    encryptedNotice: "Credentials and tokens are encrypted at rest.",
+    encryptedNotice: "Credentials encrypted at rest.",
     signOut: "Sign out",
-    adminLabel: "Account",
     accountMenu: "Account menu",
     primaryNav: "Primary navigation",
     mobileNav: {
+      fleet: "Fleet",
       hosts: "Devices",
       connect: "Connect",
-      terminal: "Terminal",
-      files: "Files",
+      agents: "MCP",
       settings: "Settings",
     },
   },
   ar: {
     titles: {
-      connect: "ربط Agent",
+      fleet: "نظرة عامة على الأسطول",
       hosts: "الأجهزة",
-      terminal: "الطرفية",
-      files: "الملفات",
+      connect: "ربط Agent",
+      alerts: "مركز التنبيهات",
+      jobs: "المهام والتنبيهات",
+      device: "نظرة عامة على الجهاز",
+      control: "التحكم وإدارة الجهاز",
       agents: "وصول MCP",
       gateway: "بوابة MCP الموحدة",
       marketplace: "متجر التطبيقات",
-      fleet: "نظرة عامة على الأسطول",
-      alerts: "مركز التنبيهات",
-      device: "نظرة عامة على الجهاز",
-      control: "التحكم وإدارة الجهاز",
-      jobs: "المهام والتنبيهات",
       secrets: "خزنة الأسرار",
       environment: "متغيرات البيئة",
       audit: "سجل التدقيق",
@@ -207,26 +196,24 @@ const shellCopy: Record<
       admin: "لوحة الإدارة",
     },
     descriptions: {
+      fleet:
+        "استهلاك المعالج والذاكرة والقرص وحالة Connector Agent والتنبيهات النشطة لجميع الأجهزة.",
+      hosts: "الأجهزة المرتبطة والمدارة عبر Connector Agent.",
       connect:
         "اربط جهازاً عبر Connector Agent، وتابع حالة التسجيل والاتصال من مكان واحد.",
-      hosts: "الأجهزة المرتبطة والمدارة عبر Connector Agent.",
-      terminal: "تشغيل جلسات طرفية تفاعلية عن بُعد على الأجهزة المتصلة.",
-      files: "استعراض وإدارة ملفات الأجهزة المتصلة.",
+      alerts:
+        "تصفية تنبيهات الموارد وانقطاع اتصال Agent والإقرار بها وحلها وتصديرها بصيغة CSV.",
+      jobs:
+        "تشغيل مهام عن بُعد مع حقن الأسرار من الخزنة ومتابعة سجل التنفيذ والتنبيهات.",
+      device: "استهلاك المعالج والذاكرة في الوقت الفعلي وهوية الجهاز والتنبيهات النشطة.",
+      control:
+        "إدارة هوية الجهاز وحالة Connector Agent وحدود التنبيهات والسياسات المميزة وإجراءات الطاقة المحمية.",
       agents:
         "إدارة وصول MCP والتكاملات المحلية وصلاحيات الأدوات المتاحة للوكلاء.",
       gateway:
         "نقطة تحكم موحدة لتوجيه استدعاءات وكلاء الذكاء الاصطناعي عبر خوادم MCP مع حقن الاعتمادات، وسياسات الوصول، وسجل تدقيق موحد.",
       marketplace:
         "اكتشف وافحص واربط خوادم MCP وواجهات OpenAPI/REST الخارجية ببوابة MCP الموحدة بنقرة واحدة.",
-      fleet:
-        "استهلاك المعالج والذاكرة والقرص وحالة Connector Agent والتنبيهات النشطة لجميع الأجهزة.",
-      alerts:
-        "تصفية تنبيهات الموارد وانقطاع اتصال Agent والإقرار بها وحلها وتصديرها بصيغة CSV.",
-      device: "استهلاك المعالج والذاكرة في الوقت الفعلي وهوية الجهاز والتنبيهات النشطة.",
-      control:
-        "إدارة هوية الجهاز وحالة Connector Agent وحدود التنبيهات والسياسات المميزة وإجراءات الطاقة المحمية.",
-      jobs:
-        "تشغيل مهام عن بُعد مع حقن الأسرار من الخزنة ومتابعة سجل التنفيذ والتنبيهات.",
       secrets:
         "إدارة الأسرار مركزياً مع إظهار البيانات الوصفية دون كشف القيم المخزنة.",
       environment: "تنظيم متغيرات البيئة وربطها بنطاق الاستخدام المصرّح به.",
@@ -241,7 +228,7 @@ const shellCopy: Record<
     },
     groups: {
       WORKSPACE: "مساحة العمل",
-      OPERATIONS: "العمليات",
+      AI: "الذكاء الاصطناعي وMCP",
       SECURITY: "الأمان والأسرار",
       ACCOUNT: "الحساب",
     },
@@ -251,17 +238,15 @@ const shellCopy: Record<
     appearance: "تغيير المظهر",
     online: "واجهة API متصلة",
     offline: "واجهة API غير متاحة",
-    encryptedTitle: "حماية البيانات",
     encryptedNotice: "يتم تشفير بيانات الاعتماد قبل تخزينها.",
     signOut: "تسجيل الخروج",
-    adminLabel: "الحساب",
     accountMenu: "قائمة الحساب",
     primaryNav: "التنقل الرئيسي",
     mobileNav: {
+      fleet: "الأسطول",
       hosts: "الأجهزة",
       connect: "ربط",
-      terminal: "الطرفية",
-      files: "الملفات",
+      agents: "MCP",
       settings: "الإعدادات",
     },
   },
@@ -274,21 +259,19 @@ const navGroups: {
   {
     label: "WORKSPACE",
     items: [
-      { id: "connect", icon: Cloud },
+      { id: "fleet", icon: LayoutGrid },
       { id: "hosts", icon: Server },
-      { id: "agents", icon: Command },
-      { id: "gateway", icon: Network },
-      { id: "marketplace", icon: Store },
+      { id: "connect", icon: Cloud },
+      { id: "alerts", icon: BellRing },
+      { id: "jobs", icon: TerminalSquare },
     ],
   },
   {
-    label: "OPERATIONS",
+    label: "AI",
     items: [
-      { id: "fleet", icon: LayoutGrid },
-      { id: "alerts", icon: BellRing },
-      { id: "device", icon: Activity },
-      { id: "control", icon: SlidersHorizontal },
-      { id: "jobs", icon: TerminalSquare },
+      { id: "agents", icon: Command },
+      { id: "gateway", icon: Network },
+      { id: "marketplace", icon: Store },
     ],
   },
   {
@@ -302,12 +285,133 @@ const navGroups: {
   {
     label: "ACCOUNT",
     items: [
-      { id: "billing", icon: CreditCard },
       { id: "settings", icon: Settings },
       { id: "admin", icon: Shield },
     ],
   },
 ];
+
+function NavMenuContent() {
+  const pathname = usePathname();
+  const { locale } = useLocale();
+  const { hosts, profile } = useWorkspace();
+  const isAdminUser = profile.role === "admin" || profile.role === "super_admin";
+  const { isMobile, setOpenMobile } = useSidebar();
+  const [unreadAuditCount, setUnreadAuditCount] = useState(0);
+
+  const activeSection: WorkspaceSection =
+    getWorkspaceSectionFromURL(pathname, "") ?? "fleet";
+
+  const t = shellCopy[locale];
+
+  return (
+    <>
+      <SidebarHeader className="gap-2 px-3 py-3">
+        <Link
+          href={workspaceRouteBySection.fleet}
+          onClick={() => {
+            if (isMobile) setOpenMobile(false);
+          }}
+          className="flex items-center gap-2.5 px-1 outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-lg"
+        >
+          <div className="grid size-8 shrink-0 place-items-center rounded-xl bg-foreground text-background">
+            <Cloud className="size-4" />
+          </div>
+          <div className="min-w-0 flex-1 group-data-[collapsible=icon]:hidden">
+            <div className="truncate text-sm font-semibold tracking-tight text-sidebar-foreground">
+              {locale === "ar" ? "منصة مؤمكن" : "Momken Terminal"}
+            </div>
+            <div className="truncate text-[11px] text-muted-foreground">
+              {locale === "ar" ? "الأجهزة والبنية التحتية" : "Devices & infrastructure"}
+            </div>
+          </div>
+        </Link>
+      </SidebarHeader>
+      <SidebarContent className="gap-0.5 px-2.5 py-1">
+        {navGroups.map((group) => (
+          <SidebarGroup key={group.label} className="py-1">
+            <SidebarGroupLabel className="h-6 px-2 text-[11px] font-medium text-muted-foreground">
+              {t.groups[group.label] ?? group.label}
+            </SidebarGroupLabel>
+            <SidebarGroupContent>
+              <SidebarMenu>
+                {group.items
+                  .filter(
+                    (item) =>
+                      primaryWorkspaceSections.includes(item.id) &&
+                      (item.id !== "admin" || isAdminUser),
+                  )
+                  .map((item) => {
+                    const Icon = item.icon;
+                    const href = workspaceRouteBySection[item.id];
+                    const isActive =
+                      activeSection === item.id ||
+                      (item.id === "hosts" &&
+                        (activeSection === "device" || activeSection === "control")) ||
+                      (item.id === "settings" && activeSection === "billing");
+                    return (
+                      <SidebarMenuItem key={item.id}>
+                        <SidebarMenuButton
+                          isActive={isActive}
+                          tooltip={t.titles[item.id]}
+                          render={
+                            <Link
+                              href={href}
+                              onClick={() => {
+                                if (item.id === "audit") setUnreadAuditCount(0);
+                                if (isMobile) setOpenMobile(false);
+                              }}
+                            />
+                          }
+                        >
+                          <Icon />
+                          <span className="truncate">
+                            {t.titles[item.id]}
+                          </span>
+                        </SidebarMenuButton>
+                        {item.id === "hosts" && hosts.length > 0 && (
+                          <SidebarMenuBadge className="tabular-nums">
+                            {hosts.length}
+                          </SidebarMenuBadge>
+                        )}
+                        {item.id === "audit" &&
+                          unreadAuditCount > 0 &&
+                          activeSection !== "audit" && (
+                            <SidebarMenuBadge className="tabular-nums">
+                              {unreadAuditCount}
+                            </SidebarMenuBadge>
+                          )}
+                      </SidebarMenuItem>
+                    );
+                  })}
+              </SidebarMenu>
+            </SidebarGroupContent>
+          </SidebarGroup>
+        ))}
+      </SidebarContent>
+      <SidebarFooter className="gap-2 p-3">
+        <div className="flex items-center gap-2 px-2 py-1 text-[11px] text-muted-foreground group-data-[collapsible=icon]:hidden">
+          <ShieldCheck className="size-3.5 shrink-0 text-[#10a37f]" />
+          <span className="leading-snug">{t.encryptedNotice}</span>
+        </div>
+        <Separator className="bg-sidebar-border" />
+        <div className="flex items-center gap-2.5 rounded-xl px-2 py-1.5 transition-colors hover:bg-sidebar-accent group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0">
+          <div className="grid size-8 shrink-0 place-items-center rounded-full bg-foreground text-[11px] font-semibold text-background">
+            {getProfileInitials(profile.name, profile.email)}
+          </div>
+          <div className="min-w-0 flex-1 group-data-[collapsible=icon]:hidden">
+            <div className="truncate text-xs font-medium text-sidebar-foreground">
+              {getProfileDisplayName(profile)}
+            </div>
+            <div className="truncate text-[11px] text-muted-foreground">
+              {profile.email || "—"}
+            </div>
+          </div>
+        </div>
+      </SidebarFooter>
+    </>
+  );
+}
 
 export function WorkspaceShell({
   children,
@@ -317,14 +421,97 @@ export function WorkspaceShell({
   sectionOverride?: WorkspaceSection;
 }) {
   const pathname = usePathname();
+  const router = useRouter();
   const { locale, isRTL, toggleLocale } = useLocale();
   const { resolvedTheme, setTheme } = useTheme();
   const themeMounted = useHydrated();
-  const { hosts, apiOnline, profile } = useWorkspace();
+  const { apiOnline, profile } = useWorkspace();
+  const appConfig = useAppConfig();
   const isAdminUser = profile.role === "admin" || profile.role === "super_admin";
 
   const activeSection: WorkspaceSection =
-    sectionOverride ?? getWorkspaceSectionFromURL(pathname, "") ?? "connect";
+    sectionOverride ?? getWorkspaceSectionFromURL(pathname, "") ?? "fleet";
+  const watchSecurityAuditStream =
+    activeSection === "secrets" || activeSection === "environment";
+  const [unreadAuditCount, setUnreadAuditCount] = useState(0);
+  const lastAuditToastAtRef = useRef(0);
+  const isRtlRef = useRef(isRTL);
+  const routerRef = useRef(router);
+  useEffect(() => {
+    isRtlRef.current = isRTL;
+    routerRef.current = router;
+  }, [isRTL, router]);
+
+  useEffect(() => {
+    if (!watchSecurityAuditStream || typeof EventSource === "undefined") {
+      return;
+    }
+
+    const client = createReconnectingSseClient({
+      url: "/api/v1/events/stream",
+      withCredentials: true,
+      baseDelayMs: 1_000,
+      maxDelayMs: 30_000,
+      jitterRatio: 0.25,
+      events: {
+        "audit.logged": (event) => {
+          try {
+            const payload = JSON.parse(event.data) as {
+              action?: string;
+              status?: "ok" | "warning" | "error";
+              category?: string;
+            };
+            if (!payload || typeof payload.action !== "string") return;
+            setUnreadAuditCount((count) => count + 1);
+
+            const now = Date.now();
+            if (now - lastAuditToastAtRef.current < 3_000) return;
+            lastAuditToastAtRef.current = now;
+
+            const ar = isRtlRef.current;
+            const title = ar
+              ? `حدث تدقيق جديد: ${payload.action}`
+              : `New audit event: ${payload.action}`;
+            const actionOption = {
+              label: ar ? "عرض السجل" : "View log",
+              onClick: () => {
+                setUnreadAuditCount(0);
+                routerRef.current.push(workspaceRouteBySection.audit);
+              },
+            };
+
+            if (payload.status === "error") {
+              toast.error(title, { action: actionOption });
+            } else if (payload.status === "warning") {
+              toast.warning(title, { action: actionOption });
+            } else {
+              toast.info(title, { action: actionOption });
+            }
+          } catch {
+            // ignore malformed frame
+          }
+        },
+      },
+    });
+
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      client.pause();
+    } else {
+      client.connect();
+    }
+
+    const handleOnline = () => client.reconnectNow();
+    const handleOffline = () => client.pause();
+    window.addEventListener("online", handleOnline);
+    window.addEventListener("offline", handleOffline);
+
+    return () => {
+      window.removeEventListener("online", handleOnline);
+      window.removeEventListener("offline", handleOffline);
+      client.close();
+      setUnreadAuditCount(0);
+    };
+  }, [watchSecurityAuditStream]);
 
   const t = shellCopy[locale];
   const currentTitle = t.titles[activeSection];
@@ -342,100 +529,16 @@ export function WorkspaceShell({
           collapsible="icon"
           dir={isRTL ? "rtl" : "ltr"}
         >
-          <SidebarHeader className="gap-4 p-4">
-            <Link
-              href={workspaceRouteBySection.hosts}
-              className="flex items-center gap-2.5 px-1 outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-md"
-            >
-              <div className="grid size-9 shrink-0 place-items-center rounded-lg bg-primary text-primary-foreground">
-                <Cloud className="size-4.5" />
-              </div>
-              <div className="min-w-0 flex-1 group-data-[collapsible=icon]:hidden">
-                <div className="truncate text-sm font-semibold tracking-tight text-foreground">
-                  Momken Terminal
-                </div>
-                <div className="truncate text-[11px] text-muted-foreground">
-                  {t.workspaceSubtitle}
-                </div>
-              </div>
-            </Link>
-          </SidebarHeader>
-          <SidebarSeparator />
-          <SidebarContent className="px-2 py-2">
-            {navGroups.map((group) => (
-              <SidebarGroup key={group.label} className="py-1.5">
-                <SidebarGroupLabel className="px-2 text-[11px] font-medium text-muted-foreground">
-                  {t.groups[group.label] ?? group.label}
-                </SidebarGroupLabel>
-                <SidebarGroupContent>
-                  <SidebarMenu>
-                    {group.items
-                      .filter((item) =>
-                        primaryWorkspaceSections.includes(item.id) &&
-                        (item.id !== "admin" || isAdminUser),
-                      )
-                      .map((item) => {
-                        const Icon = item.icon;
-                        const href = workspaceRouteBySection[item.id];
-                        return (
-                          <SidebarMenuItem key={item.id}>
-                            <SidebarMenuButton
-                              isActive={activeSection === item.id}
-                              tooltip={t.titles[item.id]}
-                              render={<Link href={href} />}
-                            >
-                              <Icon />
-                              <span className="truncate">
-                                {t.titles[item.id]}
-                              </span>
-                            </SidebarMenuButton>
-                            {item.id === "hosts" && hosts.length > 0 && (
-                              <SidebarMenuBadge className="tabular-nums">
-                                {hosts.length}
-                              </SidebarMenuBadge>
-                            )}
-                          </SidebarMenuItem>
-                        );
-                      })}
-                  </SidebarMenu>
-                </SidebarGroupContent>
-              </SidebarGroup>
-            ))}
-          </SidebarContent>
-          <SidebarFooter className="gap-2 p-3">
-            <div className="rounded-lg border border-border bg-card p-3 group-data-[collapsible=icon]:hidden">
-              <div className="mb-1 flex items-center gap-2 text-xs font-medium text-foreground">
-                <ShieldCheck className="size-4 text-primary" />
-                {t.encryptedTitle}
-              </div>
-              <p className="text-[11px] leading-relaxed text-muted-foreground">
-                {t.encryptedNotice}
-              </p>
-            </div>
-            <Separator />
-            <div className="flex items-center gap-2.5 px-1 py-1 group-data-[collapsible=icon]:justify-center">
-              <div className="grid size-8 shrink-0 place-items-center rounded-md bg-primary/10 text-xs font-semibold text-primary">
-                {getProfileInitials(profile.name, profile.email)}
-              </div>
-              <div className="min-w-0 flex-1 group-data-[collapsible=icon]:hidden">
-                <div className="truncate text-xs font-medium text-foreground">
-                  {getProfileDisplayName(profile)}
-                </div>
-                <div className="truncate text-[11px] text-muted-foreground">
-                  {profile.email || "—"}
-                </div>
-              </div>
-            </div>
-          </SidebarFooter>
+          <NavMenuContent />
         </Sidebar>
 
         <SidebarInset className="min-h-svh min-w-0 bg-background">
-          <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-3 border-b border-border/80 bg-card/90 px-3 backdrop-blur-md supports-[backdrop-filter]:bg-card/80 sm:px-6 lg:px-8">
+          <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-3 border-b border-border/70 bg-background/85 px-3 backdrop-blur-md supports-[backdrop-filter]:bg-background/75 sm:px-6 lg:px-8">
             <div className="flex min-w-0 flex-1 items-center gap-2.5 sm:gap-3">
-              <SidebarTrigger className="size-10 shrink-0 rounded-lg sm:size-9" />
+              <SidebarTrigger className="size-10 shrink-0 rounded-xl sm:size-9" />
               <Separator
                 orientation="vertical"
-                className="hidden h-5 sm:block"
+                className="hidden h-4 sm:block"
               />
               <div className="min-w-0 sm:hidden">
                 <p className="truncate text-sm font-semibold text-foreground">
@@ -446,10 +549,10 @@ export function WorkspaceShell({
                 <BreadcrumbList className="text-xs">
                   <BreadcrumbItem>
                     <Link
-                      href={workspaceRouteBySection.hosts}
+                      href={workspaceRouteBySection.fleet}
                       className="text-muted-foreground transition-colors hover:text-foreground"
                     >
-                      Momken Terminal
+                      {appConfig.name}
                     </Link>
                   </BreadcrumbItem>
                   <BreadcrumbSeparator />
@@ -568,7 +671,7 @@ export function WorkspaceShell({
             </div>
           </header>
 
-          <main className="mx-auto flex w-full max-w-[1600px] flex-1 flex-col gap-5 px-3.5 py-5 pb-24 sm:gap-6 sm:px-6 md:pb-8 lg:px-8">
+          <main className="mx-auto flex w-full max-w-[1200px] flex-1 flex-col gap-6 px-4 py-6 pb-24 sm:gap-7 sm:px-8 md:pb-10 lg:px-10">
             <WorkspacePageHeader
               eyebrow={t.workspace}
               title={currentTitle}
@@ -579,30 +682,30 @@ export function WorkspaceShell({
 
             {children}
 
-            <footer className="mt-auto flex flex-wrap items-center justify-between gap-3 border-t border-border/80 pt-4 text-xs text-muted-foreground">
-              <span>© 2026 Momken Terminal</span>
-              <div className="flex flex-wrap items-center gap-4">
-                <Link
-                  href={workspaceRouteBySection.hosts}
-                  className="hover:text-foreground"
-                >
-                  {t.titles.hosts}
-                </Link>
+            <footer className="mt-auto flex flex-wrap items-center justify-between gap-3 border-t border-border/70 pt-5 text-xs text-muted-foreground">
+              <span dir="ltr">© {new Date().getFullYear()} {appConfig.name}</span>
+              <div className="flex flex-wrap items-center gap-5">
                 <Link
                   href={workspaceRouteBySection.fleet}
-                  className="hover:text-foreground"
+                  className="transition-colors hover:text-foreground"
                 >
                   {t.titles.fleet}
                 </Link>
                 <Link
+                  href={workspaceRouteBySection.hosts}
+                  className="transition-colors hover:text-foreground"
+                >
+                  {t.titles.hosts}
+                </Link>
+                <Link
                   href={workspaceRouteBySection.agents}
-                  className="hover:text-foreground"
+                  className="transition-colors hover:text-foreground"
                 >
                   {t.titles.agents}
                 </Link>
                 <Link
                   href={workspaceRouteBySection.settings}
-                  className="hover:text-foreground"
+                  className="transition-colors hover:text-foreground"
                 >
                   {t.titles.settings}
                 </Link>
@@ -613,26 +716,30 @@ export function WorkspaceShell({
 
         <nav
           aria-label={t.primaryNav}
-          className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-5 gap-1 border-t border-border/90 bg-card/95 px-1.5 pt-1.5 pb-[calc(env(safe-area-inset-bottom)+0.35rem)] backdrop-blur-xl md:hidden"
+          className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-5 gap-1 border-t border-border/80 bg-background/95 px-2 pt-1.5 pb-[calc(env(safe-area-inset-bottom)+0.35rem)] backdrop-blur-xl md:hidden"
         >
           {([
+            { id: "fleet" as const, icon: LayoutGrid },
             { id: "hosts" as const, icon: Server },
             { id: "connect" as const, icon: Cloud },
-            { id: "terminal" as const, icon: Terminal },
-            { id: "files" as const, icon: Folder },
+            { id: "agents" as const, icon: Command },
             { id: "settings" as const, icon: Settings },
           ]).map((item) => {
             const Icon = item.icon;
-            const active = activeSection === item.id;
+            const active =
+              activeSection === item.id ||
+              (item.id === "hosts" &&
+                (activeSection === "device" || activeSection === "control")) ||
+              (item.id === "settings" && activeSection === "billing");
             return (
               <Link
                 key={item.id}
                 href={workspaceRouteBySection[item.id]}
                 aria-current={active ? "page" : undefined}
-                className={`flex min-h-11 flex-col items-center justify-center gap-0.5 rounded-lg px-1 text-[10px] font-medium transition-colors ${
+                className={`flex min-h-11 flex-col items-center justify-center gap-0.5 rounded-xl px-1 text-[10px] font-medium transition-colors ${
                   active
-                    ? "bg-primary/12 font-semibold text-primary"
-                    : "text-muted-foreground hover:bg-muted"
+                    ? "bg-muted font-semibold text-foreground"
+                    : "text-muted-foreground hover:bg-muted/60"
                 }`}
               >
                 <Icon className="size-4.5" strokeWidth={active ? 2.25 : 1.75} />

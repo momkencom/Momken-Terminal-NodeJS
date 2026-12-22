@@ -107,10 +107,10 @@ export function MonitoringSchedulerSettings({ locale }: { locale: "ar" | "en" })
   }
 
   return (
-    <Card className="shadow-none">
+    <Card className="rounded-2xl border-border bg-card shadow-none">
       <CardHeader>
         <CardTitle className="flex items-center gap-2 text-base">
-          <Clock className="size-4 text-primary" />
+          <Clock className="size-4 text-muted-foreground" />
           {ar ? "مجدول فحص انقطاع اتصال Agent" : "Background offline Agent checks"}
         </CardTitle>
         <CardDescription>
@@ -120,7 +120,7 @@ export function MonitoringSchedulerSettings({ locale }: { locale: "ar" | "en" })
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
-        <div className="flex items-center justify-between gap-4 rounded-lg border p-3">
+        <div className="flex items-center justify-between gap-4 rounded-xl border border-border p-3">
           <div>
             <p className="text-sm font-medium">
               {ar ? "تفعيل الفحص الخلفي التلقائي" : "Enable background scheduler"}

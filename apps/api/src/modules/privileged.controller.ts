@@ -13,15 +13,7 @@ import {
   UseGuards,
 } from "@nestjs/common";
 import { and, desc, eq, gt, isNull, like } from "drizzle-orm";
-import { getDatabase } from "../db";
-import {
-  auditEvents,
-  hosts,
-  mcpApprovals,
-  mcpTokenHosts,
-  mcpTokens,
-  privilegedDevicePolicies,
-} from "../db/schema";
+import { firstRow, getAsyncDb } from "../db";
 import { CurrentUser, SessionAuthGuard, type AuthenticatedUser } from "../common/auth.guard";
 import { recordAuditEvent } from "../terminal-engine/host-loader";
 import {
@@ -36,25 +28,34 @@ const MUTATING_PRIVILEGED_OPS = new Set(["agent.config.update"]);
 @Controller("api/v1/hosts/:id")
 @UseGuards(SessionAuthGuard)
 export class PrivilegedController {
-  private assertOwnedHost(userId: string, hostId: string) {
-    const { db } = getDatabase();
-    const row = db
-      .select({ id: hosts.id })
-      .from(hosts)
-      .where(and(eq(hosts.id, hostId), eq(hosts.userId, userId)))
-      .get();
+  private async assertOwnedHost(userId: string, hostId: string) {
+    const { db, tables } = getAsyncDb();
+    const row = firstRow(
+      await db
+        .select({ id: tables.hosts.id })
+        .from(tables.hosts)
+        .where(and(eq(tables.hosts.id, hostId), eq(tables.hosts.userId, userId)))
+        .limit(1),
+    );
     if (!row) throw new NotFoundException("Device not found");
   }
 
   @Get("privileged-policy")
-  getPolicy(@Param("id") hostId: string, @CurrentUser() user: AuthenticatedUser) {
-    this.assertOwnedHost(user.id, hostId);
-    const { db } = getDatabase();
-    const row = db
-      .select()
-      .from(privilegedDevicePolicies)
-      .where(and(eq(privilegedDevicePolicies.hostId, hostId), eq(privilegedDevicePolicies.userId, user.id)))
-      .get();
+  async getPolicy(@Param("id") hostId: string, @CurrentUser() user: AuthenticatedUser) {
+    await this.assertOwnedHost(user.id, hostId);
+    const { db, tables } = getAsyncDb();
+    const row = firstRow(
+      await db
+        .select()
+        .from(tables.privilegedDevicePolicies)
+        .where(
+          and(
+            eq(tables.privilegedDevicePolicies.hostId, hostId),
+            eq(tables.privilegedDevicePolicies.userId, user.id),
+          ),
+        )
+        .limit(1),
+    );
 
     const signer = getPrivilegedSigner();
     return {
@@ -70,12 +71,12 @@ export class PrivilegedController {
   }
 
   @Put("privileged-policy")
-  updatePolicy(
+  async updatePolicy(
     @Param("id") hostId: string,
     @Body() body: Record<string, unknown>,
     @CurrentUser() user: AuthenticatedUser,
   ) {
-    this.assertOwnedHost(user.id, hostId);
+    await this.assertOwnedHost(user.id, hostId);
     const enabled = Boolean(body?.enabled);
     const readOnlyEnabled = Boolean(body?.read_only_enabled);
     const allowedOperations = Array.isArray(body?.allowed_operations)
@@ -93,19 +94,22 @@ export class PrivilegedController {
       seen.add(op);
     }
 
-    const { db } = getDatabase();
+    const { db, tables } = getAsyncDb();
     const now = new Date().toISOString();
-    const existing = db
-      .select()
-      .from(privilegedDevicePolicies)
-      .where(eq(privilegedDevicePolicies.hostId, hostId))
-      .get();
+    const existing = firstRow(
+      await db
+        .select()
+        .from(tables.privilegedDevicePolicies)
+        .where(eq(tables.privilegedDevicePolicies.hostId, hostId))
+        .limit(1),
+    );
 
     const nextVersion = existing ? existing.policyVersion + 1 : 2;
     const deviceKeyId = existing?.deviceKeyId || `devkey_${hostId.slice(0, 8)}`;
 
     if (existing) {
-      db.update(privilegedDevicePolicies)
+      await db
+        .update(tables.privilegedDevicePolicies)
         .set({
           enabled,
           readOnlyEnabled,
@@ -113,24 +117,26 @@ export class PrivilegedController {
           policyVersion: nextVersion,
           updatedAt: now,
         })
-        .where(and(eq(privilegedDevicePolicies.hostId, hostId), eq(privilegedDevicePolicies.userId, user.id)))
-        .run();
+        .where(
+          and(
+            eq(tables.privilegedDevicePolicies.hostId, hostId),
+            eq(tables.privilegedDevicePolicies.userId, user.id),
+          ),
+        );
     } else {
-      db.insert(privilegedDevicePolicies)
-        .values({
-          hostId,
-          userId: user.id,
-          enabled,
-          readOnlyEnabled,
-          allowedOperations,
-          policyVersion: nextVersion,
-          deviceKeyId,
-          updatedAt: now,
-        })
-        .run();
+      await db.insert(tables.privilegedDevicePolicies).values({
+        hostId,
+        userId: user.id,
+        enabled,
+        readOnlyEnabled,
+        allowedOperations,
+        policyVersion: nextVersion,
+        deviceKeyId,
+        updatedAt: now,
+      });
     }
 
-    recordAuditEvent({
+    await recordAuditEvent({
       userId: user.id,
       action: "privileged.policy.updated",
       resourceType: "host",
@@ -158,12 +164,12 @@ export class PrivilegedController {
   }
 
   @Post("privileged-approvals")
-  createApproval(
+  async createApproval(
     @Param("id") hostId: string,
     @Body() body: Record<string, unknown>,
     @CurrentUser() user: AuthenticatedUser,
   ) {
-    this.assertOwnedHost(user.id, hostId);
+    await this.assertOwnedHost(user.id, hostId);
     const actorId = String(body?.actor_id ?? "").trim();
     const operation = String(body?.operation ?? "").trim();
     if (!actorId || actorId.length > 128) {
@@ -180,30 +186,52 @@ export class PrivilegedController {
     }
     const digestHex = argumentsDigestHex(validatedArgs);
 
-    const { db } = getDatabase();
-    const policy = db
-      .select()
-      .from(privilegedDevicePolicies)
-      .where(and(eq(privilegedDevicePolicies.hostId, hostId), eq(privilegedDevicePolicies.userId, user.id)))
-      .get();
+    const { db, tables } = getAsyncDb();
+    const policy = firstRow(
+      await db
+        .select()
+        .from(tables.privilegedDevicePolicies)
+        .where(
+          and(
+            eq(tables.privilegedDevicePolicies.hostId, hostId),
+            eq(tables.privilegedDevicePolicies.userId, user.id),
+          ),
+        )
+        .limit(1),
+    );
     if (!policy || !policy.enabled || !policy.allowedOperations.includes(operation)) {
       throw new ForbiddenException("Operation is not enabled by the device owner policy");
     }
 
-    const token = db
-      .select()
-      .from(mcpTokens)
-      .where(and(eq(mcpTokens.id, actorId), eq(mcpTokens.userId, user.id), isNull(mcpTokens.revokedAt)))
-      .get();
+    const token = firstRow(
+      await db
+        .select()
+        .from(tables.mcpTokens)
+        .where(
+          and(
+            eq(tables.mcpTokens.id, actorId),
+            eq(tables.mcpTokens.userId, user.id),
+            isNull(tables.mcpTokens.revokedAt),
+          ),
+        )
+        .limit(1),
+    );
     if (!token || !token.scopes.includes("exec")) {
       throw new BadRequestException("Actor token is not active or lacks exec scope");
     }
     if (token.hostRestrictionsEnabled) {
-      const grant = db
-        .select()
-        .from(mcpTokenHosts)
-        .where(and(eq(mcpTokenHosts.tokenId, token.id), eq(mcpTokenHosts.hostId, hostId)))
-        .get();
+      const grant = firstRow(
+        await db
+          .select()
+          .from(tables.mcpTokenHosts)
+          .where(
+            and(
+              eq(tables.mcpTokenHosts.tokenId, token.id),
+              eq(tables.mcpTokenHosts.hostId, hostId),
+            ),
+          )
+          .limit(1),
+      );
       if (!grant) {
         throw new BadRequestException("Actor token is not authorized for this device");
       }
@@ -212,25 +240,23 @@ export class PrivilegedController {
     const id = crypto.randomUUID();
     const now = new Date();
     const expires = new Date(now.getTime() + 2 * 60 * 1000);
-    db.insert(mcpApprovals)
-      .values({
-        id,
-        userId: user.id,
-        tokenId: actorId,
-        hostId,
-        tool: operation,
-        payloadSha256: digestHex,
-        payloadSummary: validatedArgs,
-        status: "pending",
-        requestedAt: now.toISOString(),
-        expiresAt: expires.toISOString(),
-        privilegedOperation: operation,
-        privilegedArgumentsSha256: digestHex,
-        privilegedPolicyVersion: policy.policyVersion,
-      })
-      .run();
+    await db.insert(tables.mcpApprovals).values({
+      id,
+      userId: user.id,
+      tokenId: actorId,
+      hostId,
+      tool: operation,
+      payloadSha256: digestHex,
+      payloadSummary: validatedArgs,
+      status: "pending",
+      requestedAt: now.toISOString(),
+      expiresAt: expires.toISOString(),
+      privilegedOperation: operation,
+      privilegedArgumentsSha256: digestHex,
+      privilegedPolicyVersion: policy.policyVersion,
+    });
 
-    recordAuditEvent({
+    await recordAuditEvent({
       userId: user.id,
       action: "privileged.approval.requested",
       resourceType: "host",
@@ -258,27 +284,29 @@ export class PrivilegedController {
   }
 
   @Post("privileged-approvals/:approvalID/envelope")
-  issueEnvelope(
+  async issueEnvelope(
     @Param("id") hostId: string,
     @Param("approvalID") approvalId: string,
     @CurrentUser() user: AuthenticatedUser,
   ) {
-    this.assertOwnedHost(user.id, hostId);
-    const { db, sqlite } = getDatabase();
+    await this.assertOwnedHost(user.id, hostId);
+    const { db, tables } = getAsyncDb();
     const now = new Date().toISOString();
 
-    const issued = sqlite.transaction(() => {
-      const approval = db
-        .select()
-        .from(mcpApprovals)
-        .where(
-          and(
-            eq(mcpApprovals.id, approvalId),
-            eq(mcpApprovals.hostId, hostId),
-            eq(mcpApprovals.userId, user.id),
-          ),
-        )
-        .get();
+    return db.transaction(async (tx) => {
+      const approval = firstRow(
+        await tx
+          .select()
+          .from(tables.mcpApprovals)
+          .where(
+            and(
+              eq(tables.mcpApprovals.id, approvalId),
+              eq(tables.mcpApprovals.hostId, hostId),
+              eq(tables.mcpApprovals.userId, user.id),
+            ),
+          )
+          .limit(1),
+      );
       if (!approval || approval.privilegedOperation !== approval.tool) {
         throw new NotFoundException("Privileged approval not found");
       }
@@ -292,16 +320,18 @@ export class PrivilegedController {
         );
       }
 
-      const policy = db
-        .select()
-        .from(privilegedDevicePolicies)
-        .where(
-          and(
-            eq(privilegedDevicePolicies.hostId, hostId),
-            eq(privilegedDevicePolicies.userId, user.id),
-          ),
-        )
-        .get();
+      const policy = firstRow(
+        await tx
+          .select()
+          .from(tables.privilegedDevicePolicies)
+          .where(
+            and(
+              eq(tables.privilegedDevicePolicies.hostId, hostId),
+              eq(tables.privilegedDevicePolicies.userId, user.id),
+            ),
+          )
+          .limit(1),
+      );
       if (
         !policy ||
         !policy.enabled ||
@@ -312,17 +342,19 @@ export class PrivilegedController {
         throw new ConflictException("Device privileged policy changed or is not enabled");
       }
 
-      const token = db
-        .select()
-        .from(mcpTokens)
-        .where(
-          and(
-            eq(mcpTokens.id, approval.tokenId),
-            eq(mcpTokens.userId, user.id),
-            isNull(mcpTokens.revokedAt),
-          ),
-        )
-        .get();
+      const token = firstRow(
+        await tx
+          .select()
+          .from(tables.mcpTokens)
+          .where(
+            and(
+              eq(tables.mcpTokens.id, approval.tokenId),
+              eq(tables.mcpTokens.userId, user.id),
+              isNull(tables.mcpTokens.revokedAt),
+            ),
+          )
+          .limit(1),
+      );
       if (!token || !token.scopes.includes("exec")) {
         throw new ForbiddenException("Approval actor is no longer authorized for this device");
       }
@@ -344,23 +376,23 @@ export class PrivilegedController {
         policyVersion: policy.policyVersion,
       });
 
-      const res = db
-        .update(mcpApprovals)
+      const updatedRows = await tx
+        .update(tables.mcpApprovals)
         .set({ status: "consumed", consumedAt: now })
         .where(
           and(
-            eq(mcpApprovals.id, approvalId),
-            eq(mcpApprovals.status, "approved"),
-            gt(mcpApprovals.expiresAt, now),
-            isNull(mcpApprovals.consumedAt),
+            eq(tables.mcpApprovals.id, approvalId),
+            eq(tables.mcpApprovals.status, "approved"),
+            gt(tables.mcpApprovals.expiresAt, now),
+            isNull(tables.mcpApprovals.consumedAt),
           ),
         )
-        .run();
-      if (res.changes !== 1) {
+        .returning({ id: tables.mcpApprovals.id });
+      if (updatedRows.length !== 1) {
         throw new ConflictException("Owner approval was already consumed or changed");
       }
 
-      recordAuditEvent({
+      await tx.insert(tables.auditEvents).values({
         userId: user.id,
         actorType: "system",
         action: "privileged.envelope.issued",
@@ -375,39 +407,37 @@ export class PrivilegedController {
           policy_version: policy.policyVersion,
           arguments_sha256: digest,
         },
+        createdAt: now,
       });
 
       return {
         approval_id: approvalId,
         ...signed,
       };
-    })();
-
-    return issued;
+    });
   }
 
   @Get("privileged-audit")
-  listAudit(@Param("id") hostId: string, @CurrentUser() user: AuthenticatedUser) {
-    this.assertOwnedHost(user.id, hostId);
-    const { db } = getDatabase();
+  async listAudit(@Param("id") hostId: string, @CurrentUser() user: AuthenticatedUser) {
+    await this.assertOwnedHost(user.id, hostId);
+    const { db, tables } = getAsyncDb();
     return db
       .select({
-        id: auditEvents.id,
-        action: auditEvents.action,
-        metadata: auditEvents.metadata,
-        created_at: auditEvents.createdAt,
+        id: tables.auditEvents.id,
+        action: tables.auditEvents.action,
+        metadata: tables.auditEvents.metadata,
+        created_at: tables.auditEvents.createdAt,
       })
-      .from(auditEvents)
+      .from(tables.auditEvents)
       .where(
         and(
-          eq(auditEvents.userId, user.id),
-          eq(auditEvents.resourceType, "host"),
-          eq(auditEvents.resourceId, hostId),
-          like(auditEvents.action, "privileged.%"),
+          eq(tables.auditEvents.userId, user.id),
+          eq(tables.auditEvents.resourceType, "host"),
+          eq(tables.auditEvents.resourceId, hostId),
+          like(tables.auditEvents.action, "privileged.%"),
         ),
       )
-      .orderBy(desc(auditEvents.createdAt))
-      .limit(100)
-      .all();
+      .orderBy(desc(tables.auditEvents.createdAt))
+      .limit(100);
   }
 }

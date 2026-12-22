@@ -113,7 +113,7 @@ export function CreateGatewayDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-lg" dir={ar ? "rtl" : "ltr"}>
+      <DialogContent className="max-h-[90dvh] overflow-y-auto rounded-2xl sm:max-w-lg" dir={ar ? "rtl" : "ltr"}>
         <DialogHeader>
           <DialogTitle>{ar ? "إنشاء بوابة MCP جديدة" : "Create MCP Gateway"}</DialogTitle>
           <DialogDescription>
@@ -198,7 +198,7 @@ export function CreateGatewayDialog({
               <p className="text-[11px] text-muted-foreground">
                 {ar
                   ? "ربط أدوات Momken (momken__*) تلقائياً بالبوابة الجديدة"
-                  : "Automatically bind built-in Momken device & file tools (momken__*)"}
+                  : "Automatically bind built-in Momken infrastructure tools (momken__*)"}
               </p>
             </div>
             <Switch checked={includeBuiltin} onCheckedChange={setIncludeBuiltin} />
@@ -355,7 +355,7 @@ export function CreateUpstreamDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[90svh] overflow-y-auto sm:max-w-xl" dir={ar ? "rtl" : "ltr"}>
+      <DialogContent className="max-h-[90dvh] overflow-y-auto rounded-2xl sm:max-w-xl" dir={ar ? "rtl" : "ltr"}>
         <DialogHeader>
           <DialogTitle>{ar ? "ربط خادم MCP خارجي أو محلي" : "Connect Upstream MCP Server"}</DialogTitle>
           <DialogDescription>
@@ -732,7 +732,7 @@ function EditUpstreamForm({
   }
 
   return (
-    <DialogContent className="max-h-[90svh] overflow-y-auto sm:max-w-xl" dir={ar ? "rtl" : "ltr"}>
+    <DialogContent className="max-h-[90dvh] overflow-y-auto rounded-2xl sm:max-w-xl" dir={ar ? "rtl" : "ltr"}>
       <DialogHeader>
         <DialogTitle>{ar ? "تعديل خادم MCP" : "Edit Upstream Server"}</DialogTitle>
         <DialogDescription>
@@ -740,33 +740,24 @@ function EditUpstreamForm({
         </DialogDescription>
       </DialogHeader>
 
-      {/* Circuit Breaker Status Banner with Pulsing Beacon */}
+      {/* Circuit Breaker Status Banner */}
       <div
-        className={`flex items-center justify-between rounded-lg border p-3 transition-colors ${
+        className={`flex items-center justify-between rounded-xl border p-3 transition-colors ${
           upstream.circuit_state === "open"
-            ? "border-destructive/50 bg-destructive/10 ring-1 ring-destructive/25"
+            ? "border-destructive/50 bg-destructive/10"
             : (upstream.consecutive_failures ?? 0) > 0
               ? "border-amber-500/40 bg-amber-500/10"
-              : "border-border/80 bg-muted/20"
+              : "border-border bg-muted/20"
         }`}
       >
         <div className="flex items-center gap-2.5">
           <span className="relative flex h-2.5 w-2.5 shrink-0">
             {upstream.circuit_state === "open" ? (
-              <>
-                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-destructive opacity-80 duration-1000" />
-                <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-destructive shadow-[0_0_8px_rgba(239,68,68,0.7)]" />
-              </>
+              <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-destructive" />
             ) : (upstream.consecutive_failures ?? 0) > 0 ? (
-              <>
-                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-amber-400 opacity-60 duration-1000" />
-                <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-amber-500 shadow-[0_0_6px_rgba(245,158,11,0.6)]" />
-              </>
+              <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-amber-500" />
             ) : (
-              <>
-                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-50 duration-1000" />
-                <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-emerald-500 shadow-[0_0_6px_rgba(16,185,129,0.6)]" />
-              </>
+              <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-[#10a37f]" />
             )}
           </span>
           <div>
@@ -1064,7 +1055,7 @@ export function CreatePolicyDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-lg" dir={ar ? "rtl" : "ltr"}>
+      <DialogContent className="max-h-[90dvh] overflow-y-auto rounded-2xl sm:max-w-lg" dir={ar ? "rtl" : "ltr"}>
         <DialogHeader>
           <DialogTitle>{ar ? "إضافة قاعدة سياسة وصول" : "Add Gateway Access Policy"}</DialogTitle>
           <DialogDescription>
@@ -1291,7 +1282,7 @@ function EditPolicyForm({
   }
 
   return (
-    <DialogContent className="sm:max-w-lg" dir={ar ? "rtl" : "ltr"}>
+    <DialogContent className="max-h-[90dvh] overflow-y-auto rounded-2xl sm:max-w-lg" dir={ar ? "rtl" : "ltr"}>
       <DialogHeader>
         <DialogTitle>{ar ? "تعديل قاعدة السياسة" : "Edit Gateway Policy"}</DialogTitle>
         <DialogDescription>
@@ -1537,7 +1528,7 @@ export function CreateGatewayKeyDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-md" dir={ar ? "rtl" : "ltr"}>
+      <DialogContent className="max-h-[90dvh] overflow-y-auto rounded-2xl sm:max-w-md" dir={ar ? "rtl" : "ltr"}>
         <DialogHeader>
           <DialogTitle>{ar ? "إصدار مفتاح بوابة MCP" : "Issue Gateway API Key"}</DialogTitle>
           <DialogDescription>
@@ -1651,15 +1642,15 @@ export function TraceDetailDialog({
   const verdictBadge = (verdict: string) => {
     switch (verdict) {
       case "allowed":
-        return <Badge className="bg-emerald-500/15 text-emerald-600 font-mono text-[10px]">{verdict}</Badge>;
+        return <Badge className="bg-[#10a37f]/15 text-[#10a37f] font-mono text-[10px]">{verdict}</Badge>;
       case "blocked_firewall":
         return <Badge variant="destructive" className="font-mono text-[10px]">{verdict}</Badge>;
       case "blocked_policy":
         return <Badge variant="destructive" className="font-mono text-[10px]">{verdict}</Badge>;
       case "rate_limited":
-        return <Badge className="bg-amber-500/15 text-amber-600 font-mono text-[10px]">{verdict}</Badge>;
+        return <Badge className="bg-amber-500/15 text-amber-600 dark:text-amber-400 font-mono text-[10px]">{verdict}</Badge>;
       case "pending_approval":
-        return <Badge className="bg-blue-500/15 text-blue-600 font-mono text-[10px]">{verdict}</Badge>;
+        return <Badge className="bg-muted text-foreground font-mono text-[10px]">{verdict}</Badge>;
       default:
         return <Badge variant="secondary" className="font-mono text-[10px]">{verdict}</Badge>;
     }
@@ -1667,10 +1658,10 @@ export function TraceDetailDialog({
 
   return (
     <Dialog open={Boolean(trace)} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[90svh] overflow-y-auto sm:max-w-2xl" dir={ar ? "rtl" : "ltr"}>
+      <DialogContent className="max-h-[90dvh] overflow-y-auto rounded-2xl sm:max-w-2xl" dir={ar ? "rtl" : "ltr"}>
         <DialogHeader>
           <div className="flex items-center gap-2">
-            <Terminal className="h-5 w-5 text-primary" />
+            <Terminal className="h-5 w-5 text-muted-foreground" />
             <DialogTitle className="font-mono text-base">
               {trace.trace_id}
             </DialogTitle>
@@ -1705,7 +1696,7 @@ export function TraceDetailDialog({
           <div className="rounded-lg border border-border/80 bg-muted/10 p-3 space-y-2 text-xs">
             <div className="flex items-center justify-between">
               <span className="text-muted-foreground">{ar ? "الأداة المستدعاة:" : "Namespaced Tool:"}</span>
-              <code className="font-mono font-semibold text-primary">{trace.namespaced_tool}</code>
+              <code className="font-mono font-semibold text-foreground">{trace.namespaced_tool}</code>
             </div>
             <div className="flex items-center justify-between">
               <span className="text-muted-foreground">{ar ? "الخادم الموجه إليه:" : "Target Upstream:"}</span>

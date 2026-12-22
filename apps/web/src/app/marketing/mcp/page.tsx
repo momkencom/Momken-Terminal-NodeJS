@@ -20,12 +20,14 @@ import {
   MarketingSuspenseFallback,
 } from "@/components/marketing-chrome";
 
-export const metadata: Metadata = {
-  title: "MCP & OAuth2 — Momken Terminal",
-  description:
-    "Connect MCP-compatible AI assistants using Streamable HTTP, OAuth2 PKCE S256 discovery, scoped read/write/exec permissions, and the live MyShell test console.",
-  alternates: { canonical: "/marketing/mcp" },
-};
+export async function generateMetadata(): Promise<Metadata> {
+  return {
+    title: "MCP & OAuth2",
+    description:
+      "Connect MCP-compatible AI assistants using Streamable HTTP, OAuth2 PKCE S256 discovery, scoped read/write/exec permissions, and the live MyShell test console.",
+    alternates: { canonical: "/marketing/mcp" },
+  };
+}
 
 const copy = {
   en: {
@@ -50,18 +52,18 @@ const copy = {
     scopes: [
       {
         name: "read",
-        desc: "Discover devices, read CPU/memory telemetry, alert history, and browse remote files.",
-        tools: ["list_devices", "system_metrics", "monitoring_snapshot", "resource_alerts", "list_files", "read_file"],
+        desc: "Inspect fleet telemetry, active resource alerts, gateway topologies, and secret metadata.",
+        tools: ["fleet_overview", "device_alerts_list", "marketplace_list_apps", "gateway_list", "billing_quota_status", "secrets_list_metadata"],
       },
       {
         name: "write",
-        desc: "Modify remote files with checksum safeguards, upload files, and manage directories.",
-        tools: ["write_file", "upload_file", "download_link_create", "make_directory", "rename_file", "delete_file", "host_delete"],
+        desc: "Acknowledge and resolve active device alerts, reset gateway circuits, and manage marketplace apps.",
+        tools: ["device_alert_acknowledge", "device_alert_resolve", "gateway_reset_circuit", "marketplace_app_inspect"],
       },
       {
         name: "exec",
-        desc: "Execute bounded commands over Connector Agent and manage jobs with approval controls.",
-        tools: ["run_command", "job_start", "job_status", "job_stop", "mcp_approval_status"],
+        desc: "Perform automated triage, policy audits, security posture reviews, and scheduled job checks.",
+        tools: ["incident_triage", "fleet_health_audit", "security_posture_review", "gateway_policy_check"],
       },
     ],
     consoleTitle: "Test everything live in MyShell",
@@ -95,18 +97,18 @@ const copy = {
     scopes: [
       {
         name: "read",
-        desc: "استكشاف الأجهزة وقراءة القياسات الحيوية وسجل التنبيهات وتصفح الملفات البعيدة.",
-        tools: ["list_devices", "system_metrics", "monitoring_snapshot", "resource_alerts", "list_files", "read_file"],
+        desc: "استكشاف قياسات الأسطول، وتنبيهات الموارد، وطوبولوجيا البوابات، والبيانات الوصفية للأسرار.",
+        tools: ["fleet_overview", "device_alerts_list", "marketplace_list_apps", "gateway_list", "billing_quota_status", "secrets_list_metadata"],
       },
       {
         name: "write",
-        desc: "تعديل الملفات البعيدة مع التحقق من بصمة المحتوى ورفع الملفات وإدارة المجلدات.",
-        tools: ["write_file", "upload_file", "download_link_create", "make_directory", "rename_file", "delete_file", "host_delete"],
+        desc: "تأكيد تنبيهات الأجهزة وحلها، وإعادة ضبط قواطع البوابات، وإدارة تطبيقات المتجر.",
+        tools: ["device_alert_acknowledge", "device_alert_resolve", "gateway_reset_circuit", "marketplace_app_inspect"],
       },
       {
         name: "exec",
-        desc: "تنفيذ الأوامر المحدودة عبر عميل Connector Agent وإدارة المهام مع ضوابط الموافقة.",
-        tools: ["run_command", "job_start", "job_status", "job_stop", "mcp_approval_status"],
+        desc: "إجراء تشخيص تلقائي للحوادث، وفحص السياسات، ومراجعة الأمان، وتتبع جداول المهام.",
+        tools: ["incident_triage", "fleet_health_audit", "security_posture_review", "gateway_policy_check"],
       },
     ],
     consoleTitle: "اختبر كل شيء مباشرة في MyShell",
@@ -129,32 +131,32 @@ async function McpContent({ searchParams }: { searchParams: MarketingSearchParam
     <main
       dir={ar ? "rtl" : "ltr"}
       lang={locale}
-      className="min-h-screen overflow-x-clip bg-[#0a0f1c] text-slate-50 selection:bg-blue-500/30"
+      className="min-h-screen overflow-x-clip bg-[#0d0d0d] text-[#ececec] selection:bg-white/20"
     >
       <MarketingBackground />
       <MarketingHeader locale={locale} basePath="/marketing/mcp" />
 
       <section className="relative z-10 mx-auto max-w-7xl px-4 pb-16 pt-14 sm:px-8 sm:pt-20">
-        <div className="mb-6 inline-flex items-center gap-2 rounded-md border border-blue-500/30 bg-blue-500/10 px-3 py-1.5 text-[11px] font-semibold tracking-[.12em] text-sky-300">
+        <div className="mb-6 inline-flex items-center gap-2 rounded-full border border-white/12 bg-white/5 px-3.5 py-1.5 text-[11px] font-medium tracking-[.1em] text-[#b4b4b4]">
           <Bot size={13} />
           {t.eyebrow}
         </div>
-        <h1 className="max-w-3xl text-[clamp(2.2rem,5.2vw,4.2rem)] font-semibold leading-[1.08] tracking-tight">
+        <h1 className="max-w-3xl text-[clamp(2.2rem,5.2vw,4.2rem)] font-semibold leading-[1.08] tracking-tight text-white">
           {t.title}
-          <span className="block text-sky-400">{t.accent}</span>
+          <span className="block text-[#8e8ea0]">{t.accent}</span>
         </h1>
-        <p className="mt-6 max-w-2xl text-base leading-8 text-slate-300 sm:text-lg">{t.intro}</p>
+        <p className="mt-6 max-w-2xl text-base leading-8 text-[#b4b4b4] sm:text-lg">{t.intro}</p>
         <div className="mt-8 flex flex-wrap gap-3">
           <Link
             href="/agents/myshell"
-            className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-[#2563eb] px-5 py-3 text-sm font-semibold text-white shadow-lg shadow-blue-600/20 transition-colors hover:bg-[#1d4ed8]"
+            className="inline-flex min-h-11 items-center gap-2 rounded-full bg-white px-6 py-3 text-sm font-semibold text-[#0d0d0d] transition-colors hover:bg-[#ececec]"
           >
             <Play size={14} />
             {t.ctaConsole}
           </Link>
           <Link
             href={`/marketing/security?lang=${locale}`}
-            className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-slate-700 bg-slate-900/60 px-5 py-3 text-sm font-semibold text-slate-200 transition-colors hover:border-slate-600 hover:bg-slate-800"
+            className="inline-flex min-h-11 items-center gap-2 rounded-full border border-white/15 bg-transparent px-6 py-3 text-sm font-medium text-[#ececec] transition-colors hover:bg-white/8"
           >
             <ShieldCheck size={15} />
             {t.ctaSecurity}
@@ -162,29 +164,29 @@ async function McpContent({ searchParams }: { searchParams: MarketingSearchParam
         </div>
       </section>
 
-      <section className="relative z-10 border-y border-slate-800/90 bg-[#0f172a] py-16 sm:py-24">
+      <section className="relative z-10 border-y border-white/10 bg-[#171717] py-16 sm:py-24">
         <div className="mx-auto max-w-7xl px-4 sm:px-8">
           <div className="mb-10 max-w-2xl">
-            <h2 className="text-2xl font-semibold tracking-tight sm:text-4xl">
+            <h2 className="text-2xl font-semibold tracking-tight text-white sm:text-4xl">
               {t.oauthTitle}
             </h2>
-            <p className="mt-3 text-sm leading-7 text-slate-400 sm:text-base">{t.oauthSub}</p>
+            <p className="mt-3 text-sm leading-7 text-[#b4b4b4] sm:text-base">{t.oauthSub}</p>
           </div>
-          <div className="space-y-3">
+          <div className="divide-y divide-white/10 rounded-2xl border border-white/10 bg-[#212121]">
             {t.endpoints.map(([method, path, desc]) => (
               <div
                 key={path}
-                className="flex flex-col gap-3 rounded-2xl border border-slate-800 bg-[#0a0f1c] p-5 sm:flex-row sm:items-center sm:justify-between"
+                className="flex flex-col gap-3 p-5 sm:flex-row sm:items-center sm:justify-between"
               >
                 <div className="flex flex-wrap items-center gap-3">
-                  <span className="rounded-md bg-blue-500/15 px-2.5 py-1 font-mono text-[11px] font-bold text-sky-400">
+                  <span className="font-mono text-[11px] font-semibold text-[#10a37f]">
                     {method}
                   </span>
                   <code className="break-all font-mono text-xs text-white sm:text-sm" dir="ltr">
                     {path}
                   </code>
                 </div>
-                <p className="text-xs leading-6 text-slate-400 sm:max-w-md sm:text-end">{desc}</p>
+                <p className="text-xs leading-6 text-[#b4b4b4] sm:max-w-md sm:text-end">{desc}</p>
               </div>
             ))}
           </div>
@@ -194,49 +196,42 @@ async function McpContent({ searchParams }: { searchParams: MarketingSearchParam
       <section className="relative z-10 py-16 sm:py-24">
         <div className="mx-auto max-w-7xl px-4 sm:px-8">
           <div className="mb-10 max-w-2xl">
-            <h2 className="text-2xl font-semibold tracking-tight sm:text-4xl">
+            <h2 className="text-2xl font-semibold tracking-tight text-white sm:text-4xl">
               {t.scopesTitle}
             </h2>
-            <p className="mt-3 text-sm leading-7 text-slate-400 sm:text-base">{t.scopesSub}</p>
+            <p className="mt-3 text-sm leading-7 text-[#b4b4b4] sm:text-base">{t.scopesSub}</p>
           </div>
           <div className="grid gap-4 lg:grid-cols-3">
             {t.scopes.map((scope) => (
               <article
                 key={scope.name}
-                className="rounded-2xl border border-slate-800 bg-[#0f172a]/80 p-6"
+                className="rounded-2xl border border-white/10 bg-[#171717] p-6"
               >
-                <div className="mb-4 inline-flex items-center gap-2 rounded-lg border border-blue-500/30 bg-blue-500/10 px-3 py-1 font-mono text-xs font-bold text-sky-300">
-                  <KeyRound size={13} />
+                <div className="mb-4 inline-flex items-center gap-2 font-mono text-xs font-semibold text-white">
+                  <KeyRound size={14} className="text-[#10a37f]" />
                   {scope.name}
                 </div>
-                <p className="text-sm leading-7 text-slate-300">{scope.desc}</p>
-                <div className="mt-5 flex flex-wrap gap-1.5 border-t border-slate-800 pt-5" dir="ltr">
-                  {scope.tools.map((tool) => (
-                    <span
-                      key={tool}
-                      className="rounded-md bg-slate-800/80 px-2 py-1 font-mono text-[10px] text-slate-300"
-                    >
-                      {tool}
-                    </span>
-                  ))}
-                </div>
+                <p className="text-sm leading-7 text-[#b4b4b4]">{scope.desc}</p>
+                <p className="mt-5 border-t border-white/10 pt-5 font-mono text-[11px] leading-6 text-[#8e8ea0]" dir="ltr">
+                  {scope.tools.join(" · ")}
+                </p>
               </article>
             ))}
           </div>
         </div>
       </section>
 
-      <section className="relative z-10 border-t border-slate-800/90 bg-[#0f172a] py-16 sm:py-24">
+      <section className="relative z-10 border-t border-white/10 bg-[#171717] py-16 sm:py-24">
         <div className="mx-auto grid max-w-7xl items-center gap-10 px-4 sm:px-8 lg:grid-cols-[1.05fr_.95fr]">
           <div>
-            <h2 className="text-2xl font-semibold tracking-tight sm:text-4xl">
+            <h2 className="text-2xl font-semibold tracking-tight text-white sm:text-4xl">
               {t.consoleTitle}
             </h2>
-            <p className="mt-4 text-sm leading-8 text-slate-300 sm:text-base">{t.consoleText}</p>
-            <ul className="mt-6 space-y-3 text-sm text-slate-300">
+            <p className="mt-4 text-sm leading-8 text-[#b4b4b4] sm:text-base">{t.consoleText}</p>
+            <ul className="mt-6 space-y-3 text-sm text-[#ececec]">
               {t.consolePoints.map((pt) => (
                 <li key={pt} className="flex items-start gap-2.5">
-                  <Check size={15} className="mt-1 shrink-0 text-emerald-400" />
+                  <Check size={15} className="mt-1 shrink-0 text-[#10a37f]" />
                   <span>{pt}</span>
                 </li>
               ))}
@@ -244,7 +239,7 @@ async function McpContent({ searchParams }: { searchParams: MarketingSearchParam
             <div className="mt-8">
               <Link
                 href="/agents/myshell"
-                className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-[#2563eb] px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#1d4ed8]"
+                className="inline-flex min-h-11 items-center gap-2 rounded-full bg-white px-6 py-3 text-sm font-semibold text-[#0d0d0d] transition-colors hover:bg-[#ececec]"
               >
                 {t.ctaConsole}
                 {ar ? <ArrowLeft size={15} /> : <ArrowUpRight size={15} />}
@@ -253,18 +248,18 @@ async function McpContent({ searchParams }: { searchParams: MarketingSearchParam
           </div>
 
           <div
-            className="overflow-hidden rounded-2xl border border-slate-800 bg-[#060a14] shadow-2xl"
+            className="overflow-hidden rounded-2xl border border-white/10 bg-[#0d0d0d]"
             dir="ltr"
           >
-            <div className="flex items-center justify-between border-b border-slate-800 px-4 py-3">
-              <div className="flex items-center gap-2 text-xs text-slate-300">
-                <Workflow size={14} className="text-sky-400" /> tools/list request
+            <div className="flex items-center justify-between border-b border-white/10 px-4 py-3">
+              <div className="flex items-center gap-2 text-xs text-[#ececec]">
+                <Workflow size={14} className="text-[#b4b4b4]" /> tools/list request
               </div>
-              <span className="rounded-md bg-slate-800 px-2 py-1 font-mono text-[9px] text-slate-400">
+              <span className="font-mono text-[10px] text-[#8e8ea0]">
                 JSON-RPC 2.0
               </span>
             </div>
-            <pre className="overflow-x-auto p-5 font-mono text-xs leading-7 text-slate-200 sm:p-6">
+            <pre className="overflow-x-auto p-5 font-mono text-xs leading-7 text-[#ececec] sm:p-6">
               {`POST /mcp
 Authorization: Bearer <token-in-memory>
 Content-Type: application/json
@@ -276,8 +271,8 @@ Content-Type: application/json
   "params": {}
 }`}
             </pre>
-            <div className="flex items-center gap-2 border-t border-slate-800 px-5 py-3 text-[10px] text-slate-400">
-              <LockKeyhole size={12} className="text-sky-400" />
+            <div className="flex items-center gap-2 border-t border-white/10 px-5 py-3 text-[10px] text-[#8e8ea0]">
+              <LockKeyhole size={12} className="text-[#b4b4b4]" />
               Server verifies token signature, scope, and device grant on every call.
             </div>
           </div>

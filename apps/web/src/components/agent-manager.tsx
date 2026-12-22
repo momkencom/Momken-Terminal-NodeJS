@@ -16,9 +16,9 @@ import {
   Trash2,
 } from "lucide-react";
 import { toast } from "sonner";
+import { useAppConfig } from "@/components/app-config-provider";
 import { ConfirmActionDialog } from "@/components/confirm-action-dialog";
 import { useWorkspace } from "@/components/workspace-context";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -119,6 +119,7 @@ function formatExpiryRemaining(expiresAt: string, ar: boolean): string {
 }
 
 export function AgentManager({ locale }: Props) {
+  const appConfig = useAppConfig();
   const ar = locale === "ar";
   const { hostFolders, refreshWorkspace } = useWorkspace();
 
@@ -339,28 +340,19 @@ export function AgentManager({ locale }: Props) {
   }
 
   return (
-    <div className="space-y-5">
-      <div>
-        <h2 className="text-xl font-semibold">
-          {ar ? "إضافة جهاز عبر Connector Agent" : "Add devices with Connector Agent"}
-        </h2>
-        <p className="mt-1 text-sm text-muted-foreground">
-          {ar
-            ? "اتصال صادر مشفر عبر HTTPS؛ لا تحتاج إلى إعداد SSH أو فتح منافذ واردة أو عنوان IP عام."
-            : "Outbound encrypted HTTPS connection. No SSH credentials, inbound ports, or public device IP required."}
-        </p>
-      </div>
-
-      <Card>
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2">
-            <Cloud className="size-5 text-primary" />
+    <div className="space-y-6">
+      <Card className="rounded-2xl border-border bg-card">
+        <CardHeader className="pb-1">
+          <CardTitle className="flex items-center gap-2.5 text-base font-semibold">
+            <span className="grid size-8 shrink-0 place-items-center rounded-xl bg-muted text-foreground">
+              <Cloud className="size-4" />
+            </span>
             {ar ? "ربط جهاز جديد" : "Enroll a new device"}
           </CardTitle>
           <CardDescription>
             {ar
-              ? "أدخل اسماً للجهاز وحدد المجلد والوسوم اختيارياً، ثم أنشئ أمر تثبيت أحادي الاستخدام."
-              : "Give your device a name, optionally assign a folder and tags, and generate a one-time install command."}
+              ? "اتصال صادر مشفر عبر HTTPS دون فتح منافذ واردة. أدخل اسماً للجهاز ثم أنشئ أمر تثبيت أحادي الاستخدام."
+              : "Outbound encrypted HTTPS connection with no inbound ports. Name your device to generate a one-time install command."}
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -390,7 +382,7 @@ export function AgentManager({ locale }: Props) {
                   value={selectedFolder}
                   onValueChange={(value) => setSelectedFolder(value ?? NO_FOLDER)}
                 >
-                  <SelectTrigger id="agent-device-folder" className="w-full">
+                  <SelectTrigger id="agent-device-folder" className="h-10 w-full rounded-xl dark:bg-[#2f2f2f]">
                     <SelectValue placeholder={ar ? "بدون مجلد" : "No folder"}>
                       {selectedFolder === NO_FOLDER
                         ? ar
@@ -450,14 +442,16 @@ export function AgentManager({ locale }: Props) {
       </Card>
 
       {enrollment && (
-        <Card>
+        <Card className="rounded-2xl border-border bg-card">
           <CardHeader>
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <CardTitle>
+              <CardTitle className="text-base font-semibold">
                 {ar ? "أكمل الربط على الجهاز" : "Finish setup on your device"}
                 {enrollment.name ? ` · ${enrollment.name}` : ""}
               </CardTitle>
-              <Badge variant="secondary">10 min</Badge>
+              <span className="text-xs font-medium text-muted-foreground tabular-nums">
+                {ar ? "صالح لـ 10 دقائق" : "Expires in 10 min"}
+              </span>
             </div>
             <CardDescription>
               {ar
@@ -465,10 +459,10 @@ export function AgentManager({ locale }: Props) {
                 : "Run this command in Linux on the device you want to add. The token can only be used once."}
             </CardDescription>
           </CardHeader>
-          <CardContent className="space-y-3">
+          <CardContent className="space-y-3.5">
             <pre
               dir="ltr"
-              className="overflow-x-auto whitespace-pre-wrap break-all rounded-lg bg-muted p-3 font-mono text-xs leading-6"
+              className="overflow-x-auto whitespace-pre-wrap break-all rounded-xl border border-border bg-muted/60 p-4 font-mono text-xs leading-6 text-foreground"
             >
               {command}
             </pre>
@@ -477,7 +471,7 @@ export function AgentManager({ locale }: Props) {
               {ar ? "نسخ أمر التثبيت والربط" : "Copy install & enroll command"}
             </Button>
             <div className="flex items-start gap-2 text-xs text-muted-foreground">
-              <ShieldCheck className="mt-0.5 size-4 shrink-0" />
+              <ShieldCheck className="mt-0.5 size-4 shrink-0 text-[#10a37f]" />
               {ar
                 ? "لا تشارك الأمر؛ يحتوي رمز ربط مؤقتاً. بعد التسجيل يحصل الجهاز على مفتاح مستقل يُحفظ محلياً بصلاحيات مقيدة."
                 : "Do not share this command; it contains a temporary enrollment code. After registration the device receives its own credential stored locally with restricted permissions."}
@@ -486,114 +480,141 @@ export function AgentManager({ locale }: Props) {
         </Card>
       )}
 
-      <Card>
-        <CardHeader>
-          <div className="flex items-center justify-between gap-2">
-            <div>
-              <CardTitle className="flex items-center gap-2">
-                <Clock className="size-4 text-muted-foreground" />
-                {ar ? "رموز الربط المعلّقة" : "Pending enrollment codes"}
-              </CardTitle>
-              <CardDescription>
-                {ar
-                  ? "الرموز النشطة غير المستخدمة بعد؛ لا تُعرض قيمة الرمز الخام بعد الإنشاء."
-                  : "Active unused enrollment codes; raw codes are never displayed again after creation."}
-              </CardDescription>
+      <div className="grid gap-6 lg:grid-cols-2">
+        <Card className="rounded-2xl border-border bg-card">
+          <CardHeader>
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <CardTitle className="flex items-center gap-2 text-base font-semibold">
+                  <Clock className="size-4 text-muted-foreground" />
+                  {ar ? "رموز الربط المعلّقة" : "Pending enrollment codes"}
+                </CardTitle>
+                <CardDescription>
+                  {ar
+                    ? "لا تُعرض قيمة الرمز الخام بعد الإنشاء."
+                    : "Raw codes are never shown again after creation."}
+                </CardDescription>
+              </div>
+              <span className="text-sm font-medium text-muted-foreground tabular-nums">
+                {pending.length}
+              </span>
             </div>
-            <Badge variant="outline">{pending.length}</Badge>
-          </div>
-        </CardHeader>
-        <CardContent className="space-y-2">
-          {loadingPending ? (
-            <p className="text-sm text-muted-foreground">{ar ? "جارٍ التحميل…" : "Loading…"}</p>
-          ) : pending.length === 0 ? (
-            <p className="text-sm text-muted-foreground">
-              {ar ? "لا توجد رموز ربط معلّقة حالياً." : "No pending enrollment codes."}
-            </p>
-          ) : (
-            pending.map((item) => {
-              const folderName = item.folder_id ? folderNameById.get(item.folder_id) : undefined;
-              return (
-                <div
-                  key={item.id}
-                  className="flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3"
-                >
-                  <div className="min-w-0 space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <p className="truncate text-sm font-medium">{item.name}</p>
-                      {item.host_id && (
-                        <Badge variant="secondary">
-                          {ar ? "تدوير مفتاح" : "Token rotation"}
-                        </Badge>
-                      )}
-                      {folderName && (
-                        <Badge variant="outline" className="gap-1">
-                          <Folder className="size-3" />
-                          {folderName}
-                        </Badge>
-                      )}
-                      {item.tags.map((tag) => (
-                        <Badge key={tag} variant="outline" className="gap-1 font-mono text-[11px]">
-                          <Tag className="size-2.5" />
-                          {tag}
-                        </Badge>
-                      ))}
+          </CardHeader>
+          <CardContent>
+            {loadingPending ? (
+              <p className="text-sm text-muted-foreground">{ar ? "جارٍ التحميل…" : "Loading…"}</p>
+            ) : pending.length === 0 ? (
+              <p className="py-3 text-sm text-muted-foreground">
+                {ar ? "لا توجد رموز ربط معلّقة حالياً." : "No pending enrollment codes."}
+              </p>
+            ) : (
+              <div className="divide-y divide-border">
+                {pending.map((item) => {
+                  const folderName = item.folder_id ? folderNameById.get(item.folder_id) : undefined;
+                  return (
+                    <div
+                      key={item.id}
+                      className="flex flex-wrap items-center justify-between gap-3 py-3 first:pt-0 last:pb-0"
+                    >
+                      <div className="min-w-0 space-y-1">
+                        <p className="truncate text-sm font-medium text-foreground">{item.name}</p>
+                        <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground tabular-nums">
+                          {item.host_id && (
+                            <>
+                              <span className="font-medium text-foreground/80">
+                                {ar ? "تدوير مفتاح" : "Token rotation"}
+                              </span>
+                              <span aria-hidden="true">·</span>
+                            </>
+                          )}
+                          {folderName && (
+                            <>
+                              <span className="inline-flex items-center gap-1">
+                                <Folder className="size-3" />
+                                {folderName}
+                              </span>
+                              <span aria-hidden="true">·</span>
+                            </>
+                          )}
+                          {item.tags.length > 0 && (
+                            <>
+                              <span className="inline-flex items-center gap-1 font-mono text-[11px]">
+                                <Tag className="size-2.5" />
+                                {item.tags.join(", ")}
+                              </span>
+                              <span aria-hidden="true">·</span>
+                            </>
+                          )}
+                          <span>
+                            {ar ? "ينتهي خلال " : "Expires in "}
+                            {formatExpiryRemaining(item.expires_at, ar)}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span>{new Date(item.created_at).toLocaleTimeString(ar ? "ar-EG" : "en-US")}</span>
+                        </div>
+                      </div>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={revokingPendingId === item.id}
+                        onClick={() => setRevokePendingTarget(item)}
+                      >
+                        <Trash2 className="size-3.5" data-icon="inline-start" />
+                        {ar ? "إلغاء الرمز" : "Revoke"}
+                      </Button>
                     </div>
-                    <p className="text-xs text-muted-foreground tabular-nums">
-                      {ar ? "ينتهي خلال: " : "Expires in: "}
-                      {formatExpiryRemaining(item.expires_at, ar)}
-                      {" · "}
-                      {new Date(item.created_at).toLocaleTimeString(ar ? "ar-EG" : "en-US")}
-                    </p>
-                  </div>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={revokingPendingId === item.id}
-                    onClick={() => setRevokePendingTarget(item)}
-                  >
-                    <Trash2 className="size-3.5" data-icon="inline-start" />
-                    {ar ? "إلغاء الرمز" : "Revoke"}
-                  </Button>
-                </div>
-              );
-            })
-          )}
-        </CardContent>
-      </Card>
+                  );
+                })}
+              </div>
+            )}
+          </CardContent>
+        </Card>
 
-      <Card>
-        <CardHeader>
-          <CardTitle>{ar ? "تنزيل Agent مباشرة" : "Direct Agent downloads"}</CardTitle>
-          <CardDescription>
-            {ar
-              ? "روابط مباشرة لتنزيل نسخة Linux المناسبة لمعمارية جهازك."
-              : "Direct download URLs for the matching Linux architecture."}
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="grid gap-2 sm:grid-cols-2">
-          <a
-            className="flex min-h-11 items-center justify-center gap-2 rounded-md border px-3 text-sm font-medium hover:bg-accent"
-            href="/downloads/momken-terminal-agent-linux-amd64"
-            download="momken-terminal-agent-linux-amd64"
-          >
-            <Link2 className="size-4" /> Linux x86_64 (amd64)
-          </a>
-          <a
-            className="flex min-h-11 items-center justify-center gap-2 rounded-md border px-3 text-sm font-medium hover:bg-accent"
-            href="/downloads/momken-terminal-agent-linux-arm64"
-            download="momken-terminal-agent-linux-arm64"
-          >
-            <Link2 className="size-4" /> Linux ARM64
-          </a>
-        </CardContent>
-      </Card>
+        <Card className="rounded-2xl border-border bg-card">
+          <CardHeader>
+            <CardTitle className="text-base font-semibold">
+              {ar ? "تنزيل Agent مباشرة" : "Direct Agent downloads"}
+            </CardTitle>
+            <CardDescription>
+              {ar
+                ? "روابط مباشرة لتنزيل نسخة Linux المناسبة لمعمارية جهازك."
+                : "Direct download URLs for the matching Linux architecture."}
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-2.5">
+            <a
+              className="flex min-h-11 items-center justify-between gap-2 rounded-xl border border-border bg-muted/40 px-4 text-sm font-medium transition-colors hover:bg-muted"
+              href="/downloads/momken-terminal-agent-linux-amd64"
+              download={`${appConfig.agentBinaryName}-linux-amd64`}
+            >
+              <span className="inline-flex items-center gap-2.5">
+                <Link2 className="size-4 text-muted-foreground" />
+                Linux x86_64
+              </span>
+              <span className="font-mono text-xs text-muted-foreground">amd64</span>
+            </a>
+            <a
+              className="flex min-h-11 items-center justify-between gap-2 rounded-xl border border-border bg-muted/40 px-4 text-sm font-medium transition-colors hover:bg-muted"
+              href="/downloads/momken-terminal-agent-linux-arm64"
+              download={`${appConfig.agentBinaryName}-linux-arm64`}
+            >
+              <span className="inline-flex items-center gap-2.5">
+                <Link2 className="size-4 text-muted-foreground" />
+                Linux ARM64
+              </span>
+              <span className="font-mono text-xs text-muted-foreground">arm64</span>
+            </a>
+          </CardContent>
+        </Card>
+      </div>
 
-      <Card>
+      <Card className="rounded-2xl border-border bg-card">
         <CardHeader>
           <div className="flex items-center justify-between gap-2">
             <div>
-              <CardTitle>{ar ? "الأجهزة المرتبطة" : "Enrolled devices"}</CardTitle>
+              <CardTitle className="text-base font-semibold">
+                {ar ? "الأجهزة المرتبطة" : "Enrolled devices"}
+              </CardTitle>
               <CardDescription>
                 {ar
                   ? "حالة اتصال وكلاء الأجهزة وإصدارها وآخر ظهور وتدوير المفاتيح."
@@ -602,7 +623,7 @@ export function AgentManager({ locale }: Props) {
             </div>
             <Button
               size="icon"
-              variant="outline"
+              variant="ghost"
               onClick={() => void refreshAll()}
               aria-label={ar ? "تحديث الأجهزة" : "Refresh devices"}
             >
@@ -610,11 +631,11 @@ export function AgentManager({ locale }: Props) {
             </Button>
           </div>
         </CardHeader>
-        <CardContent className="space-y-2">
+        <CardContent>
           {loadingDevices ? (
             <p className="text-sm text-muted-foreground">{ar ? "جارٍ التحميل…" : "Loading…"}</p>
           ) : devices.length === 0 ? (
-            <Empty className="border border-dashed py-6">
+            <Empty className="rounded-xl border border-dashed border-border py-8">
               <EmptyHeader>
                 <EmptyMedia variant="icon">
                   <Laptop />
@@ -628,91 +649,110 @@ export function AgentManager({ locale }: Props) {
               </EmptyHeader>
             </Empty>
           ) : (
-            devices.map((device) => {
-              const folderName = device.folder_id
-                ? folderNameById.get(device.folder_id)
-                : undefined;
-              return (
-                <div
-                  key={device.id}
-                  className="flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3"
-                >
-                  <div className="min-w-0 space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <p className="truncate text-sm font-medium">{device.name}</p>
-                      {device.agent_version && (
-                        <Badge variant="outline" className="font-mono text-[11px]">
-                          v{device.agent_version}
-                        </Badge>
-                      )}
-                      {folderName && (
-                        <Badge variant="secondary" className="gap-1 text-[11px]">
-                          <Folder className="size-3" />
-                          {folderName}
-                        </Badge>
-                      )}
+            <div className="divide-y divide-border">
+              {devices.map((device) => {
+                const folderName = device.folder_id
+                  ? folderNameById.get(device.folder_id)
+                  : undefined;
+                return (
+                  <div
+                    key={device.id}
+                    className="flex flex-wrap items-center justify-between gap-3 py-3.5 first:pt-0 last:pb-0"
+                  >
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span
+                          className={`size-2 shrink-0 rounded-full ${
+                            device.agent_online ? "bg-[#10a37f]" : "bg-muted-foreground/40"
+                          }`}
+                          aria-hidden="true"
+                        />
+                        <p className="truncate text-sm font-medium text-foreground">
+                          {device.name}
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground tabular-nums">
+                        <span
+                          className={
+                            device.agent_online ? "font-medium text-[#10a37f]" : "text-muted-foreground"
+                          }
+                        >
+                          {device.agent_online
+                            ? ar
+                              ? "متصل"
+                              : "Online"
+                            : ar
+                              ? "غير متصل"
+                              : "Offline"}
+                        </span>
+                        {device.agent_version && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-mono text-[11px]">v{device.agent_version}</span>
+                          </>
+                        )}
+                        {folderName && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="inline-flex items-center gap-1">
+                              <Folder className="size-3" />
+                              {folderName}
+                            </span>
+                          </>
+                        )}
+                        <span aria-hidden="true">·</span>
+                        <span>
+                          {device.agent_last_seen_at
+                            ? `${ar ? "آخر اتصال: " : "Last seen: "}${new Date(
+                                device.agent_last_seen_at,
+                              ).toLocaleString(ar ? "ar-EG" : "en-US")}`
+                            : ar
+                              ? "لم يُسجل اتصال بعد"
+                              : "No heartbeat recorded"}
+                        </span>
+                      </div>
                     </div>
-                    <p className="text-xs text-muted-foreground tabular-nums">
-                      {device.agent_last_seen_at
-                        ? `${ar ? "آخر اتصال: " : "Last seen: "}${new Date(
-                            device.agent_last_seen_at,
-                          ).toLocaleString(ar ? "ar-EG" : "en-US")}`
-                        : ar
-                          ? "لم يُسجل اتصال بعد"
-                          : "No heartbeat recorded"}
-                    </p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={rotatingId === device.id}
+                        onClick={() => setRotateTarget(device)}
+                      >
+                        <KeyRound className="size-3.5" data-icon="inline-start" />
+                        {ar ? "تدوير المفتاح" : "Rotate token"}
+                      </Button>
+                      <Button
+                        size="icon-sm"
+                        variant="ghost"
+                        disabled={revoking === device.id}
+                        onClick={() => setRevokeTarget(device)}
+                        aria-label={ar ? "إلغاء ربط الجهاز" : "Revoke device"}
+                      >
+                        <Trash2 className="size-4" />
+                      </Button>
+                    </div>
                   </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Badge variant={device.agent_online ? "default" : "secondary"}>
-                      {device.agent_online
-                        ? ar
-                          ? "متصل"
-                          : "Online"
-                        : ar
-                          ? "غير متصل"
-                          : "Offline"}
-                    </Badge>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={rotatingId === device.id}
-                      onClick={() => setRotateTarget(device)}
-                    >
-                      <KeyRound className="size-3.5" data-icon="inline-start" />
-                      {ar ? "تدوير المفتاح" : "Rotate token"}
-                    </Button>
-                    <Button
-                      size="icon"
-                      variant="ghost"
-                      disabled={revoking === device.id}
-                      onClick={() => setRevokeTarget(device)}
-                      aria-label={ar ? "إلغاء ربط الجهاز" : "Revoke device"}
-                    >
-                      <Trash2 className="size-4" />
-                    </Button>
-                  </div>
-                </div>
-              );
-            })
+                );
+              })}
+            </div>
           )}
         </CardContent>
       </Card>
 
-      <Card className="border-dashed">
-        <CardContent className="flex items-start gap-3 pt-6 text-sm text-muted-foreground">
-          <Link2 className="mt-0.5 size-4 shrink-0" />
-          <div>
-            <p className="font-medium text-foreground">
-              {ar ? "طريقة الاتصال" : "Connection model"}
-            </p>
-            <p>
-              {ar
-                ? "الجهاز يتصل بالخادم عبر HTTPS الصادر ويستقبل المهام المصرح بها فقط. لا يتم فتح أي منافذ واردة على جهازك."
-                : "The device connects outbound over HTTPS and receives only authorized tasks. No inbound ports are opened on your device."}
-            </p>
-          </div>
-        </CardContent>
-      </Card>
+      <div className="flex items-start gap-3 border-t border-border/70 pt-5 text-sm text-muted-foreground">
+        <Link2 className="mt-0.5 size-4 shrink-0" />
+        <div className="space-y-0.5">
+          <p className="font-medium text-foreground">
+            {ar ? "طريقة الاتصال" : "Connection model"}
+          </p>
+          <p className="text-xs leading-5">
+            {ar
+              ? "الجهاز يتصل بالخادم عبر HTTPS الصادر ويستقبل المهام المصرح بها فقط. لا يتم فتح أي منافذ واردة على جهازك."
+              : "The device connects outbound over HTTPS and receives only authorized tasks. No inbound ports are opened on your device."}
+          </p>
+        </div>
+      </div>
 
       <ConfirmActionDialog
         open={revokePendingTarget !== null}

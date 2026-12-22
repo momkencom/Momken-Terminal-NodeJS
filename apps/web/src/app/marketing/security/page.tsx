@@ -12,6 +12,7 @@ import {
   UserCheck,
 } from "lucide-react";
 import { resolveMarketingLocale, type MarketingSearchParams } from "@/lib/marketing-locale";
+import { readServerAppConfig, replaceBrandName } from "@/lib/app-config";
 import {
   MarketingBackground,
   MarketingFooter,
@@ -19,12 +20,14 @@ import {
   MarketingSuspenseFallback,
 } from "@/components/marketing-chrome";
 
-export const metadata: Metadata = {
-  title: "Security — Momken Terminal",
-  description:
-    "How Momken Terminal protects remote hosts with strict SSH host-key verification, encrypted secrets, webhook SSRF blocking, validated Nginx snippets, and scoped MCP approvals.",
-  alternates: { canonical: "/marketing/security" },
-};
+export async function generateMetadata(): Promise<Metadata> {
+  const appConfig = readServerAppConfig();
+  return {
+    title: "Security",
+    description: `How ${appConfig.name} protects infrastructure with signed Connector Agents, encrypted Vault secrets, webhook SSRF blocking, MCP Payload Firewalls, and scoped approvals.`,
+    alternates: { canonical: "/marketing/security" },
+  };
+}
 
 const copy = {
   en: {
@@ -32,47 +35,47 @@ const copy = {
     title: "Fail closed,",
     accent: "keep secrets hidden.",
     intro:
-      "Every channel in Momken Terminal — SSH, outbound Agent, remote files, Proxy Hub, webhooks, and MCP — enforces explicit boundaries on the server side.",
-    ctaStart: "Create your account",
+      "Every channel in Momken Terminal — outbound Connector Agents, Secrets Vault, MCP Gateway, webhooks, and OAuth2 — enforces explicit boundaries on the server side.",
+    ctaStart: "Sign in to workspace",
     ctaMcp: "Review MCP & OAuth2",
     pillars: [
       {
         icon: KeyRound,
-        title: "Strict SSH Host-Key Verification",
-        desc: "Unknown or changed host keys are blocked rather than silently accepted. Private keys and credentials are encrypted at rest and never returned to the browser.",
+        title: "Outbound Agent Enrollment & Signed Tokens",
+        desc: "Hosts connect outbound over authenticated channels using one-time enrollment tokens and server-verified credentials. Agent secrets never appear in browser responses.",
       },
       {
         icon: LockKeyhole,
-        title: "Encrypted & Masked Webhook Secrets",
-        desc: "Webhook signing secrets are encrypted at rest with an authenticated cipher. The raw secret is shown once upon creation and masked in list, get, and update responses.",
+        title: "Encrypted Vault & Masked Webhook Secrets",
+        desc: "Secrets, OAuth client secrets, and webhook signing keys are encrypted at rest with authenticated encryption. Raw secrets are shown once on creation and masked thereafter.",
       },
       {
         icon: Ban,
-        title: "Webhook SSRF & Private IP Blocking",
-        desc: "Outbound webhook URLs reject credentials, localhost, internal suffixes, loopback, RFC 1918 private networks, link-local, metadata endpoints, and IPv4-mapped IPv6 addresses both statically and after DNS resolution.",
+        title: "Webhook & Upstream SSRF Protection",
+        desc: "Outbound webhooks and MCP upstreams reject embedded credentials, localhost, loopback, RFC 1918 private networks, link-local, and metadata endpoints statically and after DNS resolution.",
       },
       {
         icon: FileCheck2,
-        title: "Safe Nginx Snippet Generation",
-        desc: "Proxy Hub validates domains, upstream hosts, integer ports, and body size limits against strict patterns before rendering copyable configs — preventing directive injection.",
+        title: "Payload Firewall & Leak Guardrails",
+        desc: "Every MCP Gateway call inspects arguments for credential leaks or internal network targets while redacting sensitive tokens from tool responses and audit logs.",
       },
       {
         icon: ShieldCheck,
         title: "Scoped MCP & Explicit Approvals",
-        desc: "AI clients authenticate through OAuth2 PKCE S256 with resource binding and least-privilege read/write/exec scopes. Sensitive operations can pause for manual approval.",
+        desc: "AI clients authenticate through OAuth2 PKCE S256 or scoped mgw_ keys with least-privilege read/write/exec scopes. Sensitive operations can pause for manual approval.",
       },
       {
         icon: UserCheck,
-        title: "Personal Ownership & Audit Records",
-        desc: "Devices, keys, files, and download links are bound to the owning account with single-use expiring tokens and non-sensitive audit entries.",
+        title: "Tenant Ownership & Non-Sensitive Audit",
+        desc: "Devices, jobs, secrets, and gateways are strictly scoped to the owning account with full server-side audit trails that never log raw credentials.",
       },
     ],
     principlesTitle: "Non-negotiable defaults",
     principles: [
-      "No raw passwords, private keys, or webhook secrets in list API responses",
+      "Registration defaults to closed after initial administrator setup",
+      "No raw passwords, OAuth secrets, or webhook signing keys in list API responses",
       "No tokens stored in browser URLs or localStorage inside the MCP test console",
-      "Redirects disabled on outbound webhook dispatches to avoid bypasses",
-      "Canonicalized remote file paths preventing traversal and unsafe symlinks",
+      "Redirects disabled on outbound webhook dispatches to prevent SSRF bypasses",
       "Explicit loading, empty, and error states — never fabricated infrastructure metrics",
     ],
   },
@@ -81,47 +84,47 @@ const copy = {
     title: "الإغلاق الآمن أولاً،",
     accent: "وإخفاء الأسرار دائماً.",
     intro:
-      "كل قناة في Momken Terminal — SSH وAgent الصادر والملفات البعيدة وProxy Hub وWebhooks وMCP — تفرض حدود تحقق صريحة على مستوى الخادم.",
-    ctaStart: "أنشئ حسابك",
+      "كل قناة في Momken Terminal — عميل Connector Agent الصادر وخزنة الأسرار وبوابة MCP وWebhooks وOAuth2 — تفرض حدود تحقق صريحة على مستوى الخادم.",
+    ctaStart: "الدخول إلى مساحة العمل",
     ctaMcp: "راجع MCP وOAuth2",
     pillars: [
       {
         icon: KeyRound,
-        title: "تحقق صارم من مفاتيح مضيف SSH",
-        desc: "تُحظر المفاتيح غير المعروفة أو المتغيرة بدلاً من قبولها تلقائياً. تُشفّر المفاتيح الخاصة وبيانات الاعتماد ولا تُرسل إلى المتصفح أبداً.",
+        title: "تسجيل Agent الصادر والرموز الموثقة",
+        desc: "تتصل الأجهزة للخارج عبر قنوات مصادق عليها باستخدام رموز تسجيل لمرة واحدة واعتمادات يتحقق منها الخادم، ولا تُرسل الأسرار للمتصفح أبداً.",
       },
       {
         icon: LockKeyhole,
-        title: "تشفير وإخفاء أسرار Webhook",
-        desc: "تُشفّر أسرار التوقيع عند التخزين. يُعرض السر الخام مرة واحدة فقط عند الإنشاء ويُخفى جزئياً في كل استجابات العرض والتحديث.",
+        title: "تشفير الخزنة وإخفاء أسرار Webhook",
+        desc: "تُشفّر أسرار الخزنة ومفاتيح OAuth وأسرار توقيع Webhook عند التخزين. يُعرض السر الخام مرة واحدة عند الإنشاء ويُخفى في كل استجابات العرض.",
       },
       {
         icon: Ban,
-        title: "حماية SSRF وحظر الشبكات الخاصة",
-        desc: "تُرفض روابط Webhook التي تحتوي بيانات دخول أو localhost أو نطاقات داخلية أو عناوين Loopback وRFC 1918 وLink-local والبيانات الوصفية قبل الاتصال وبعد استعلام DNS.",
+        title: "حماية SSRF لـ Webhooks والبوابات",
+        desc: "تُرفض الروابط التي تحتوي بيانات دخول أو localhost أو الشبكات الخاصة RFC 1918 أو Link-local أو عناوين البيانات الوصفية قبل الاتصال وبعد استعلام DNS.",
       },
       {
         icon: FileCheck2,
-        title: "توليد آمن لمقاطع Nginx",
-        desc: "يتحقق Proxy Hub من النطاق والمضيف والمنفذ وحد حجم الطلب بأنماط صارمة قبل توليد الإعداد القابل للنسخ لمنع حقن التوجيهات.",
+        title: "جدار حماية الحمولة ومنع التسرب",
+        desc: "يفحص جدار بوابة MCP معاملات كل استدعاء لمنع تسريب الأسرار أو استهداف الشبكة الداخلية مع تنقيح الرموز الحساسة من المخرجات وسجلات التدقيق.",
       },
       {
         icon: ShieldCheck,
         title: "صلاحيات MCP وموافقات صريحة",
-        desc: "يتحقق عملاء الذكاء الاصطناعي عبر OAuth2 PKCE S256 بنطاقات read/write/exec محدودة. يمكن للعمليات الحساسة انتظار موافقتك اليدوية.",
+        desc: "يتحقق عملاء الذكاء الاصطناعي عبر OAuth2 PKCE S256 أو مفاتيح mgw_ بنطاقات read/write/exec محدودة. يمكن للعمليات الحساسة انتظار موافقتك اليدوية.",
       },
       {
         icon: UserCheck,
-        title: "ملكية فردية وسجلات تدقيق",
-        desc: "الأجهزة والمفاتيح والملفات وروابط التنزيل مرتبطة بحساب المالك مع رموز تنتهي صلاحيتها وتُستخدم لمرة واحدة وسجلات تدقيق بدون أسرار.",
+        title: "ملكية معزولة وسجلات تدقيق نظيفة",
+        desc: "الأجهزة والمهام والأسرار والبوابات مقيدة بحساب المالك مع سجلات تدقيق كاملة لا تحفظ كلمات المرور أو الأسرار الخام.",
       },
     ],
     principlesTitle: "قواعد افتراضية لا يُساوم عليها",
     principles: [
-      "لا كلمات مرور أو مفاتيح خاصة أو أسرار Webhook في استجابات القوائم",
+      "إغلاق التسجيل العام افتراضياً فور إتمام إعداد المسؤول الأول",
+      "لا كلمات مرور أو مفاتيح OAuth أو أسرار Webhook في استجابات القوائم",
       "لا حفظ للرموز في الروابط أو localStorage داخل لوحة اختبار MCP",
       "تعطيل إعادة التوجيه في طلبات Webhook لمنع تجاوز فحص العناوين",
-      "توحيد المسارات البعيدة لمنع اجتياز المجلدات والروابط الرمزية غير الآمنة",
       "حالات تحميل وفراغ وخطأ صريحة — بدون أي بيانات بنية تحتية مصطنعة",
     ],
   },
@@ -131,57 +134,58 @@ async function SecurityContent({ searchParams }: { searchParams: MarketingSearch
   const locale = await resolveMarketingLocale(searchParams);
   const ar = locale === "ar";
   const t = copy[locale];
+  const appConfig = readServerAppConfig();
 
   return (
     <main
       dir={ar ? "rtl" : "ltr"}
       lang={locale}
-      className="min-h-screen overflow-x-clip bg-[#0a0f1c] text-slate-50 selection:bg-blue-500/30"
+      className="min-h-screen overflow-x-clip bg-[#0d0d0d] text-[#ececec] selection:bg-white/20"
     >
       <MarketingBackground />
       <MarketingHeader locale={locale} basePath="/marketing/security" />
 
       <section className="relative z-10 mx-auto max-w-7xl px-4 pb-16 pt-14 sm:px-8 sm:pt-20">
-        <div className="mb-6 inline-flex items-center gap-2 rounded-md border border-blue-500/30 bg-blue-500/10 px-3 py-1.5 text-[11px] font-semibold tracking-[.12em] text-sky-300">
+        <div className="mb-6 inline-flex items-center gap-2 rounded-full border border-white/12 bg-white/5 px-3.5 py-1.5 text-[11px] font-medium tracking-[.1em] text-[#b4b4b4]">
           <ShieldCheck size={13} />
           {t.eyebrow}
         </div>
-        <h1 className="max-w-3xl text-[clamp(2.2rem,5.2vw,4.2rem)] font-semibold leading-[1.08] tracking-tight">
+        <h1 className="max-w-3xl text-[clamp(2.2rem,5.2vw,4.2rem)] font-semibold leading-[1.08] tracking-tight text-white">
           {t.title}
-          <span className="block text-sky-400">{t.accent}</span>
+          <span className="block text-[#8e8ea0]">{t.accent}</span>
         </h1>
-        <p className="mt-6 max-w-2xl text-base leading-8 text-slate-300 sm:text-lg">{t.intro}</p>
+        <p className="mt-6 max-w-2xl text-base leading-8 text-[#b4b4b4] sm:text-lg">{replaceBrandName(t.intro, appConfig.name)}</p>
         <div className="mt-8 flex flex-wrap gap-3">
           <Link
-            href="/register"
-            className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-[#2563eb] px-5 py-3 text-sm font-semibold text-white shadow-lg shadow-blue-600/20 transition-colors hover:bg-[#1d4ed8]"
+            href="/login"
+            className="inline-flex min-h-11 items-center gap-2 rounded-full bg-white px-6 py-3 text-sm font-semibold text-[#0d0d0d] transition-colors hover:bg-[#ececec]"
           >
             {t.ctaStart}
             {ar ? <ArrowLeft size={15} /> : <ArrowUpRight size={15} />}
           </Link>
           <Link
             href={`/marketing/mcp?lang=${locale}`}
-            className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-slate-700 bg-slate-900/60 px-5 py-3 text-sm font-semibold text-slate-200 transition-colors hover:border-slate-600 hover:bg-slate-800"
+            className="inline-flex min-h-11 items-center gap-2 rounded-full border border-white/15 bg-transparent px-6 py-3 text-sm font-medium text-[#ececec] transition-colors hover:bg-white/8"
           >
             {t.ctaMcp}
           </Link>
         </div>
       </section>
 
-      <section className="relative z-10 border-y border-slate-800/90 bg-[#0f172a] py-16 sm:py-24">
+      <section className="relative z-10 border-y border-white/10 bg-[#171717] py-16 sm:py-24">
         <div className="mx-auto grid max-w-7xl gap-4 px-4 sm:grid-cols-2 sm:px-8 lg:grid-cols-3">
           {t.pillars.map((pillar) => {
             const Icon = pillar.icon;
             return (
               <article
                 key={pillar.title}
-                className="rounded-2xl border border-slate-800 bg-[#0a0f1c] p-6"
+                className="rounded-2xl border border-white/10 bg-[#212121] p-6"
               >
-                <span className="mb-6 grid size-11 place-items-center rounded-xl border border-blue-500/25 bg-blue-500/10 text-sky-400">
+                <span className="mb-6 grid size-11 place-items-center rounded-xl border border-white/10 bg-white/5 text-[#ececec]">
                   <Icon size={20} />
                 </span>
                 <h2 className="text-lg font-semibold text-white">{pillar.title}</h2>
-                <p className="mt-3 text-sm leading-7 text-slate-400">{pillar.desc}</p>
+                <p className="mt-3 text-sm leading-7 text-[#b4b4b4]">{pillar.desc}</p>
               </article>
             );
           })}
@@ -190,14 +194,14 @@ async function SecurityContent({ searchParams }: { searchParams: MarketingSearch
 
       <section className="relative z-10 py-16 sm:py-24">
         <div className="mx-auto max-w-4xl px-4 sm:px-8">
-          <div className="rounded-2xl border border-slate-800 bg-[#0f172a]/85 p-6 sm:p-10">
-            <h2 className="text-2xl font-semibold tracking-tight sm:text-3xl">
+          <div className="rounded-2xl border border-white/10 bg-[#171717] p-6 sm:p-10">
+            <h2 className="text-2xl font-semibold tracking-tight text-white sm:text-3xl">
               {t.principlesTitle}
             </h2>
             <ul className="mt-6 space-y-4">
               {t.principles.map((item) => (
-                <li key={item} className="flex items-start gap-3 text-sm leading-7 text-slate-300">
-                  <span className="mt-1.5 grid size-5 shrink-0 place-items-center rounded-md bg-emerald-500/15 text-emerald-400">
+                <li key={item} className="flex items-start gap-3 text-sm leading-7 text-[#ececec]">
+                  <span className="mt-1.5 grid size-5 shrink-0 place-items-center rounded-full bg-[#10a37f]/15 text-[#10a37f]">
                     <ShieldCheck size={12} />
                   </span>
                   <span>{item}</span>

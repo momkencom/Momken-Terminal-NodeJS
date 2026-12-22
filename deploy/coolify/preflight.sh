@@ -16,31 +16,33 @@ docker info >/dev/null 2>&1 || fail "Docker Engine is unavailable."
 docker compose version >/dev/null 2>&1 || fail "Docker Compose plugin is unavailable."
 pass "Docker Engine and Compose are available."
 
-for key in API_IMAGE WEB_IMAGE CREDENTIAL_ENCRYPTION_KEY MCP_PUBLIC_ORIGIN LOCAL_ADMIN_PASSWORD; do
+for key in API_IMAGE WEB_IMAGE CREDENTIAL_ENCRYPTION_KEY MCP_PUBLIC_ORIGIN; do
   grep -Eq "^$key=.+$" "$ENV_FILE" || fail "Missing $key in environment file."
 done
 grep -Eq '^CREDENTIAL_ENCRYPTION_KEY=[0-9a-fA-F]{64}$' "$ENV_FILE" || fail "CREDENTIAL_ENCRYPTION_KEY must be exactly 64 hexadecimal characters."
 grep -Eq '^MCP_ADMIN_KEY=[0-9a-fA-F]{64}$' "$ENV_FILE" || fail "MCP_ADMIN_KEY must be exactly 64 hexadecimal characters."
-grep -Fxq 'MCP_PUBLIC_ORIGIN=https://termi.dev.momken.com' "$ENV_FILE" || fail "MCP_PUBLIC_ORIGIN must equal https://termi.dev.momken.com."
+grep -Eq '^MCP_PUBLIC_ORIGIN=https?://[^[:space:]]+$' "$ENV_FILE" || fail "MCP_PUBLIC_ORIGIN must be a valid http:// or https:// URL."
+if grep -Eq '^APP_URL=.+$' "$ENV_FILE"; then
+  grep -Eq '^APP_URL=https?://[^[:space:]]+$' "$ENV_FILE" || fail "APP_URL must be a valid http:// or https:// URL when set."
+fi
+if [[ -n "${EXPECTED_PUBLIC_ORIGIN:-}" ]]; then
+  grep -Fxq "MCP_PUBLIC_ORIGIN=$EXPECTED_PUBLIC_ORIGIN" "$ENV_FILE" || fail "MCP_PUBLIC_ORIGIN must equal $EXPECTED_PUBLIC_ORIGIN."
+fi
 pass "Required variables and secret formats are valid (values not displayed)."
 
+volume_prefix="$(grep -E '^VOLUME_PREFIX=' "$ENV_FILE" | tail -n1 | cut -d= -f2- || true)"
+volume_prefix="${volume_prefix:-${VOLUME_PREFIX:-momken-terminal-production}}"
+
 if [[ "${REQUIRE_EXISTING_VOLUMES:-false}" == "true" ]]; then
-  volume_prefix="${COOLIFY_RESOURCE_UUID:-}"
-  if [[ -n "$volume_prefix" ]]; then
-    sqlite_volume="${volume_prefix}_sqlite-data"
-    preview_volume="${volume_prefix}_preview-artifacts"
-    ephemeral_volume="${volume_prefix}_ephemeral-downloads"
-  else
-    sqlite_volume="momken-terminal-production-sqlite"
-    preview_volume="momken-terminal-production-preview-artifacts"
-    ephemeral_volume="momken-terminal-production-ephemeral-downloads"
-  fi
+  sqlite_volume="${volume_prefix}-sqlite"
+  preview_volume="${volume_prefix}-preview-artifacts"
+  ephemeral_volume="${volume_prefix}-ephemeral-downloads"
   for volume in "$sqlite_volume" "$preview_volume" "$ephemeral_volume"; do
     docker volume inspect "$volume" >/dev/null 2>&1 || fail "Required persistent volume is missing: $volume"
   done
   pass "All required persistent Docker volumes exist."
 else
-  printf 'NOTE: Coolify creates resource-scoped persistent volumes on first deployment.\n'
+  printf 'NOTE: Compose defines explicit persistent volumes (%s-*).\n' "$volume_prefix"
 fi
 
 if [[ -n "$KNOWN_HOSTS_FILE" ]]; then
@@ -48,7 +50,7 @@ if [[ -n "$KNOWN_HOSTS_FILE" ]]; then
   [[ -r "$KNOWN_HOSTS_FILE" ]] || fail "SSH known_hosts is not readable: $KNOWN_HOSTS_FILE"
   pass "SSH known_hosts exists and is readable."
 else
-  printf 'NOTE: Coolify must mount a verified known_hosts file at /home/app/.ssh/known_hosts.coolify. SSH connections remain fail-closed until trusted host keys are added.\n'
+  printf 'NOTE: KNOWN_HOSTS_FILE is optional; the active API uses outbound Connector Agent transport.\n'
 fi
 
 docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" config -q || fail "Coolify Compose configuration validation failed."

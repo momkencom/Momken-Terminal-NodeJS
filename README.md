@@ -176,7 +176,7 @@ New tokens can be restricted to selected hosts, absolute filesystem roots, and e
 
 ## Momken Terminal core product
 
-The product UI is intentionally limited to four work areas: **Devices**, **Terminal**, **Files**, and **AI Agents / MCP**. Browser access requires the owner login. New users can register according to `REGISTRATION_MODE` (open by default, invite_only, or closed). Existing accounts sign in with their own email and password. The legacy `LOCAL_USER_EMAIL` and `LOCAL_ADMIN_PASSWORD` settings are retained only for internal bootstrap/background compatibility; authenticated requests are scoped to the signed-in individual.
+Browser access requires login. If no active administrator account exists yet, the application automatically redirects to `/setup` to create the initial admin account. After initial setup, public registration defaults to `closed` unless explicitly configured via `REGISTRATION_MODE` (`closed`, `invite`, or `open`). Existing accounts sign in with their own email and password; authenticated requests are scoped to the signed-in individual.
 
 ### MCP and OAuth
 
@@ -213,11 +213,11 @@ Agent credentials are device-specific and are never returned by device-list endp
 
 ## Individual accounts and email delivery
 
-Momken Terminal uses individual accounts. New account registration is open by default and can be controlled with REGISTRATION_MODE:
+Momken Terminal uses individual accounts. New account registration defaults to `closed` after initial setup and can be controlled with `REGISTRATION_MODE`:
 
-- open — anyone can create an individual account (default).
-- invite_only — registration requires the shared invitation code configured in REGISTRATION_INVITE_CODE.
-- closed — new account registration is disabled.
+- `closed` — new account registration is disabled (default).
+- `invite` (or `invite_only`) — registration requires the shared invitation code configured in `REGISTRATION_INVITE_CODE`.
+- `open` — anyone can create an individual account.
 
 Unknown registration modes fail closed. The public registration status is available at /api/v1/auth/registration; new accounts are created at /api/v1/auth/register and receive a normal secure web session. Passwords must be 12–72 bytes. Google and GitHub sign-in are not part of this release.
 
@@ -231,6 +231,6 @@ Generate a new environment file and strong random secrets without overwriting an
 - Production: `make setup` (creates `.env.production`).
 - Development: `make setup ENV=development` (creates `.env`).
 
-The setup target uses OpenSSL to generate independent 32-byte random values for the PostgreSQL password, credential-encryption key, MCP admin key, and local admin password. It writes the file with permissions `0600` and refuses to overwrite an existing environment file. Keep these files out of version control and back up the credential-encryption key securely; losing or rotating it can make previously encrypted credentials unreadable.
+The setup target uses OpenSSL to generate independent 32-byte random values for the PostgreSQL password, credential-encryption key, and MCP admin key. It writes the file with permissions `0600` and refuses to overwrite an existing environment file. Keep these files out of version control and back up the credential-encryption key securely; losing or rotating it can make previously encrypted credentials unreadable.
 
-For production, review `MCP_PUBLIC_ORIGIN`, `LOCAL_USER_EMAIL`, and `SSH_KNOWN_HOSTS` before deployment. Then run `make config` and `make deploy`. Development setup creates `.env` for the local API/PostgreSQL workflow; it does not start services automatically.
+For production, review `MCP_PUBLIC_ORIGIN` and `SSH_KNOWN_HOSTS` before deployment. Then run `make config` and `make deploy`, and visit `/setup` on first launch to create the initial administrator account. Development setup creates `.env` for the local API/PostgreSQL workflow; it does not start services automatically.

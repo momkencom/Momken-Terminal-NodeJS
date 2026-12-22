@@ -13,32 +13,27 @@ import {
   UseGuards,
 } from "@nestjs/common";
 import { and, eq } from "drizzle-orm";
-import { getDatabase } from "../db";
-import { hostFolders, hosts } from "../db/schema";
+import { firstRow, getAsyncDb } from "../db";
 import { CurrentUser, SessionAuthGuard, type AuthenticatedUser } from "../common/auth.guard";
 import { normalizeTags } from "../common/validation";
-import {
-  recordAuditEvent,
-  serializeHostSummary,
-} from "../terminal-engine/host-loader";
+import { recordAuditEvent, serializeHostSummary } from "../terminal-engine/host-loader";
 
 @Controller("api/v1")
 @UseGuards(SessionAuthGuard)
 export class HostsController {
   @Get("hosts")
-  listHosts(@CurrentUser() user: AuthenticatedUser) {
-    const { db } = getDatabase();
-    const rows = db
+  async listHosts(@CurrentUser() user: AuthenticatedUser) {
+    const { db, tables } = getAsyncDb();
+    const rows = await db
       .select()
-      .from(hosts)
-      .where(eq(hosts.userId, user.id))
-      .all();
+      .from(tables.hosts)
+      .where(eq(tables.hosts.userId, user.id));
     rows.sort((a, b) => a.name.localeCompare(b.name));
     return rows.map(serializeHostSummary);
   }
 
   @Put("hosts/:id/name")
-  renameHost(
+  async renameHost(
     @Param("id") id: string,
     @Body() body: Record<string, unknown>,
     @CurrentUser() user: AuthenticatedUser,
@@ -47,20 +42,25 @@ export class HostsController {
     if (nextName.length < 1 || nextName.length > 80) {
       throw new BadRequestException("Device name must be between 1 and 80 characters");
     }
-    const { db } = getDatabase();
-    const existing = db
-      .select()
-      .from(hosts)
-      .where(and(eq(hosts.id, id), eq(hosts.userId, user.id)))
-      .get();
+    const { db, tables } = getAsyncDb();
+    const existing = firstRow(
+      await db
+        .select()
+        .from(tables.hosts)
+        .where(and(eq(tables.hosts.id, id), eq(tables.hosts.userId, user.id)))
+        .limit(1),
+    );
     if (!existing) throw new NotFoundException("Device not found");
 
-    db.update(hosts)
+    const updatedRows = await db
+      .update(tables.hosts)
       .set({ name: nextName, updatedAt: new Date().toISOString() })
-      .where(and(eq(hosts.id, id), eq(hosts.userId, user.id)))
-      .run();
-    const updated = db.select().from(hosts).where(eq(hosts.id, id)).get()!;
-    recordAuditEvent({
+      .where(and(eq(tables.hosts.id, id), eq(tables.hosts.userId, user.id)))
+      .returning();
+    const updated =
+      updatedRows[0] ??
+      firstRow(await db.select().from(tables.hosts).where(eq(tables.hosts.id, id)).limit(1))!;
+    await recordAuditEvent({
       userId: user.id,
       action: "host.renamed",
       resourceType: "host",
@@ -72,17 +72,21 @@ export class HostsController {
 
   @Delete("hosts/:id")
   @HttpCode(200)
-  deleteHost(@Param("id") id: string, @CurrentUser() user: AuthenticatedUser) {
-    const { db } = getDatabase();
-    const existing = db
-      .select({ id: hosts.id, name: hosts.name })
-      .from(hosts)
-      .where(and(eq(hosts.id, id), eq(hosts.userId, user.id)))
-      .get();
+  async deleteHost(@Param("id") id: string, @CurrentUser() user: AuthenticatedUser) {
+    const { db, tables } = getAsyncDb();
+    const existing = firstRow(
+      await db
+        .select({ id: tables.hosts.id, name: tables.hosts.name })
+        .from(tables.hosts)
+        .where(and(eq(tables.hosts.id, id), eq(tables.hosts.userId, user.id)))
+        .limit(1),
+    );
     if (!existing) throw new NotFoundException("Device not found");
 
-    db.delete(hosts).where(and(eq(hosts.id, id), eq(hosts.userId, user.id))).run();
-    recordAuditEvent({
+    await db
+      .delete(tables.hosts)
+      .where(and(eq(tables.hosts.id, id), eq(tables.hosts.userId, user.id)));
+    await recordAuditEvent({
       userId: user.id,
       action: "host.deleted",
       resourceType: "host",
@@ -93,13 +97,12 @@ export class HostsController {
   }
 
   @Get("host-folders")
-  listHostFolders(@CurrentUser() user: AuthenticatedUser) {
-    const { db } = getDatabase();
-    const rows = db
+  async listHostFolders(@CurrentUser() user: AuthenticatedUser) {
+    const { db, tables } = getAsyncDb();
+    const rows = await db
       .select()
-      .from(hostFolders)
-      .where(eq(hostFolders.userId, user.id))
-      .all();
+      .from(tables.hostFolders)
+      .where(eq(tables.hostFolders.userId, user.id));
     rows.sort((a, b) => a.name.localeCompare(b.name));
     return rows.map((row) => ({
       id: row.id,
@@ -110,7 +113,7 @@ export class HostsController {
   }
 
   @Post("host-folders")
-  createHostFolder(
+  async createHostFolder(
     @Body() body: Record<string, unknown>,
     @CurrentUser() user: AuthenticatedUser,
   ) {
@@ -118,27 +121,24 @@ export class HostsController {
     if (name.length < 1 || name.length > 60) {
       throw new BadRequestException("Folder name must be between 1 and 60 characters");
     }
-    const { db } = getDatabase();
-    const existing = db
-      .select({ id: hostFolders.id, name: hostFolders.name })
-      .from(hostFolders)
-      .where(eq(hostFolders.userId, user.id))
-      .all();
+    const { db, tables } = getAsyncDb();
+    const existing = await db
+      .select({ id: tables.hostFolders.id, name: tables.hostFolders.name })
+      .from(tables.hostFolders)
+      .where(eq(tables.hostFolders.userId, user.id));
     if (existing.some((item) => item.name.toLowerCase() === name.toLowerCase())) {
       throw new BadRequestException("A folder with this name already exists");
     }
     const id = crypto.randomUUID();
     const now = new Date().toISOString();
-    db.insert(hostFolders)
-      .values({
-        id,
-        userId: user.id,
-        name,
-        parentId: null,
-        createdAt: now,
-      })
-      .run();
-    recordAuditEvent({
+    await db.insert(tables.hostFolders).values({
+      id,
+      userId: user.id,
+      name,
+      parentId: null,
+      createdAt: now,
+    });
+    await recordAuditEvent({
       userId: user.id,
       action: "host_folder.created",
       resourceType: "host_folder",
@@ -149,7 +149,7 @@ export class HostsController {
   }
 
   @Put("host-folders/:id")
-  renameHostFolder(
+  async renameHostFolder(
     @Param("id") id: string,
     @Body() body: Record<string, unknown>,
     @CurrentUser() user: AuthenticatedUser,
@@ -158,32 +158,31 @@ export class HostsController {
     if (name.length < 1 || name.length > 60) {
       throw new BadRequestException("Folder name must be between 1 and 60 characters");
     }
-    const { db } = getDatabase();
-    const existing = db
-      .select()
-      .from(hostFolders)
-      .where(and(eq(hostFolders.id, id), eq(hostFolders.userId, user.id)))
-      .get();
+    const { db, tables } = getAsyncDb();
+    const existing = firstRow(
+      await db
+        .select()
+        .from(tables.hostFolders)
+        .where(and(eq(tables.hostFolders.id, id), eq(tables.hostFolders.userId, user.id)))
+        .limit(1),
+    );
     if (!existing) throw new NotFoundException("Folder not found");
 
-    const siblings = db
-      .select({ id: hostFolders.id, name: hostFolders.name })
-      .from(hostFolders)
-      .where(eq(hostFolders.userId, user.id))
-      .all();
+    const siblings = await db
+      .select({ id: tables.hostFolders.id, name: tables.hostFolders.name })
+      .from(tables.hostFolders)
+      .where(eq(tables.hostFolders.userId, user.id));
     if (
-      siblings.some(
-        (item) => item.id !== id && item.name.toLowerCase() === name.toLowerCase(),
-      )
+      siblings.some((item) => item.id !== id && item.name.toLowerCase() === name.toLowerCase())
     ) {
       throw new BadRequestException("A folder with this name already exists");
     }
 
-    db.update(hostFolders)
+    await db
+      .update(tables.hostFolders)
       .set({ name })
-      .where(and(eq(hostFolders.id, id), eq(hostFolders.userId, user.id)))
-      .run();
-    recordAuditEvent({
+      .where(and(eq(tables.hostFolders.id, id), eq(tables.hostFolders.userId, user.id)));
+    await recordAuditEvent({
       userId: user.id,
       action: "host_folder.renamed",
       resourceType: "host_folder",
@@ -195,23 +194,25 @@ export class HostsController {
 
   @Delete("host-folders/:id")
   @HttpCode(200)
-  deleteHostFolder(@Param("id") id: string, @CurrentUser() user: AuthenticatedUser) {
-    const { db } = getDatabase();
-    const existing = db
-      .select({ id: hostFolders.id, name: hostFolders.name })
-      .from(hostFolders)
-      .where(and(eq(hostFolders.id, id), eq(hostFolders.userId, user.id)))
-      .get();
+  async deleteHostFolder(@Param("id") id: string, @CurrentUser() user: AuthenticatedUser) {
+    const { db, tables } = getAsyncDb();
+    const existing = firstRow(
+      await db
+        .select({ id: tables.hostFolders.id, name: tables.hostFolders.name })
+        .from(tables.hostFolders)
+        .where(and(eq(tables.hostFolders.id, id), eq(tables.hostFolders.userId, user.id)))
+        .limit(1),
+    );
     if (!existing) throw new NotFoundException("Folder not found");
 
-    db.update(hosts)
+    await db
+      .update(tables.hosts)
       .set({ folderId: null })
-      .where(and(eq(hosts.folderId, id), eq(hosts.userId, user.id)))
-      .run();
-    db.delete(hostFolders)
-      .where(and(eq(hostFolders.id, id), eq(hostFolders.userId, user.id)))
-      .run();
-    recordAuditEvent({
+      .where(and(eq(tables.hosts.folderId, id), eq(tables.hosts.userId, user.id)));
+    await db
+      .delete(tables.hostFolders)
+      .where(and(eq(tables.hostFolders.id, id), eq(tables.hostFolders.userId, user.id)));
+    await recordAuditEvent({
       userId: user.id,
       action: "host_folder.deleted",
       resourceType: "host_folder",
@@ -222,17 +223,19 @@ export class HostsController {
   }
 
   @Put("hosts/:id/organization")
-  updateHostOrganization(
+  async updateHostOrganization(
     @Param("id") id: string,
     @Body() body: Record<string, unknown>,
     @CurrentUser() user: AuthenticatedUser,
   ) {
-    const { db } = getDatabase();
-    const existing = db
-      .select()
-      .from(hosts)
-      .where(and(eq(hosts.id, id), eq(hosts.userId, user.id)))
-      .get();
+    const { db, tables } = getAsyncDb();
+    const existing = firstRow(
+      await db
+        .select()
+        .from(tables.hosts)
+        .where(and(eq(tables.hosts.id, id), eq(tables.hosts.userId, user.id)))
+        .limit(1),
+    );
     if (!existing) throw new NotFoundException("Device not found");
 
     let nextFolderId = existing.folderId ?? null;
@@ -242,11 +245,15 @@ export class HostsController {
         nextFolderId = null;
       } else {
         const candidate = String(rawFolderId).trim();
-        const foundFolder = db
-          .select({ id: hostFolders.id })
-          .from(hostFolders)
-          .where(and(eq(hostFolders.id, candidate), eq(hostFolders.userId, user.id)))
-          .get();
+        const foundFolder = firstRow(
+          await db
+            .select({ id: tables.hostFolders.id })
+            .from(tables.hostFolders)
+            .where(
+              and(eq(tables.hostFolders.id, candidate), eq(tables.hostFolders.userId, user.id)),
+            )
+            .limit(1),
+        );
         if (!foundFolder) {
           throw new BadRequestException("Selected folder not found");
         }
@@ -255,19 +262,26 @@ export class HostsController {
     }
 
     const nextTags =
-      "tags" in (body ?? {}) ? normalizeTags(body.tags) : Array.isArray(existing.tags) ? existing.tags : [];
+      "tags" in (body ?? {})
+        ? normalizeTags(body.tags)
+        : Array.isArray(existing.tags)
+          ? existing.tags
+          : [];
 
-    db.update(hosts)
+    const updatedRows = await db
+      .update(tables.hosts)
       .set({
         folderId: nextFolderId,
         tags: nextTags,
         updatedAt: new Date().toISOString(),
       })
-      .where(and(eq(hosts.id, id), eq(hosts.userId, user.id)))
-      .run();
+      .where(and(eq(tables.hosts.id, id), eq(tables.hosts.userId, user.id)))
+      .returning();
 
-    const updated = db.select().from(hosts).where(eq(hosts.id, id)).get()!;
-    recordAuditEvent({
+    const updated =
+      updatedRows[0] ??
+      firstRow(await db.select().from(tables.hosts).where(eq(tables.hosts.id, id)).limit(1))!;
+    await recordAuditEvent({
       userId: user.id,
       action: "host.organization_updated",
       resourceType: "host",
@@ -281,7 +295,7 @@ export class HostsController {
   }
 
   @Put("hosts/organization/batch")
-  updateHostsOrganizationBatch(
+  async updateHostsOrganizationBatch(
     @Body() body: Record<string, unknown>,
     @CurrentUser() user: AuthenticatedUser,
   ) {
@@ -296,7 +310,7 @@ export class HostsController {
       throw new BadRequestException("At most 50 devices can be updated at once");
     }
 
-    const { db } = getDatabase();
+    const { db, tables } = getAsyncDb();
     let hasFolderUpdate = false;
     let nextFolderId: string | null = null;
     if ("folder_id" in (body ?? {})) {
@@ -306,11 +320,15 @@ export class HostsController {
         nextFolderId = null;
       } else {
         const candidate = String(rawFolderId).trim();
-        const foundFolder = db
-          .select({ id: hostFolders.id })
-          .from(hostFolders)
-          .where(and(eq(hostFolders.id, candidate), eq(hostFolders.userId, user.id)))
-          .get();
+        const foundFolder = firstRow(
+          await db
+            .select({ id: tables.hostFolders.id })
+            .from(tables.hostFolders)
+            .where(
+              and(eq(tables.hostFolders.id, candidate), eq(tables.hostFolders.userId, user.id)),
+            )
+            .limit(1),
+        );
         if (!foundFolder) {
           throw new BadRequestException("Selected folder not found");
         }
@@ -323,51 +341,61 @@ export class HostsController {
     const inputTags = hasTagsUpdate ? normalizeTags(body.tags) : [];
     const now = new Date().toISOString();
 
-    const updatedHosts = [];
-    for (const hostId of hostIds) {
-      const existing = db
-        .select()
-        .from(hosts)
-        .where(and(eq(hosts.id, hostId), eq(hosts.userId, user.id)))
-        .get();
-      if (!existing) {
-        throw new NotFoundException(`Device not found: ${hostId}`);
-      }
-    }
-
-    for (const hostId of hostIds) {
-      const existing = db
-        .select()
-        .from(hosts)
-        .where(and(eq(hosts.id, hostId), eq(hosts.userId, user.id)))
-        .get()!;
-      const existingTags = Array.isArray(existing.tags) ? existing.tags : [];
-      let nextTags = existingTags;
-      if (hasTagsUpdate) {
-        if (tagsMode === "replace") {
-          nextTags = inputTags;
-        } else if (tagsMode === "remove") {
-          const toRemove = new Set(inputTags);
-          nextTags = existingTags.filter((tag) => !toRemove.has(tag));
-        } else {
-          nextTags = normalizeTags([...existingTags, ...inputTags]);
+    const updatedHosts = await db.transaction(async (tx) => {
+      for (const hostId of hostIds) {
+        const existing = firstRow(
+          await tx
+            .select()
+            .from(tables.hosts)
+            .where(and(eq(tables.hosts.id, hostId), eq(tables.hosts.userId, user.id)))
+            .limit(1),
+        );
+        if (!existing) {
+          throw new NotFoundException(`Device not found: ${hostId}`);
         }
       }
 
-      db.update(hosts)
-        .set({
-          folderId: hasFolderUpdate ? nextFolderId : existing.folderId ?? null,
-          tags: nextTags,
-          updatedAt: now,
-        })
-        .where(and(eq(hosts.id, hostId), eq(hosts.userId, user.id)))
-        .run();
+      const results = [];
+      for (const hostId of hostIds) {
+        const existing = firstRow(
+          await tx
+            .select()
+            .from(tables.hosts)
+            .where(and(eq(tables.hosts.id, hostId), eq(tables.hosts.userId, user.id)))
+            .limit(1),
+        )!;
+        const existingTags = Array.isArray(existing.tags) ? existing.tags : [];
+        let nextTags = existingTags;
+        if (hasTagsUpdate) {
+          if (tagsMode === "replace") {
+            nextTags = inputTags;
+          } else if (tagsMode === "remove") {
+            const toRemove = new Set(inputTags);
+            nextTags = existingTags.filter((tag) => !toRemove.has(tag));
+          } else {
+            nextTags = normalizeTags([...existingTags, ...inputTags]);
+          }
+        }
 
-      const updated = db.select().from(hosts).where(eq(hosts.id, hostId)).get()!;
-      updatedHosts.push(serializeHostSummary(updated));
-    }
+        const updatedRows = await tx
+          .update(tables.hosts)
+          .set({
+            folderId: hasFolderUpdate ? nextFolderId : existing.folderId ?? null,
+            tags: nextTags,
+            updatedAt: now,
+          })
+          .where(and(eq(tables.hosts.id, hostId), eq(tables.hosts.userId, user.id)))
+          .returning();
 
-    recordAuditEvent({
+        const updated =
+          updatedRows[0] ??
+          firstRow(await tx.select().from(tables.hosts).where(eq(tables.hosts.id, hostId)).limit(1))!;
+        results.push(serializeHostSummary(updated));
+      }
+      return results;
+    });
+
+    await recordAuditEvent({
       userId: user.id,
       action: "host.organization_batch_updated",
       resourceType: "host",

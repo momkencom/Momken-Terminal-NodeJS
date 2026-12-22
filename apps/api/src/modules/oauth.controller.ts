@@ -16,21 +16,12 @@ import {
   UnauthorizedException,
   UseGuards,
 } from "@nestjs/common";
-import { and, desc, eq, gt, isNull } from "drizzle-orm";
-import { getDatabase } from "../db";
-import {
-  hosts,
-  mcpTokenHosts,
-  mcpTokens,
-  oauthAuthorizationCodes,
-  oauthClients,
-  oauthRefreshTokens,
-  oauthUserGrants,
-} from "../db/schema";
+import { and, desc, eq, isNull } from "drizzle-orm";
+import { firstRow, getAsyncDb } from "../db";
+import { resolvePublicOrigin } from "../common/app-config";
 import {
   assertSameOriginRequest,
   CurrentUser,
-  requestOrigin,
   resolveSessionUser,
   SessionAuthGuard,
   type AuthenticatedUser,
@@ -40,7 +31,7 @@ import { normalizeMCPScopes } from "../common/validation";
 import { recordAuditEvent } from "../terminal-engine/host-loader";
 
 function publicOrigin(req: Request): string {
-  return (process.env.MCP_PUBLIC_ORIGIN?.trim() || requestOrigin(req)).replace(/\/+$/, "");
+  return resolvePublicOrigin(req);
 }
 
 function isValidRedirectUri(uri: string): boolean {
@@ -128,7 +119,7 @@ export class OAuthController {
   }
 
   @Post("oauth/register")
-  registerClient(@Body() body: Record<string, unknown>) {
+  async registerClient(@Body() body: Record<string, unknown>) {
     const clientName = String(body?.client_name ?? "").trim();
     const redirectUris = Array.isArray(body?.redirect_uris)
       ? body.redirect_uris.map(String)
@@ -144,19 +135,17 @@ export class OAuthController {
     const now = new Date().toISOString();
     const scope = String(body?.scope ?? "read write exec").trim() || "read write exec";
 
-    const { db } = getDatabase();
-    db.insert(oauthClients)
-      .values({
-        clientId,
-        clientName,
-        redirectUris,
-        grantTypes: ["authorization_code", "refresh_token"],
-        responseTypes: ["code"],
-        scope,
-        tokenEndpointAuthMethod: "none",
-        createdAt: now,
-      })
-      .run();
+    const { db, tables } = getAsyncDb();
+    await db.insert(tables.oauthClients).values({
+      clientId,
+      clientName,
+      redirectUris,
+      grantTypes: ["authorization_code", "refresh_token"],
+      responseTypes: ["code"],
+      scope,
+      tokenEndpointAuthMethod: "none",
+      createdAt: now,
+    });
 
     return {
       client_id: clientId,
@@ -171,12 +160,12 @@ export class OAuthController {
   }
 
   @Get("oauth/authorize")
-  renderAuthorizeForm(
+  async renderAuthorizeForm(
     @Query() query: Record<string, string>,
     @Req() req: Request,
     @Res() res: Response,
   ) {
-    const user = resolveSessionUser(req);
+    const user = await resolveSessionUser(req);
     if (!user) {
       const nextUrl = encodeURIComponent(req.originalUrl || "/oauth/authorize");
       res.redirect(302, `/login?next=${nextUrl}`);
@@ -195,17 +184,22 @@ export class OAuthController {
       throw new BadRequestException("PKCE S256 code_challenge is required");
     }
 
-    const { db } = getDatabase();
-    const client = db.select().from(oauthClients).where(eq(oauthClients.clientId, clientId)).get();
+    const { db, tables } = getAsyncDb();
+    const client = firstRow(
+      await db
+        .select()
+        .from(tables.oauthClients)
+        .where(eq(tables.oauthClients.clientId, clientId))
+        .limit(1),
+    );
     if (!client || !client.redirectUris.includes(redirectUri)) {
       throw new BadRequestException("Invalid OAuth client or redirect_uri");
     }
 
-    const userHosts = db
-      .select({ id: hosts.id, name: hosts.name, hostname: hosts.hostname })
-      .from(hosts)
-      .where(eq(hosts.userId, user.id))
-      .all();
+    const userHosts = await db
+      .select({ id: tables.hosts.id, name: tables.hosts.name, hostname: tables.hosts.hostname })
+      .from(tables.hosts)
+      .where(eq(tables.hosts.userId, user.id));
 
     const requestedScopes = normalizeMCPScopes(scopeParam.split(/\s+/).filter(Boolean));
     const hostOptionsHtml = userHosts
@@ -245,13 +239,13 @@ export class OAuthController {
   }
 
   @Post("oauth/authorize")
-  handleAuthorizePost(
+  async handleAuthorizePost(
     @Body() body: Record<string, unknown>,
     @Req() req: Request,
     @Res() res: Response,
   ) {
     assertSameOriginRequest(req);
-    const user = resolveSessionUser(req);
+    const user = await resolveSessionUser(req);
     if (!user) throw new UnauthorizedException("Authentication required");
 
     const clientId = String(body?.client_id ?? "").trim();
@@ -261,8 +255,14 @@ export class OAuthController {
     const resource = String(body?.resource ?? `${publicOrigin(req)}/mcp`).trim();
     const decision = String(body?.decision ?? "approve");
 
-    const { db } = getDatabase();
-    const client = db.select().from(oauthClients).where(eq(oauthClients.clientId, clientId)).get();
+    const { db, tables } = getAsyncDb();
+    const client = firstRow(
+      await db
+        .select()
+        .from(tables.oauthClients)
+        .where(eq(tables.oauthClients.clientId, clientId))
+        .limit(1),
+    );
     if (!client || !client.redirectUris.includes(redirectUri)) {
       throw new BadRequestException("Invalid OAuth client or redirect_uri");
     }
@@ -282,7 +282,12 @@ export class OAuthController {
         ? [rawHosts]
         : [];
     const ownedHosts = new Set(
-      db.select({ id: hosts.id }).from(hosts).where(eq(hosts.userId, user.id)).all().map((h) => h.id),
+      (
+        await db
+          .select({ id: tables.hosts.id })
+          .from(tables.hosts)
+          .where(eq(tables.hosts.userId, user.id))
+      ).map((h) => h.id),
     );
     const allowedHosts = requestedHosts.filter((id) => ownedHosts.has(id));
     const scopes = normalizeMCPScopes(String(body?.scope ?? "read").split(/\s+/).filter(Boolean));
@@ -290,50 +295,53 @@ export class OAuthController {
     const code = randomToken("mtcode_", 24);
     const now = new Date();
     const expires = new Date(now.getTime() + 5 * 60 * 1000);
-    db.insert(oauthAuthorizationCodes)
-      .values({
-        codeHash: sha256Hex(code),
-        clientId,
-        userId: user.id,
-        redirectUri,
-        resource,
-        scopes,
-        allowedHosts,
-        codeChallenge,
-        codeChallengeMethod: "S256",
-        expiresAt: expires.toISOString(),
-        createdAt: now.toISOString(),
-      })
-      .run();
+    await db.insert(tables.oauthAuthorizationCodes).values({
+      codeHash: sha256Hex(code),
+      clientId,
+      userId: user.id,
+      redirectUri,
+      resource,
+      scopes,
+      allowedHosts,
+      codeChallenge,
+      codeChallengeMethod: "S256",
+      expiresAt: expires.toISOString(),
+      createdAt: now.toISOString(),
+    });
 
-    const grantExisting = db
-      .select()
-      .from(oauthUserGrants)
-      .where(and(eq(oauthUserGrants.userId, user.id), eq(oauthUserGrants.clientId, clientId)))
-      .get();
+    const grantExisting = firstRow(
+      await db
+        .select()
+        .from(tables.oauthUserGrants)
+        .where(
+          and(
+            eq(tables.oauthUserGrants.userId, user.id),
+            eq(tables.oauthUserGrants.clientId, clientId),
+          ),
+        )
+        .limit(1),
+    );
     if (grantExisting) {
-      db.update(oauthUserGrants)
+      await db
+        .update(tables.oauthUserGrants)
         .set({
           scopes,
           allowedHosts,
           revokedAt: null,
           updatedAt: now.toISOString(),
         })
-        .where(eq(oauthUserGrants.id, grantExisting.id))
-        .run();
+        .where(eq(tables.oauthUserGrants.id, grantExisting.id));
     } else {
-      db.insert(oauthUserGrants)
-        .values({
-          id: crypto.randomUUID(),
-          userId: user.id,
-          clientId,
-          scopes,
-          hostRestrictionsEnabled: true,
-          allowedHosts,
-          connectedAt: now.toISOString(),
-          updatedAt: now.toISOString(),
-        })
-        .run();
+      await db.insert(tables.oauthUserGrants).values({
+        id: crypto.randomUUID(),
+        userId: user.id,
+        clientId,
+        scopes,
+        hostRestrictionsEnabled: true,
+        allowedHosts,
+        connectedAt: now.toISOString(),
+        updatedAt: now.toISOString(),
+      });
     }
 
     redirectTarget.searchParams.set("code", code);
@@ -343,10 +351,10 @@ export class OAuthController {
 
   @Post("oauth/token")
   @HttpCode(200)
-  exchangeToken(@Body() body: Record<string, unknown>, @Req() req: Request) {
+  async exchangeToken(@Body() body: Record<string, unknown>, @Req() req: Request) {
     const grantType = String(body?.grant_type ?? "").trim();
     const clientId = String(body?.client_id ?? "").trim();
-    const { db, sqlite } = getDatabase();
+    const { db, tables } = getAsyncDb();
     const now = new Date();
     const nowIso = now.toISOString();
 
@@ -358,11 +366,13 @@ export class OAuthController {
         throw new BadRequestException({ error: "invalid_request" });
       }
       const codeHash = sha256Hex(code);
-      const authCode = db
-        .select()
-        .from(oauthAuthorizationCodes)
-        .where(eq(oauthAuthorizationCodes.codeHash, codeHash))
-        .get();
+      const authCode = firstRow(
+        await db
+          .select()
+          .from(tables.oauthAuthorizationCodes)
+          .where(eq(tables.oauthAuthorizationCodes.codeHash, codeHash))
+          .limit(1),
+      );
       if (
         !authCode ||
         authCode.consumedAt ||
@@ -376,7 +386,13 @@ export class OAuthController {
         throw new BadRequestException({ error: "invalid_grant", error_description: "PKCE verification failed" });
       }
 
-      const client = db.select().from(oauthClients).where(eq(oauthClients.clientId, clientId)).get();
+      const client = firstRow(
+        await db
+          .select()
+          .from(tables.oauthClients)
+          .where(eq(tables.oauthClients.clientId, clientId))
+          .limit(1),
+      );
       const rawAccess = randomToken("mcp_", 32);
       const rawRefresh = randomToken("mcprt_", 32);
       const mcpTokenId = crypto.randomUUID();
@@ -384,48 +400,44 @@ export class OAuthController {
       const accessExpires = new Date(now.getTime() + 3600 * 1000).toISOString();
       const refreshExpires = new Date(now.getTime() + 30 * 24 * 3600 * 1000).toISOString();
 
-      sqlite.transaction(() => {
-        db.update(oauthAuthorizationCodes)
+      await db.transaction(async (tx) => {
+        await tx
+          .update(tables.oauthAuthorizationCodes)
           .set({ consumedAt: nowIso })
-          .where(eq(oauthAuthorizationCodes.codeHash, codeHash))
-          .run();
+          .where(eq(tables.oauthAuthorizationCodes.codeHash, codeHash));
 
-        db.insert(mcpTokens)
-          .values({
-            id: mcpTokenId,
-            userId: authCode.userId,
-            name: `${client?.clientName || "OAuth MCP"} (${nowIso.slice(0, 10)})`,
-            tokenHash: sha256Hex(rawAccess),
-            scopes: authCode.scopes,
-            hostRestrictionsEnabled: true,
-            oauthClientId: clientId,
-            createdAt: nowIso,
-            expiresAt: accessExpires,
-          })
-          .run();
+        await tx.insert(tables.mcpTokens).values({
+          id: mcpTokenId,
+          userId: authCode.userId,
+          name: `${client?.clientName || "OAuth MCP"} (${nowIso.slice(0, 10)})`,
+          tokenHash: sha256Hex(rawAccess),
+          scopes: authCode.scopes,
+          hostRestrictionsEnabled: true,
+          oauthClientId: clientId,
+          createdAt: nowIso,
+          expiresAt: accessExpires,
+        });
 
         for (const hostId of authCode.allowedHosts) {
-          db.insert(mcpTokenHosts)
+          await tx
+            .insert(tables.mcpTokenHosts)
             .values({ tokenId: mcpTokenId, hostId })
-            .onConflictDoNothing()
-            .run();
+            .onConflictDoNothing();
         }
 
-        db.insert(oauthRefreshTokens)
-          .values({
-            tokenHash: sha256Hex(rawRefresh),
-            tokenFamilyId: familyId,
-            mcpTokenId,
-            clientId,
-            userId: authCode.userId,
-            resource: authCode.resource || `${publicOrigin(req)}/mcp`,
-            scopes: authCode.scopes,
-            allowedHosts: authCode.allowedHosts,
-            expiresAt: refreshExpires,
-            createdAt: nowIso,
-          })
-          .run();
-      })();
+        await tx.insert(tables.oauthRefreshTokens).values({
+          tokenHash: sha256Hex(rawRefresh),
+          tokenFamilyId: familyId,
+          mcpTokenId,
+          clientId,
+          userId: authCode.userId,
+          resource: authCode.resource || `${publicOrigin(req)}/mcp`,
+          scopes: authCode.scopes,
+          allowedHosts: authCode.allowedHosts,
+          expiresAt: refreshExpires,
+          createdAt: nowIso,
+        });
+      });
 
       return {
         access_token: rawAccess,
@@ -440,24 +452,26 @@ export class OAuthController {
       const refresh = String(body?.refresh_token ?? "").trim();
       if (!refresh) throw new BadRequestException({ error: "invalid_request" });
       const hash = sha256Hex(refresh);
-      const existing = db
-        .select()
-        .from(oauthRefreshTokens)
-        .where(eq(oauthRefreshTokens.tokenHash, hash))
-        .get();
+      const existing = firstRow(
+        await db
+          .select()
+          .from(tables.oauthRefreshTokens)
+          .where(eq(tables.oauthRefreshTokens.tokenHash, hash))
+          .limit(1),
+      );
       if (!existing || existing.clientId !== clientId) {
         throw new BadRequestException({ error: "invalid_grant" });
       }
       // Refresh token reuse detection: revoke entire family if already replaced or revoked!
       if (existing.revokedAt || existing.replacedByHash) {
-        db.update(oauthRefreshTokens)
+        await db
+          .update(tables.oauthRefreshTokens)
           .set({ revokedAt: nowIso })
-          .where(eq(oauthRefreshTokens.tokenFamilyId, existing.tokenFamilyId))
-          .run();
-        db.update(mcpTokens)
+          .where(eq(tables.oauthRefreshTokens.tokenFamilyId, existing.tokenFamilyId));
+        await db
+          .update(tables.mcpTokens)
           .set({ revokedAt: nowIso })
-          .where(eq(mcpTokens.id, existing.mcpTokenId))
-          .run();
+          .where(eq(tables.mcpTokens.id, existing.mcpTokenId));
         throw new BadRequestException({ error: "invalid_grant", error_description: "Refresh token reuse detected; session revoked" });
       }
       if (existing.expiresAt <= nowIso) {
@@ -471,53 +485,49 @@ export class OAuthController {
       const accessExpires = new Date(now.getTime() + 3600 * 1000).toISOString();
       const refreshExpires = new Date(now.getTime() + 30 * 24 * 3600 * 1000).toISOString();
 
-      sqlite.transaction(() => {
-        db.update(mcpTokens)
+      await db.transaction(async (tx) => {
+        await tx
+          .update(tables.mcpTokens)
           .set({ revokedAt: nowIso })
-          .where(eq(mcpTokens.id, existing.mcpTokenId))
-          .run();
+          .where(eq(tables.mcpTokens.id, existing.mcpTokenId));
 
-        db.insert(mcpTokens)
-          .values({
-            id: nextMcpTokenId,
-            userId: existing.userId,
-            name: `OAuth Refreshed (${nowIso.slice(0, 10)})`,
-            tokenHash: sha256Hex(rawAccess),
-            scopes: existing.scopes,
-            hostRestrictionsEnabled: true,
-            oauthClientId: existing.clientId,
-            createdAt: nowIso,
-            expiresAt: accessExpires,
-          })
-          .run();
+        await tx.insert(tables.mcpTokens).values({
+          id: nextMcpTokenId,
+          userId: existing.userId,
+          name: `OAuth Refreshed (${nowIso.slice(0, 10)})`,
+          tokenHash: sha256Hex(rawAccess),
+          scopes: existing.scopes,
+          hostRestrictionsEnabled: true,
+          oauthClientId: existing.clientId,
+          createdAt: nowIso,
+          expiresAt: accessExpires,
+        });
 
         for (const hostId of existing.allowedHosts) {
-          db.insert(mcpTokenHosts)
+          await tx
+            .insert(tables.mcpTokenHosts)
             .values({ tokenId: nextMcpTokenId, hostId })
-            .onConflictDoNothing()
-            .run();
+            .onConflictDoNothing();
         }
 
-        db.update(oauthRefreshTokens)
+        await tx
+          .update(tables.oauthRefreshTokens)
           .set({ replacedByHash: nextRefreshHash, revokedAt: nowIso })
-          .where(eq(oauthRefreshTokens.tokenHash, hash))
-          .run();
+          .where(eq(tables.oauthRefreshTokens.tokenHash, hash));
 
-        db.insert(oauthRefreshTokens)
-          .values({
-            tokenHash: nextRefreshHash,
-            tokenFamilyId: existing.tokenFamilyId,
-            mcpTokenId: nextMcpTokenId,
-            clientId: existing.clientId,
-            userId: existing.userId,
-            resource: existing.resource,
-            scopes: existing.scopes,
-            allowedHosts: existing.allowedHosts,
-            expiresAt: refreshExpires,
-            createdAt: nowIso,
-          })
-          .run();
-      })();
+        await tx.insert(tables.oauthRefreshTokens).values({
+          tokenHash: nextRefreshHash,
+          tokenFamilyId: existing.tokenFamilyId,
+          mcpTokenId: nextMcpTokenId,
+          clientId: existing.clientId,
+          userId: existing.userId,
+          resource: existing.resource,
+          scopes: existing.scopes,
+          allowedHosts: existing.allowedHosts,
+          expiresAt: refreshExpires,
+          createdAt: nowIso,
+        });
+      });
 
       return {
         access_token: rawAccess,
@@ -533,21 +543,23 @@ export class OAuthController {
 
   @Get("api/v1/oauth/connections")
   @UseGuards(SessionAuthGuard)
-  listConnections(@CurrentUser() user: AuthenticatedUser) {
-    const { db } = getDatabase();
-    const rows = db
+  async listConnections(@CurrentUser() user: AuthenticatedUser) {
+    const { db, tables } = getAsyncDb();
+    const rows = await db
       .select({
-        client_id: oauthUserGrants.clientId,
-        client_name: oauthClients.clientName,
-        connected_at: oauthUserGrants.connectedAt,
-        allowed_hosts: oauthUserGrants.allowedHosts,
-        scopes: oauthUserGrants.scopes,
+        client_id: tables.oauthUserGrants.clientId,
+        client_name: tables.oauthClients.clientName,
+        connected_at: tables.oauthUserGrants.connectedAt,
+        allowed_hosts: tables.oauthUserGrants.allowedHosts,
+        scopes: tables.oauthUserGrants.scopes,
       })
-      .from(oauthUserGrants)
-      .innerJoin(oauthClients, eq(oauthClients.clientId, oauthUserGrants.clientId))
-      .where(and(eq(oauthUserGrants.userId, user.id), isNull(oauthUserGrants.revokedAt)))
-      .orderBy(desc(oauthUserGrants.connectedAt))
-      .all();
+      .from(tables.oauthUserGrants)
+      .innerJoin(
+        tables.oauthClients,
+        eq(tables.oauthClients.clientId, tables.oauthUserGrants.clientId),
+      )
+      .where(and(eq(tables.oauthUserGrants.userId, user.id), isNull(tables.oauthUserGrants.revokedAt)))
+      .orderBy(desc(tables.oauthUserGrants.connectedAt));
 
     return rows.map((r) => ({
       client_id: r.client_id,
@@ -561,33 +573,54 @@ export class OAuthController {
   @Delete("api/v1/oauth/connections/:clientID")
   @UseGuards(SessionAuthGuard)
   @HttpCode(200)
-  revokeConnection(
+  async revokeConnection(
     @Param("clientID") clientId: string,
     @CurrentUser() user: AuthenticatedUser,
   ) {
-    const { db } = getDatabase();
+    const { db, tables } = getAsyncDb();
     const now = new Date().toISOString();
-    const grant = db
-      .select()
-      .from(oauthUserGrants)
-      .where(and(eq(oauthUserGrants.userId, user.id), eq(oauthUserGrants.clientId, clientId), isNull(oauthUserGrants.revokedAt)))
-      .get();
+    const grant = firstRow(
+      await db
+        .select()
+        .from(tables.oauthUserGrants)
+        .where(
+          and(
+            eq(tables.oauthUserGrants.userId, user.id),
+            eq(tables.oauthUserGrants.clientId, clientId),
+            isNull(tables.oauthUserGrants.revokedAt),
+          ),
+        )
+        .limit(1),
+    );
     if (!grant) throw new NotFoundException("OAuth connection not found");
 
-    db.update(oauthUserGrants)
-      .set({ revokedAt: now, updatedAt: now })
-      .where(eq(oauthUserGrants.id, grant.id))
-      .run();
-    db.update(oauthRefreshTokens)
-      .set({ revokedAt: now })
-      .where(and(eq(oauthRefreshTokens.userId, user.id), eq(oauthRefreshTokens.clientId, clientId)))
-      .run();
-    db.update(mcpTokens)
-      .set({ revokedAt: now })
-      .where(and(eq(mcpTokens.userId, user.id), eq(mcpTokens.oauthClientId, clientId), isNull(mcpTokens.revokedAt)))
-      .run();
+    await db.transaction(async (tx) => {
+      await tx
+        .update(tables.oauthUserGrants)
+        .set({ revokedAt: now, updatedAt: now })
+        .where(eq(tables.oauthUserGrants.id, grant.id));
+      await tx
+        .update(tables.oauthRefreshTokens)
+        .set({ revokedAt: now })
+        .where(
+          and(
+            eq(tables.oauthRefreshTokens.userId, user.id),
+            eq(tables.oauthRefreshTokens.clientId, clientId),
+          ),
+        );
+      await tx
+        .update(tables.mcpTokens)
+        .set({ revokedAt: now })
+        .where(
+          and(
+            eq(tables.mcpTokens.userId, user.id),
+            eq(tables.mcpTokens.oauthClientId, clientId),
+            isNull(tables.mcpTokens.revokedAt),
+          ),
+        );
+    });
 
-    recordAuditEvent({
+    await recordAuditEvent({
       userId: user.id,
       action: "oauth.connection.revoked",
       resourceType: "oauth_client",

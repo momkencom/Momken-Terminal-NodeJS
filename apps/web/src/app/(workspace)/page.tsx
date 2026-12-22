@@ -2,8 +2,7 @@
 
 import { Suspense, useEffect } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { AgentManager } from "@/components/agent-manager";
-import { useLocale } from "@/lib/preferences";
+import { FleetOverviewView } from "@/components/operations/fleet-overview-view";
 import {
   getWorkspaceSectionFromSearch,
   workspaceRouteBySection,
@@ -12,7 +11,6 @@ import {
 function HomeWorkspaceContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const { locale } = useLocale();
 
   const sectionParam = searchParams.get("section");
   const deepLinked = sectionParam
@@ -20,12 +18,12 @@ function HomeWorkspaceContent() {
     : undefined;
 
   useEffect(() => {
-    if (deepLinked) {
+    if (deepLinked && deepLinked !== "fleet") {
       router.replace(workspaceRouteBySection[deepLinked]);
     }
   }, [deepLinked, router]);
 
-  return <AgentManager locale={locale} />;
+  return <FleetOverviewView />;
 }
 
 export default function HomePage() {

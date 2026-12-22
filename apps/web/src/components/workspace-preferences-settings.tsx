@@ -116,12 +116,12 @@ export function WorkspacePreferencesSettings() {
           : t.localBadge;
 
   return (
-    <Card className="border-border shadow-none" dir={isRTL ? "rtl" : "ltr"}>
+    <Card className="rounded-2xl border-border bg-card shadow-none" dir={isRTL ? "rtl" : "ltr"}>
       <CardHeader className="border-b border-border pb-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="space-y-1">
             <CardTitle className="flex items-center gap-2 text-base font-semibold">
-              <Globe2 className="size-4 text-primary" />
+              <Globe2 className="size-4 text-muted-foreground" />
               {t.title}
             </CardTitle>
             <CardDescription>{t.description}</CardDescription>
@@ -130,7 +130,7 @@ export function WorkspacePreferencesSettings() {
             <span
               className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium ${
                 syncStatus === "synced"
-                  ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
+                  ? "border-[#10a37f]/30 bg-[#10a37f]/10 text-[#10a37f]"
                   : syncStatus === "error"
                     ? "border-destructive/30 bg-destructive/10 text-destructive"
                     : "border-border bg-muted/60 text-muted-foreground"

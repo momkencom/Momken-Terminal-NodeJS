@@ -122,9 +122,24 @@ export function writeStoredThemeMirror(next: ThemePreference): void {
   writeStoredPreferencesSnapshot({ theme: next }, getLocalStorage(), getSessionStorage());
 }
 
+function isPublicUnauthenticatedPath(): boolean {
+  if (typeof window === "undefined") return false;
+  const path = window.location.pathname;
+  return (
+    path === "/login" ||
+    path === "/register" ||
+    path === "/setup" ||
+    path === "/marketing" ||
+    path.startsWith("/marketing/")
+  );
+}
+
 async function putPreferencesToApi(
   patch: Partial<Pick<UserPreferences, "locale" | "theme" | "density">>,
 ): Promise<UserPreferences | null> {
+  if (isPublicUnauthenticatedPath()) {
+    return null;
+  }
   try {
     const response = await fetch("/api/v1/settings/preferences", {
       method: "PUT",

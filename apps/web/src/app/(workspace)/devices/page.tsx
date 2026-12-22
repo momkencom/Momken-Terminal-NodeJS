@@ -282,6 +282,7 @@ export default function DevicesPage() {
                 <button
                   key={tag}
                   type="button"
+                  dir="ltr"
                   onClick={() => setSelectedTag(selectedTag === tag ? "all" : tag)}
                   className={`min-h-9 sm:min-h-7 rounded-lg border px-2.5 py-1 font-mono text-[11px] transition-colors ${
                     selectedTag === tag

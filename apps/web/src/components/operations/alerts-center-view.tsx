@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   BellRing,
   CheckCheck,
@@ -11,7 +11,6 @@ import {
   Search,
 } from "lucide-react";
 import { toast } from "sonner";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -178,9 +177,61 @@ export function AlertsCenterView() {
     [search, statusFilter, severityFilter, metricFilter, hostFilter],
   );
 
+  const [sseConnected, setSseConnected] = useState(false);
+  const loadAlertsRef = useRef(loadAlerts);
+  const sseRefreshTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    loadAlertsRef.current = loadAlerts;
+  }, [loadAlerts]);
+
   useEffect(() => {
     void Promise.resolve().then(() => loadAlerts(false));
   }, [loadAlerts]);
+
+  useEffect(() => {
+    if (typeof EventSource === "undefined") return;
+    const source = new EventSource("/api/v1/events/stream", {
+      withCredentials: true,
+    });
+
+    const scheduleReload = () => {
+      if (sseRefreshTimerRef.current !== null) return;
+      sseRefreshTimerRef.current = window.setTimeout(() => {
+        sseRefreshTimerRef.current = null;
+        void loadAlertsRef.current(true);
+      }, 250);
+    };
+
+    const onConnected = () => setSseConnected(true);
+    const onError = () => setSseConnected(false);
+
+    source.addEventListener("connected", onConnected);
+    source.addEventListener("alert.updated", scheduleReload);
+    source.addEventListener("error", onError);
+
+    return () => {
+      source.removeEventListener("connected", onConnected);
+      source.removeEventListener("alert.updated", scheduleReload);
+      source.removeEventListener("error", onError);
+      source.close();
+      setSseConnected(false);
+      if (sseRefreshTimerRef.current !== null) {
+        window.clearTimeout(sseRefreshTimerRef.current);
+        sseRefreshTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (sseConnected) return;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        void loadAlerts(true);
+      }
+    }, 30_000);
+    return () => window.clearInterval(timer);
+  }, [loadAlerts, sseConnected]);
 
   async function mutateAlert(id: number, action: "acknowledge" | "resolve") {
     setBusyId(id);
@@ -215,16 +266,22 @@ export function AlertsCenterView() {
   const summary = data?.summary;
   const items = data?.items ?? [];
 
+  function statusDotClass(alert: AlertRow) {
+    if (alert.status === "resolved") return "bg-[#10a37f]";
+    if (alert.status === "acknowledged") return "bg-amber-500";
+    return alert.severity === "critical" ? "bg-destructive" : "bg-amber-500";
+  }
+
   return (
     <div className="space-y-4">
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <Card className="shadow-none">
+        <Card className="rounded-2xl border-border bg-card shadow-none">
           <CardHeader className="pb-2">
             <CardDescription>{ar ? "إجمالي التنبيهات" : "Total alerts"}</CardDescription>
             <CardTitle className="text-2xl tabular-nums">{summary?.total ?? "—"}</CardTitle>
           </CardHeader>
         </Card>
-        <Card className="shadow-none">
+        <Card className="rounded-2xl border-border bg-card shadow-none">
           <CardHeader className="pb-2">
             <CardDescription>{ar ? "نشط" : "Active"}</CardDescription>
             <CardTitle className="text-2xl text-destructive tabular-nums">
@@ -232,7 +289,7 @@ export function AlertsCenterView() {
             </CardTitle>
           </CardHeader>
         </Card>
-        <Card className="shadow-none">
+        <Card className="rounded-2xl border-border bg-card shadow-none">
           <CardHeader className="pb-2">
             <CardDescription>{ar ? "تم الإقرار به" : "Acknowledged"}</CardDescription>
             <CardTitle className="text-2xl text-amber-600 tabular-nums dark:text-amber-400">
@@ -240,17 +297,17 @@ export function AlertsCenterView() {
             </CardTitle>
           </CardHeader>
         </Card>
-        <Card className="shadow-none">
+        <Card className="rounded-2xl border-border bg-card shadow-none">
           <CardHeader className="pb-2">
             <CardDescription>{ar ? "تم حله" : "Resolved"}</CardDescription>
-            <CardTitle className="text-2xl text-emerald-600 tabular-nums dark:text-emerald-400">
+            <CardTitle className="text-2xl text-[#10a37f] tabular-nums">
               {summary?.resolved ?? "—"}
             </CardTitle>
           </CardHeader>
         </Card>
       </div>
 
-      <Card className="shadow-none">
+      <Card className="rounded-2xl border-border bg-card shadow-none">
         <CardContent className="grid grid-cols-2 gap-2 pt-5 sm:flex sm:flex-wrap sm:items-center">
           <div className="relative col-span-2 sm:min-w-52 sm:flex-1">
             <Search className="pointer-events-none absolute top-1/2 start-3 size-4 -translate-y-1/2 text-muted-foreground" />
@@ -353,7 +410,7 @@ export function AlertsCenterView() {
             <Button
               variant="outline"
               size="sm"
-              className="flex-1 sm:flex-initial"
+              className="min-h-10 flex-1 sm:min-h-8 sm:flex-initial"
               disabled={items.length === 0}
               onClick={() => downloadAlertsCsv(items)}
             >
@@ -364,6 +421,7 @@ export function AlertsCenterView() {
             <Button
               variant="outline"
               size="icon"
+              className="min-h-10 min-w-10 sm:min-h-8 sm:min-w-8"
               disabled={refreshing}
               onClick={() => void loadAlerts(true)}
               aria-label={ar ? "تحديث التنبيهات" : "Refresh alerts"}
@@ -374,7 +432,7 @@ export function AlertsCenterView() {
         </CardContent>
       </Card>
 
-      <Card className="shadow-none">
+      <Card className="rounded-2xl border-border bg-card shadow-none">
         <CardHeader>
           <CardTitle className="text-base">
             {ar ? "سجل تنبيهات الأسطول" : "Fleet alerts"}
@@ -427,19 +485,10 @@ export function AlertsCenterView() {
                           {new Date(alert.last_seen_at).toLocaleString(ar ? "ar-EG" : "en-US")}
                         </span>
                       </div>
-                      <Badge
-                        variant={
-                          alert.status === "active"
-                            ? alert.severity === "critical"
-                              ? "destructive"
-                              : "secondary"
-                            : alert.status === "acknowledged"
-                              ? "outline"
-                              : "secondary"
-                        }
-                      >
+                      <span className="inline-flex shrink-0 items-center gap-1.5 text-xs font-medium text-foreground">
+                        <span className={`size-1.5 rounded-full ${statusDotClass(alert)}`} />
                         {alert.status}
-                      </Badge>
+                      </span>
                     </div>
                     <p className="text-xs leading-5 text-foreground/90">{alert.message}</p>
                     {alert.acknowledged_by && (
@@ -454,7 +503,7 @@ export function AlertsCenterView() {
                           <Button
                             size="sm"
                             variant="outline"
-                            className="flex-1"
+                            className="min-h-10 flex-1"
                             disabled={busyId === alert.id}
                             onClick={() => void mutateAlert(alert.id, "acknowledge")}
                           >
@@ -465,7 +514,7 @@ export function AlertsCenterView() {
                         <Button
                           size="sm"
                           variant="secondary"
-                          className="flex-1"
+                          className="min-h-10 flex-1"
                           disabled={busyId === alert.id}
                           onClick={() => void mutateAlert(alert.id, "resolve")}
                         >
@@ -494,19 +543,10 @@ export function AlertsCenterView() {
                     {items.map((alert) => (
                       <TableRow key={alert.id}>
                         <TableCell>
-                          <Badge
-                            variant={
-                              alert.status === "active"
-                                ? alert.severity === "critical"
-                                  ? "destructive"
-                                  : "secondary"
-                                : alert.status === "acknowledged"
-                                  ? "outline"
-                                  : "secondary"
-                            }
-                          >
+                          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-foreground">
+                            <span className={`size-1.5 rounded-full ${statusDotClass(alert)}`} />
                             {alert.status}
-                          </Badge>
+                          </span>
                         </TableCell>
                         <TableCell>
                           <Link

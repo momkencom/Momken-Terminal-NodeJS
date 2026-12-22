@@ -106,15 +106,15 @@ export function buildEnhancedMcpTools(): EnhancedMcpToolDefinition[] {
       readOnly: true,
       requiredScope: "read",
       inputSchema: { type: "object", properties: {} },
-      handler: ({ caller, dataSource }) => {
+      handler: async ({ caller, dataSource }) => {
         const allowHosts = allowedHostIdsFor(caller);
-        const devices = dataSource.listFleetHosts(caller.userId, allowHosts);
-        const activeAlerts = dataSource.listResourceAlerts(caller.userId, {
+        const devices = await dataSource.listFleetHosts(caller.userId, allowHosts);
+        const activeAlerts = await dataSource.listResourceAlerts(caller.userId, {
           status: "active",
           limit: 50,
           allowedHostIds: allowHosts,
         });
-        const recentJobs = dataSource.countRecentJobs(caller.userId);
+        const recentJobs = await dataSource.countRecentJobs(caller.userId);
         const onlineCount = devices.filter((d) => d.online).length;
         return {
           total_devices: devices.length,
@@ -151,11 +151,11 @@ export function buildEnhancedMcpTools(): EnhancedMcpToolDefinition[] {
           limit: { type: "number", description: "Max alerts to return (1-100)" },
         },
       },
-      handler: ({ caller, dataSource }, args) => {
+      handler: async ({ caller, dataSource }, args) => {
         const hostId = strArg(args, "host_id") || undefined;
         const status = strArg(args, "status") || "active";
         const limit = Math.min(Math.max(Math.round(numArg(args, "limit", 50)), 1), 100);
-        const items = dataSource.listResourceAlerts(caller.userId, {
+        const items = await dataSource.listResourceAlerts(caller.userId, {
           hostId,
           status,
           limit,
@@ -177,10 +177,10 @@ export function buildEnhancedMcpTools(): EnhancedMcpToolDefinition[] {
         },
         required: ["alert_id"],
       },
-      handler: ({ caller, dataSource }, args) => {
+      handler: async ({ caller, dataSource }, args) => {
         const alertId = Math.trunc(numArg(args, "alert_id", 0));
         if (alertId <= 0) throw new Error("alert_id must be a positive integer");
-        const updated = dataSource.updateResourceAlertStatus(
+        const updated = await dataSource.updateResourceAlertStatus(
           caller.userId,
           alertId,
           "acknowledged",
@@ -188,7 +188,7 @@ export function buildEnhancedMcpTools(): EnhancedMcpToolDefinition[] {
           allowedHostIdsFor(caller),
         );
         if (!updated) throw new Error(`Alert ${alertId} not found or not permitted`);
-        dataSource.recordAudit?.({
+        await dataSource.recordAudit?.({
           userId: caller.userId,
           action: "mcp.alert.acknowledged",
           resourceType: "alert",
@@ -211,10 +211,10 @@ export function buildEnhancedMcpTools(): EnhancedMcpToolDefinition[] {
         },
         required: ["alert_id"],
       },
-      handler: ({ caller, dataSource }, args) => {
+      handler: async ({ caller, dataSource }, args) => {
         const alertId = Math.trunc(numArg(args, "alert_id", 0));
         if (alertId <= 0) throw new Error("alert_id must be a positive integer");
-        const updated = dataSource.updateResourceAlertStatus(
+        const updated = await dataSource.updateResourceAlertStatus(
           caller.userId,
           alertId,
           "resolved",
@@ -222,7 +222,7 @@ export function buildEnhancedMcpTools(): EnhancedMcpToolDefinition[] {
           allowedHostIdsFor(caller),
         );
         if (!updated) throw new Error(`Alert ${alertId} not found or not permitted`);
-        dataSource.recordAudit?.({
+        await dataSource.recordAudit?.({
           userId: caller.userId,
           action: "mcp.alert.resolved",
           resourceType: "alert",
@@ -247,8 +247,8 @@ export function buildEnhancedMcpTools(): EnhancedMcpToolDefinition[] {
           installed_only: { type: "boolean" },
         },
       },
-      handler: ({ caller, dataSource }, args) => {
-        const apps = dataSource.listMarketplaceApps(caller.userId, {
+      handler: async ({ caller, dataSource }, args) => {
+        const apps = await dataSource.listMarketplaceApps(caller.userId, {
           category: strArg(args, "category") || undefined,
           sourceType: strArg(args, "source_type") || undefined,
           installedOnly: Boolean(args.installed_only),
@@ -284,10 +284,10 @@ export function buildEnhancedMcpTools(): EnhancedMcpToolDefinition[] {
         },
         required: ["slug_or_id"],
       },
-      handler: ({ caller, dataSource }, args) => {
+      handler: async ({ caller, dataSource }, args) => {
         const key = strArg(args, "slug_or_id");
         if (!key) throw new Error("slug_or_id is required");
-        const app = dataSource.getMarketplaceApp(caller.userId, key);
+        const app = await dataSource.getMarketplaceApp(caller.userId, key);
         if (!app) throw new Error(`Marketplace app "${key}" not found`);
         return app;
       },
@@ -300,8 +300,8 @@ export function buildEnhancedMcpTools(): EnhancedMcpToolDefinition[] {
       readOnly: true,
       requiredScope: "read",
       inputSchema: { type: "object", properties: {} },
-      handler: ({ caller, dataSource }) => {
-        const connections = dataSource.listOAuthConnections(caller.userId);
+      handler: async ({ caller, dataSource }) => {
+        const connections = await dataSource.listOAuthConnections(caller.userId);
         return { count: connections.length, connections };
       },
     },
@@ -312,8 +312,8 @@ export function buildEnhancedMcpTools(): EnhancedMcpToolDefinition[] {
       readOnly: true,
       requiredScope: "read",
       inputSchema: { type: "object", properties: {} },
-      handler: ({ caller, origin, dataSource }) => {
-        const gateways = dataSource.listGateways(caller.userId);
+      handler: async ({ caller, origin, dataSource }) => {
+        const gateways = await dataSource.listGateways(caller.userId);
         const cleanOrigin = origin.replace(/\/+$/, "");
         return {
           count: gateways.length,
@@ -331,8 +331,8 @@ export function buildEnhancedMcpTools(): EnhancedMcpToolDefinition[] {
       readOnly: true,
       requiredScope: "read",
       inputSchema: { type: "object", properties: {} },
-      handler: ({ caller, dataSource }) => {
-        const upstreams = dataSource.listGatewayUpstreams(caller.userId);
+      handler: async ({ caller, dataSource }) => {
+        const upstreams = await dataSource.listGatewayUpstreams(caller.userId);
         return { count: upstreams.length, upstreams };
       },
     },
@@ -348,8 +348,8 @@ export function buildEnhancedMcpTools(): EnhancedMcpToolDefinition[] {
           gateway_id: { type: "string", description: "Optional gateway ID filter" },
         },
       },
-      handler: ({ caller, dataSource }, args) => {
-        const policies = dataSource.listGatewayPolicies(
+      handler: async ({ caller, dataSource }, args) => {
+        const policies = await dataSource.listGatewayPolicies(
           caller.userId,
           strArg(args, "gateway_id") || undefined,
         );
@@ -374,9 +374,9 @@ export function buildEnhancedMcpTools(): EnhancedMcpToolDefinition[] {
           limit: { type: "number", description: "Max rows to return (1-100)" },
         },
       },
-      handler: ({ caller, dataSource }, args) => {
+      handler: async ({ caller, dataSource }, args) => {
         const limit = Math.min(Math.max(Math.round(numArg(args, "limit", 25)), 1), 100);
-        const entries = dataSource.queryGatewayAuditLogs(caller.userId, {
+        const entries = await dataSource.queryGatewayAuditLogs(caller.userId, {
           gatewayId: strArg(args, "gateway_id") || undefined,
           verdict: strArg(args, "verdict") || undefined,
           toolQuery: strArg(args, "tool") || undefined,
@@ -397,8 +397,8 @@ export function buildEnhancedMcpTools(): EnhancedMcpToolDefinition[] {
           gateway_id: { type: "string" },
         },
       },
-      handler: ({ caller, dataSource }, args) => {
-        const approvals = dataSource.listPendingGatewayApprovals(
+      handler: async ({ caller, dataSource }, args) => {
+        const approvals = await dataSource.listPendingGatewayApprovals(
           caller.userId,
           strArg(args, "gateway_id") || undefined,
         );
@@ -418,12 +418,12 @@ export function buildEnhancedMcpTools(): EnhancedMcpToolDefinition[] {
         },
         required: ["upstream_id"],
       },
-      handler: ({ caller, dataSource }, args) => {
+      handler: async ({ caller, dataSource }, args) => {
         const upstreamId = strArg(args, "upstream_id");
         if (!upstreamId) throw new Error("upstream_id is required");
-        const updated = dataSource.resetUpstreamCircuit(caller.userId, upstreamId);
+        const updated = await dataSource.resetUpstreamCircuit(caller.userId, upstreamId);
         if (!updated) throw new Error(`Upstream "${upstreamId}" not found`);
-        dataSource.recordAudit?.({
+        await dataSource.recordAudit?.({
           userId: caller.userId,
           action: "mcp.gateway.circuit_reset",
           resourceType: "mcp_upstream",
@@ -455,8 +455,8 @@ export function buildEnhancedMcpTools(): EnhancedMcpToolDefinition[] {
           scope: { type: "string", description: "Optional scope filter (global, host, job)" },
         },
       },
-      handler: ({ caller, dataSource }, args) => {
-        const items = dataSource.listSecretsMetadata(
+      handler: async ({ caller, dataSource }, args) => {
+        const items = await dataSource.listSecretsMetadata(
           caller.userId,
           strArg(args, "scope") || undefined,
         );
@@ -470,8 +470,8 @@ export function buildEnhancedMcpTools(): EnhancedMcpToolDefinition[] {
       readOnly: true,
       requiredScope: "read",
       inputSchema: { type: "object", properties: {} },
-      handler: ({ caller, dataSource }) => {
-        const templates = dataSource.listJobTemplates(caller.userId);
+      handler: async ({ caller, dataSource }) => {
+        const templates = await dataSource.listJobTemplates(caller.userId);
         return { count: templates.length, templates };
       },
     },
@@ -482,23 +482,23 @@ export function buildEnhancedMcpTools(): EnhancedMcpToolDefinition[] {
       readOnly: true,
       requiredScope: "read",
       inputSchema: { type: "object", properties: {} },
-      handler: ({ caller, dataSource }) => {
-        const schedules = dataSource.listJobSchedules(caller.userId);
+      handler: async ({ caller, dataSource }) => {
+        const schedules = await dataSource.listJobSchedules(caller.userId);
         return { count: schedules.length, schedules };
       },
     },
   ];
 }
 
-export function readEnhancedResource(
+export async function readEnhancedResource(
   uri: string,
   caller: McpCallerContext,
   dataSource: McpPlatformDataSource,
-): Record<string, unknown> | null {
+): Promise<Record<string, unknown> | null> {
   const allowHosts = allowedHostIdsFor(caller);
 
   if (uri === "momken://fleet/devices") {
-    const devices = dataSource.listFleetHosts(caller.userId, allowHosts);
+    const devices = await dataSource.listFleetHosts(caller.userId, allowHosts);
     return {
       contents: [
         {
@@ -511,8 +511,8 @@ export function readEnhancedResource(
   }
 
   if (uri === "momken://gateway/health") {
-    const gateways = dataSource.listGateways(caller.userId);
-    const upstreams = dataSource.listGatewayUpstreams(caller.userId);
+    const gateways = await dataSource.listGateways(caller.userId);
+    const upstreams = await dataSource.listGatewayUpstreams(caller.userId);
     return {
       contents: [
         {
@@ -525,7 +525,7 @@ export function readEnhancedResource(
   }
 
   if (uri === "momken://alerts/active") {
-    const alerts = dataSource.listResourceAlerts(caller.userId, {
+    const alerts = await dataSource.listResourceAlerts(caller.userId, {
       status: "active",
       limit: 100,
       allowedHostIds: allowHosts,
@@ -542,8 +542,8 @@ export function readEnhancedResource(
   }
 
   if (uri === "momken://marketplace/installed") {
-    const installed = dataSource.listMarketplaceApps(caller.userId, { installedOnly: true });
-    const connections = dataSource.listOAuthConnections(caller.userId);
+    const installed = await dataSource.listMarketplaceApps(caller.userId, { installedOnly: true });
+    const connections = await dataSource.listOAuthConnections(caller.userId);
     return {
       contents: [
         {
@@ -564,7 +564,7 @@ export function readEnhancedResource(
   }
 
   if (uri === "momken://billing/quotas") {
-    const quota = dataSource.getBillingQuotaStatus(caller.userId);
+    const quota = await dataSource.getBillingQuotaStatus(caller.userId);
     return {
       contents: [
         {

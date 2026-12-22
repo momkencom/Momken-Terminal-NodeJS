@@ -7,31 +7,26 @@ import {
   NotFoundException,
 } from "@nestjs/common";
 import { and, asc, desc, eq, gte, gt, isNull, lte, or } from "drizzle-orm";
-import { getDatabase } from "../db";
-import {
-  hosts,
-  localMcpServerTools,
-  localMcpServers,
-  mcpGatewayApprovals,
-  mcpGatewayAuditLogs,
-  mcpGatewayBindings,
-  mcpGatewayKeys,
-  mcpGatewayPolicies,
-  mcpGateways,
-  mcpGatewayUpstreams,
-  mcpTokens,
-  oauthClients,
-  oauthUserGrants,
-  type GatewayDiscoveredResourceRecord,
-  type GatewayDiscoveredToolRecord,
-  type GatewayFirewallConfigRecord,
+import { firstRow, getAsyncDb } from "../db";
+import type {
+  mcpGatewayBindings as mcpGatewayBindingsTable,
+  mcpGatewayKeys as mcpGatewayKeysTable,
+  mcpGateways as mcpGatewaysTable,
+  mcpGatewayUpstreams as mcpGatewayUpstreamsTable,
+  mcpGatewayAuditLogs as mcpGatewayAuditLogsTable,
+  GatewayDiscoveredResourceRecord,
+  GatewayDiscoveredToolRecord,
+  GatewayFirewallConfigRecord,
 } from "../db/schema";
+import { readAppConfig } from "../common/app-config";
 import { randomToken, sha256Hex } from "../common/crypto";
+import { getRedisClient } from "../common/redis-client";
 import { decryptSecret, encryptSecret, getEncryptionKey } from "../common/secretbox";
-import { isAgentOnline, recordAuditEvent } from "../terminal-engine/host-loader";
+import { recordAuditEvent } from "../terminal-engine/host-loader";
 import { AgentsService } from "./agents.service";
 import { runLocalStdioMcpRpc } from "./local-mcp.controller";
 import { McpController } from "./mcp.controller";
+import { AsyncDrizzleMcpPlatformDataSource } from "./mcp-drizzle-datasource";
 import { QuotaService } from "./quota.service";
 import {
   assertSafeUpstreamTarget,
@@ -70,7 +65,6 @@ import {
   ENHANCED_MCP_RESOURCES,
   readEnhancedResource,
   renderEnhancedPrompt,
-  SqliteMcpPlatformDataSource,
   type McpCallerContext,
 } from "../../../mcp-server/dist/index";
 
@@ -87,16 +81,16 @@ interface ResolvedGatewayCaller {
 }
 
 interface ResolvedToolRoute {
-  upstream: typeof mcpGatewayUpstreams.$inferSelect;
-  binding: typeof mcpGatewayBindings.$inferSelect;
+  upstream: typeof mcpGatewayUpstreamsTable.$inferSelect;
+  binding: typeof mcpGatewayBindingsTable.$inferSelect;
   upstreamToolName: string;
   namespacedTool: string;
   toolDef: GatewayDiscoveredToolRecord;
 }
 
 interface ResolvedResourceRoute {
-  upstream: typeof mcpGatewayUpstreams.$inferSelect;
-  binding: typeof mcpGatewayBindings.$inferSelect;
+  upstream: typeof mcpGatewayUpstreamsTable.$inferSelect;
+  binding: typeof mcpGatewayBindingsTable.$inferSelect;
   rawUri: string;
   namespacedUri: string;
   resourceDef: GatewayDiscoveredResourceRecord;
@@ -177,7 +171,7 @@ export class McpGatewayService {
         this.authenticateGatewayBearer(authHeader, gatewaySlug),
       executeRpc: (input) =>
         this.executeGatewayRpc({
-          gateway: input.gateway as typeof mcpGateways.$inferSelect,
+          gateway: input.gateway as typeof mcpGatewaysTable.$inferSelect,
           caller: input.caller as ResolvedGatewayCaller,
           rpcBody: input.rpcBody,
           origin: input.origin,
@@ -185,14 +179,13 @@ export class McpGatewayService {
     };
   }
 
-  ensureDefaultGateway(userId: string): typeof mcpGateways.$inferSelect {
-    const { db } = getDatabase();
-    const existing = db
+  async ensureDefaultGateway(userId: string): Promise<typeof mcpGatewaysTable.$inferSelect> {
+    const { db, tables } = getAsyncDb();
+    const existing = await db
       .select()
-      .from(mcpGateways)
-      .where(eq(mcpGateways.userId, userId))
-      .orderBy(asc(mcpGateways.createdAt))
-      .all();
+      .from(tables.mcpGateways)
+      .where(eq(tables.mcpGateways.userId, userId))
+      .orderBy(asc(tables.mcpGateways.createdAt));
 
     const now = new Date().toISOString();
     const builtinTools = this.builtinMcp.listBuiltinToolsSummary().map((t) => ({
@@ -205,11 +198,13 @@ export class McpGatewayService {
     }));
 
     if (existing.length > 0) {
-      const existingBuiltin = db
-        .select()
-        .from(mcpGatewayUpstreams)
-        .where(and(eq(mcpGatewayUpstreams.userId, userId), eq(mcpGatewayUpstreams.slug, "momken")))
-        .get();
+      const existingBuiltin = firstRow(
+        await db
+          .select()
+          .from(tables.mcpGatewayUpstreams)
+          .where(and(eq(tables.mcpGatewayUpstreams.userId, userId), eq(tables.mcpGatewayUpstreams.slug, "momken")))
+          .limit(1),
+      );
       if (existingBuiltin && existingBuiltin.transport === "builtin") {
         const existingNames = Array.isArray(existingBuiltin.discoveredTools)
           ? existingBuiltin.discoveredTools.map((t) => t.name).join(",")
@@ -220,14 +215,14 @@ export class McpGatewayService {
           : "";
         const nextResUris = BUILTIN_RESOURCES.map((r) => r.uri).join(",");
         if (existingNames !== nextNames || existingResUris !== nextResUris) {
-          db.update(mcpGatewayUpstreams)
+          await db
+            .update(tables.mcpGatewayUpstreams)
             .set({
               discoveredTools: builtinTools,
               discoveredResources: BUILTIN_RESOURCES,
               updatedAt: now,
             })
-            .where(eq(mcpGatewayUpstreams.id, existingBuiltin.id))
-            .run();
+            .where(eq(tables.mcpGatewayUpstreams.id, existingBuiltin.id));
         }
       }
       return existing[0];
@@ -235,73 +230,75 @@ export class McpGatewayService {
 
     const gatewayId = crypto.randomUUID();
 
-    db.insert(mcpGateways)
-      .values({
-        id: gatewayId,
-        userId,
-        name: "Primary Infrastructure Gateway",
-        slug: "default",
-        description:
-          "Single unified MCP endpoint routing agent tool calls across Momken tools and upstream MCP servers with policy guardrails and central auditing.",
-        defaultPolicy: "allow",
-        includeBuiltinTools: true,
-        rateLimitPerMin: 120,
-        enabled: true,
-        firewallConfig: DEFAULT_FIREWALL_CONFIG,
-        createdAt: now,
-        updatedAt: now,
-      })
-      .run();
+    await db.insert(tables.mcpGateways).values({
+      id: gatewayId,
+      userId,
+      name: "Primary Infrastructure Gateway",
+      slug: "default",
+      description:
+        "Single unified MCP endpoint routing agent tool calls across Momken tools and upstream MCP servers with policy guardrails and central auditing.",
+      defaultPolicy: "allow",
+      includeBuiltinTools: true,
+      rateLimitPerMin: 120,
+      enabled: true,
+      firewallConfig: DEFAULT_FIREWALL_CONFIG,
+      createdAt: now,
+      updatedAt: now,
+    });
 
-    let builtinUpstream = db
-      .select()
-      .from(mcpGatewayUpstreams)
-      .where(and(eq(mcpGatewayUpstreams.userId, userId), eq(mcpGatewayUpstreams.slug, "momken")))
-      .get();
+    let builtinUpstream = firstRow(
+      await db
+        .select()
+        .from(tables.mcpGatewayUpstreams)
+        .where(and(eq(tables.mcpGatewayUpstreams.userId, userId), eq(tables.mcpGatewayUpstreams.slug, "momken")))
+        .limit(1),
+    );
 
     if (!builtinUpstream) {
+      const appCfg = readAppConfig();
       const upstreamId = crypto.randomUUID();
-      db.insert(mcpGatewayUpstreams)
-        .values({
-          id: upstreamId,
-          userId,
-          name: "Momken Core Infrastructure",
-          slug: "momken",
-          description: "Built-in Momken Terminal devices, files, jobs, monitoring, and secret-safe operations.",
-          transport: "builtin",
-          endpointUrl: "",
-          localServerId: null,
-          authType: "none",
-          authHeaderName: "",
-          credentialsCiphertext: "",
-          enabled: true,
-          healthStatus: "healthy",
-          lastError: "",
-          lastSyncedAt: now,
-          rateLimitPerMin: 120,
-          circuitBreakerThreshold: 5,
-          consecutiveFailures: 0,
-          circuitState: "closed",
-          circuitOpenedAt: null,
-          discoveredTools: builtinTools,
-          discoveredResources: BUILTIN_RESOURCES,
-          createdAt: now,
-          updatedAt: now,
-        })
-        .run();
-      builtinUpstream = db
-        .select()
-        .from(mcpGatewayUpstreams)
-        .where(eq(mcpGatewayUpstreams.id, upstreamId))
-        .get()!;
+      await db.insert(tables.mcpGatewayUpstreams).values({
+        id: upstreamId,
+        userId,
+        name: `${appCfg.shortName} Core Infrastructure`,
+        slug: "momken",
+        description: `Built-in ${appCfg.name} devices, files, jobs, monitoring, and secret-safe operations.`,
+        transport: "builtin",
+        endpointUrl: "",
+        localServerId: null,
+        authType: "none",
+        authHeaderName: "",
+        credentialsCiphertext: "",
+        enabled: true,
+        healthStatus: "healthy",
+        lastError: "",
+        lastSyncedAt: now,
+        rateLimitPerMin: 120,
+        circuitBreakerThreshold: 5,
+        consecutiveFailures: 0,
+        circuitState: "closed",
+        circuitOpenedAt: null,
+        discoveredTools: builtinTools,
+        discoveredResources: BUILTIN_RESOURCES,
+        createdAt: now,
+        updatedAt: now,
+      });
+      builtinUpstream = firstRow(
+        await db
+          .select()
+          .from(tables.mcpGatewayUpstreams)
+          .where(eq(tables.mcpGatewayUpstreams.id, upstreamId))
+          .limit(1),
+      )!;
     } else if (!Array.isArray(builtinUpstream.discoveredResources) || builtinUpstream.discoveredResources.length === 0) {
-      db.update(mcpGatewayUpstreams)
+      await db
+        .update(tables.mcpGatewayUpstreams)
         .set({ discoveredResources: BUILTIN_RESOURCES, updatedAt: now })
-        .where(eq(mcpGatewayUpstreams.id, builtinUpstream.id))
-        .run();
+        .where(eq(tables.mcpGatewayUpstreams.id, builtinUpstream.id));
     }
 
-    db.insert(mcpGatewayBindings)
+    await db
+      .insert(tables.mcpGatewayBindings)
       .values({
         gatewayId,
         upstreamId: builtinUpstream.id,
@@ -309,59 +306,57 @@ export class McpGatewayService {
         toolPrefix: "",
         createdAt: now,
       })
-      .onConflictDoNothing()
-      .run();
+      .onConflictDoNothing();
 
-    db.insert(mcpGatewayPolicies)
-      .values([
-        {
-          id: crypto.randomUUID(),
-          gatewayId,
-          userId,
-          name: "Block destructive device deletions",
-          clientTarget: "*",
-          upstreamId: builtinUpstream.id,
-          toolPattern: "host_delete*",
-          effect: "deny",
-          priority: 10,
-          enabled: true,
-          readOnlyOnly: false,
-          maxArgsBytes: null,
-          createdAt: now,
-          updatedAt: now,
-        },
-        {
-          id: crypto.randomUUID(),
-          gatewayId,
-          userId,
-          name: "Require approval for shell commands",
-          clientTarget: "*",
-          upstreamId: builtinUpstream.id,
-          toolPattern: "run_command",
-          effect: "require_approval",
-          priority: 20,
-          enabled: true,
-          readOnlyOnly: false,
-          maxArgsBytes: 16384,
-          createdAt: now,
-          updatedAt: now,
-        },
-      ])
-      .run();
+    await db.insert(tables.mcpGatewayPolicies).values([
+      {
+        id: crypto.randomUUID(),
+        gatewayId,
+        userId,
+        name: "Block destructive device deletions",
+        clientTarget: "*",
+        upstreamId: builtinUpstream.id,
+        toolPattern: "host_delete*",
+        effect: "deny",
+        priority: 10,
+        enabled: true,
+        readOnlyOnly: false,
+        maxArgsBytes: null,
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        id: crypto.randomUUID(),
+        gatewayId,
+        userId,
+        name: "Require approval for shell commands",
+        clientTarget: "*",
+        upstreamId: builtinUpstream.id,
+        toolPattern: "run_command",
+        effect: "require_approval",
+        priority: 20,
+        enabled: true,
+        readOnlyOnly: false,
+        maxArgsBytes: 16384,
+        createdAt: now,
+        updatedAt: now,
+      },
+    ]);
 
-    return db.select().from(mcpGateways).where(eq(mcpGateways.id, gatewayId)).get()!;
+    return firstRow(
+      await db.select().from(tables.mcpGateways).where(eq(tables.mcpGateways.id, gatewayId)).limit(1),
+    )!;
   }
 
-  getOverview(userId: string, requestedGatewayId?: string) {
-    const defaultGw = this.ensureDefaultGateway(userId);
-    const { db } = getDatabase();
+  async getOverview(userId: string, requestedGatewayId?: string) {
+    const defaultGw = await this.ensureDefaultGateway(userId);
+    const { db, tables } = getAsyncDb();
 
-    const gateways = db
+    const gateways = await db
       .select()
-      .from(mcpGateways)
-      .where(eq(mcpGateways.userId, userId))
-      .orderBy(asc(mcpGateways.createdAt))
-      .all();
+      .from(tables.mcpGateways)
+      .where(eq(tables.mcpGateways.userId, userId))
+      .orderBy(asc(tables.mcpGateways.createdAt));
 
     const activeGateway =
       (requestedGatewayId
@@ -369,73 +364,84 @@ export class McpGatewayService {
         : undefined) ??
       defaultGw;
 
-    const upstreams = db
-      .select()
-      .from(mcpGatewayUpstreams)
-      .where(eq(mcpGatewayUpstreams.userId, userId))
-      .orderBy(asc(mcpGatewayUpstreams.createdAt))
-      .all();
-
-    const bindings = db
-      .select()
-      .from(mcpGatewayBindings)
-      .where(eq(mcpGatewayBindings.gatewayId, activeGateway.id))
-      .all();
-
-    const policies = db
-      .select()
-      .from(mcpGatewayPolicies)
-      .where(eq(mcpGatewayPolicies.gatewayId, activeGateway.id))
-      .orderBy(asc(mcpGatewayPolicies.priority), asc(mcpGatewayPolicies.createdAt))
-      .all();
-
-    const keys = db
-      .select()
-      .from(mcpGatewayKeys)
-      .where(eq(mcpGatewayKeys.gatewayId, activeGateway.id))
-      .orderBy(desc(mcpGatewayKeys.createdAt))
-      .all();
-
-    const approvals = db
-      .select()
-      .from(mcpGatewayApprovals)
-      .where(eq(mcpGatewayApprovals.gatewayId, activeGateway.id))
-      .orderBy(desc(mcpGatewayApprovals.requestedAt))
-      .limit(50)
-      .all();
-
-    const auditLogs = db
-      .select()
-      .from(mcpGatewayAuditLogs)
-      .where(eq(mcpGatewayAuditLogs.gatewayId, activeGateway.id))
-      .orderBy(desc(mcpGatewayAuditLogs.id))
-      .limit(120)
-      .all();
-
-    const localServers = db
-      .select({
-        id: localMcpServers.id,
-        name: localMcpServers.name,
-        target: localMcpServers.target,
-        enabled: localMcpServers.enabled,
-      })
-      .from(localMcpServers)
-      .where(eq(localMcpServers.ownerUserId, userId))
-      .orderBy(asc(localMcpServers.name))
-      .all();
-
-    const oauthClientRows = db
-      .select({
-        clientId: oauthClients.clientId,
-        clientName: oauthClients.clientName,
-        scopes: oauthUserGrants.scopes,
-        connectedAt: oauthUserGrants.connectedAt,
-      })
-      .from(oauthUserGrants)
-      .innerJoin(oauthClients, eq(oauthClients.clientId, oauthUserGrants.clientId))
-      .where(and(eq(oauthUserGrants.userId, userId), isNull(oauthUserGrants.revokedAt)))
-      .orderBy(desc(oauthUserGrants.connectedAt))
-      .all();
+    const last24hIso = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+    const [
+      upstreams,
+      bindings,
+      policies,
+      keys,
+      approvals,
+      auditLogs,
+      localServers,
+      oauthClientRows,
+      recentLogs,
+    ] = await Promise.all([
+      db
+        .select()
+        .from(tables.mcpGatewayUpstreams)
+        .where(eq(tables.mcpGatewayUpstreams.userId, userId))
+        .orderBy(asc(tables.mcpGatewayUpstreams.createdAt)),
+      db
+        .select()
+        .from(tables.mcpGatewayBindings)
+        .where(eq(tables.mcpGatewayBindings.gatewayId, activeGateway.id)),
+      db
+        .select()
+        .from(tables.mcpGatewayPolicies)
+        .where(eq(tables.mcpGatewayPolicies.gatewayId, activeGateway.id))
+        .orderBy(asc(tables.mcpGatewayPolicies.priority), asc(tables.mcpGatewayPolicies.createdAt)),
+      db
+        .select()
+        .from(tables.mcpGatewayKeys)
+        .where(eq(tables.mcpGatewayKeys.gatewayId, activeGateway.id))
+        .orderBy(desc(tables.mcpGatewayKeys.createdAt)),
+      db
+        .select()
+        .from(tables.mcpGatewayApprovals)
+        .where(eq(tables.mcpGatewayApprovals.gatewayId, activeGateway.id))
+        .orderBy(desc(tables.mcpGatewayApprovals.requestedAt))
+        .limit(50),
+      db
+        .select()
+        .from(tables.mcpGatewayAuditLogs)
+        .where(eq(tables.mcpGatewayAuditLogs.gatewayId, activeGateway.id))
+        .orderBy(desc(tables.mcpGatewayAuditLogs.id))
+        .limit(120),
+      db
+        .select({
+          id: tables.localMcpServers.id,
+          name: tables.localMcpServers.name,
+          target: tables.localMcpServers.target,
+          enabled: tables.localMcpServers.enabled,
+        })
+        .from(tables.localMcpServers)
+        .where(eq(tables.localMcpServers.ownerUserId, userId))
+        .orderBy(asc(tables.localMcpServers.name)),
+      db
+        .select({
+          clientId: tables.oauthClients.clientId,
+          clientName: tables.oauthClients.clientName,
+          scopes: tables.oauthUserGrants.scopes,
+          connectedAt: tables.oauthUserGrants.connectedAt,
+        })
+        .from(tables.oauthUserGrants)
+        .innerJoin(tables.oauthClients, eq(tables.oauthClients.clientId, tables.oauthUserGrants.clientId))
+        .where(and(eq(tables.oauthUserGrants.userId, userId), isNull(tables.oauthUserGrants.revokedAt)))
+        .orderBy(desc(tables.oauthUserGrants.connectedAt)),
+      db
+        .select({
+          status: tables.mcpGatewayAuditLogs.status,
+          verdict: tables.mcpGatewayAuditLogs.verdict,
+          latencyMs: tables.mcpGatewayAuditLogs.latencyMs,
+        })
+        .from(tables.mcpGatewayAuditLogs)
+        .where(
+          and(
+            eq(tables.mcpGatewayAuditLogs.gatewayId, activeGateway.id),
+            gte(tables.mcpGatewayAuditLogs.createdAt, last24hIso),
+          ),
+        ),
+    ]);
 
     const bindingMap = new Map(bindings.map((b) => [b.upstreamId, b]));
     const upstreamMap = new Map(upstreams.map((u) => [u.id, u]));
@@ -456,22 +462,6 @@ export class McpGatewayService {
 
     const catalog = this.buildGatewayToolCatalog(activeGateway, upstreams, bindings);
     const resourceCatalog = this.buildGatewayResourceCatalog(activeGateway, upstreams, bindings);
-
-    const last24hIso = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
-    const recentLogs = db
-      .select({
-        status: mcpGatewayAuditLogs.status,
-        verdict: mcpGatewayAuditLogs.verdict,
-        latencyMs: mcpGatewayAuditLogs.latencyMs,
-      })
-      .from(mcpGatewayAuditLogs)
-      .where(
-        and(
-          eq(mcpGatewayAuditLogs.gatewayId, activeGateway.id),
-          gte(mcpGatewayAuditLogs.createdAt, last24hIso),
-        ),
-      )
-      .all();
 
     const blockedCount = recentLogs.filter(
       (r) => r.status === "denied" || r.status === "rate_limited",
@@ -575,9 +565,9 @@ export class McpGatewayService {
     };
   }
 
-  createGateway(userId: string, body: Record<string, unknown>) {
-    this.ensureDefaultGateway(userId);
-    this.quota.assertCanAddGateway(userId);
+  async createGateway(userId: string, body: Record<string, unknown>) {
+    await this.ensureDefaultGateway(userId);
+    await this.quota.assertCanAddGateway(userId);
     const name = String(body.name ?? "").trim();
     if (!name || name.length > 80) {
       throw new BadRequestException("Gateway name is required (1-80 chars)");
@@ -588,12 +578,14 @@ export class McpGatewayService {
     const includeBuiltinTools = body.include_builtin_tools !== false;
     const rateLimitPerMin = clampRateLimit(body.rate_limit_per_min, 120);
 
-    const { db } = getDatabase();
-    const conflict = db
-      .select({ id: mcpGateways.id })
-      .from(mcpGateways)
-      .where(and(eq(mcpGateways.userId, userId), eq(mcpGateways.slug, slug)))
-      .get();
+    const { db, tables } = getAsyncDb();
+    const conflict = firstRow(
+      await db
+        .select({ id: tables.mcpGateways.id })
+        .from(tables.mcpGateways)
+        .where(and(eq(tables.mcpGateways.userId, userId), eq(tables.mcpGateways.slug, slug)))
+        .limit(1),
+    );
     if (conflict) {
       throw new ConflictException(`Gateway slug "${slug}" already exists`);
     }
@@ -601,31 +593,32 @@ export class McpGatewayService {
     const firewallConfig = normalizeFirewallConfig(body.firewall_config);
     const id = crypto.randomUUID();
     const now = new Date().toISOString();
-    db.insert(mcpGateways)
-      .values({
-        id,
-        userId,
-        name,
-        slug,
-        description,
-        defaultPolicy,
-        includeBuiltinTools,
-        rateLimitPerMin,
-        enabled: true,
-        firewallConfig,
-        createdAt: now,
-        updatedAt: now,
-      })
-      .run();
+    await db.insert(tables.mcpGateways).values({
+      id,
+      userId,
+      name,
+      slug,
+      description,
+      defaultPolicy,
+      includeBuiltinTools,
+      rateLimitPerMin,
+      enabled: true,
+      firewallConfig,
+      createdAt: now,
+      updatedAt: now,
+    });
 
     if (includeBuiltinTools) {
-      const builtin = db
-        .select()
-        .from(mcpGatewayUpstreams)
-        .where(and(eq(mcpGatewayUpstreams.userId, userId), eq(mcpGatewayUpstreams.transport, "builtin")))
-        .get();
+      const builtin = firstRow(
+        await db
+          .select()
+          .from(tables.mcpGatewayUpstreams)
+          .where(and(eq(tables.mcpGatewayUpstreams.userId, userId), eq(tables.mcpGatewayUpstreams.transport, "builtin")))
+          .limit(1),
+      );
       if (builtin) {
-        db.insert(mcpGatewayBindings)
+        await db
+          .insert(tables.mcpGatewayBindings)
           .values({
             gatewayId: id,
             upstreamId: builtin.id,
@@ -633,12 +626,11 @@ export class McpGatewayService {
             toolPrefix: "",
             createdAt: now,
           })
-          .onConflictDoNothing()
-          .run();
+          .onConflictDoNothing();
       }
     }
 
-    recordAuditEvent({
+    await recordAuditEvent({
       userId,
       actorType: "user",
       action: "mcp.gateway.created",
@@ -647,17 +639,21 @@ export class McpGatewayService {
       metadata: { name, slug, default_policy: defaultPolicy },
     });
 
-    const created = db.select().from(mcpGateways).where(eq(mcpGateways.id, id)).get()!;
+    const created = firstRow(
+      await db.select().from(tables.mcpGateways).where(eq(tables.mcpGateways.id, id)).limit(1),
+    )!;
     return this.toSafeGatewayDto(created);
   }
 
-  updateGateway(userId: string, gatewayId: string, body: Record<string, unknown>) {
-    const { db } = getDatabase();
-    const existing = db
-      .select()
-      .from(mcpGateways)
-      .where(and(eq(mcpGateways.id, gatewayId), eq(mcpGateways.userId, userId)))
-      .get();
+  async updateGateway(userId: string, gatewayId: string, body: Record<string, unknown>) {
+    const { db, tables } = getAsyncDb();
+    const existing = firstRow(
+      await db
+        .select()
+        .from(tables.mcpGateways)
+        .where(and(eq(tables.mcpGateways.id, gatewayId), eq(tables.mcpGateways.userId, userId)))
+        .limit(1),
+    );
     if (!existing) throw new NotFoundException("MCP Gateway not found");
 
     const name = body.name !== undefined ? String(body.name).trim().slice(0, 80) : existing.name;
@@ -685,7 +681,8 @@ export class McpGatewayService {
         : normalizeFirewallConfig(existing.firewallConfig);
 
     const now = new Date().toISOString();
-    db.update(mcpGateways)
+    await db
+      .update(tables.mcpGateways)
       .set({
         name,
         description,
@@ -696,10 +693,9 @@ export class McpGatewayService {
         firewallConfig,
         updatedAt: now,
       })
-      .where(eq(mcpGateways.id, gatewayId))
-      .run();
+      .where(eq(tables.mcpGateways.id, gatewayId));
 
-    recordAuditEvent({
+    await recordAuditEvent({
       userId,
       actorType: "user",
       action: "mcp.gateway.updated",
@@ -713,30 +709,33 @@ export class McpGatewayService {
       },
     });
 
-    const updated = db.select().from(mcpGateways).where(eq(mcpGateways.id, gatewayId)).get()!;
+    const updated = firstRow(
+      await db.select().from(tables.mcpGateways).where(eq(tables.mcpGateways.id, gatewayId)).limit(1),
+    )!;
     return this.toSafeGatewayDto(updated);
   }
 
-  deleteGateway(userId: string, gatewayId: string) {
-    const { db } = getDatabase();
-    const existing = db
-      .select()
-      .from(mcpGateways)
-      .where(and(eq(mcpGateways.id, gatewayId), eq(mcpGateways.userId, userId)))
-      .get();
+  async deleteGateway(userId: string, gatewayId: string) {
+    const { db, tables } = getAsyncDb();
+    const existing = firstRow(
+      await db
+        .select()
+        .from(tables.mcpGateways)
+        .where(and(eq(tables.mcpGateways.id, gatewayId), eq(tables.mcpGateways.userId, userId)))
+        .limit(1),
+    );
     if (!existing) throw new NotFoundException("MCP Gateway not found");
 
-    const all = db
-      .select({ id: mcpGateways.id })
-      .from(mcpGateways)
-      .where(eq(mcpGateways.userId, userId))
-      .all();
+    const all = await db
+      .select({ id: tables.mcpGateways.id })
+      .from(tables.mcpGateways)
+      .where(eq(tables.mcpGateways.userId, userId));
     if (all.length <= 1) {
       throw new BadRequestException("Cannot delete your only MCP Gateway");
     }
 
-    db.delete(mcpGateways).where(eq(mcpGateways.id, gatewayId)).run();
-    recordAuditEvent({
+    await db.delete(tables.mcpGateways).where(eq(tables.mcpGateways.id, gatewayId));
+    await recordAuditEvent({
       userId,
       actorType: "user",
       action: "mcp.gateway.deleted",
@@ -747,8 +746,8 @@ export class McpGatewayService {
     return { deleted: true, id: gatewayId };
   }
 
-  createUpstream(userId: string, body: Record<string, unknown>) {
-    this.ensureDefaultGateway(userId);
+  async createUpstream(userId: string, body: Record<string, unknown>) {
+    await this.ensureDefaultGateway(userId);
     const name = String(body.name ?? "").trim();
     if (!name || name.length > 80) {
       throw new BadRequestException("Upstream server name is required (1-80 chars)");
@@ -760,17 +759,19 @@ export class McpGatewayService {
     const description = String(body.description ?? "").trim().slice(0, 400);
     const transport = normalizeTransport(body.transport ?? "streamable_http");
     if (transport !== "builtin") {
-      this.quota.assertCanAddUpstream(userId);
+      await this.quota.assertCanAddUpstream(userId);
     }
     const authType = normalizeAuthType(body.auth_type ?? "none");
     const enabled = body.enabled !== false;
 
-    const { db } = getDatabase();
-    const duplicate = db
-      .select({ id: mcpGatewayUpstreams.id })
-      .from(mcpGatewayUpstreams)
-      .where(and(eq(mcpGatewayUpstreams.userId, userId), eq(mcpGatewayUpstreams.slug, slug)))
-      .get();
+    const { db, tables } = getAsyncDb();
+    const duplicate = firstRow(
+      await db
+        .select({ id: tables.mcpGatewayUpstreams.id })
+        .from(tables.mcpGatewayUpstreams)
+        .where(and(eq(tables.mcpGatewayUpstreams.userId, userId), eq(tables.mcpGatewayUpstreams.slug, slug)))
+        .limit(1),
+    );
     if (duplicate) {
       throw new ConflictException(`Upstream slug "${slug}" already exists`);
     }
@@ -803,19 +804,20 @@ export class McpGatewayService {
       if (!localServerId) {
         throw new BadRequestException("local_server_id is required for local_stdio upstream");
       }
-      const localSrv = db
-        .select()
-        .from(localMcpServers)
-        .where(and(eq(localMcpServers.id, localServerId), eq(localMcpServers.ownerUserId, userId)))
-        .get();
+      const localSrv = firstRow(
+        await db
+          .select()
+          .from(tables.localMcpServers)
+          .where(and(eq(tables.localMcpServers.id, localServerId), eq(tables.localMcpServers.ownerUserId, userId)))
+          .limit(1),
+      );
       if (!localSrv) {
         throw new NotFoundException("Local MCP server not found");
       }
-      const toolRows = db
+      const toolRows = await db
         .select()
-        .from(localMcpServerTools)
-        .where(eq(localMcpServerTools.serverId, localServerId))
-        .all();
+        .from(tables.localMcpServerTools)
+        .where(eq(tables.localMcpServerTools.serverId, localServerId));
       initialTools = toolRows.map((t) => ({
         name: t.toolName,
         title: t.toolName,
@@ -853,44 +855,45 @@ export class McpGatewayService {
     const id = crypto.randomUUID();
     const now = new Date().toISOString();
 
-    db.insert(mcpGatewayUpstreams)
-      .values({
-        id,
-        userId,
-        name,
-        slug,
-        description,
-        transport,
-        endpointUrl,
-        localServerId,
-        authType,
-        authHeaderName,
-        credentialsCiphertext,
-        enabled,
-        healthStatus,
-        lastError: "",
-        lastSyncedAt: initialTools.length > 0 ? now : null,
-        rateLimitPerMin,
-        circuitBreakerThreshold,
-        consecutiveFailures: 0,
-        circuitState: "closed",
-        circuitOpenedAt: null,
-        discoveredTools: initialTools,
-        discoveredResources: initialResources,
-        createdAt: now,
-        updatedAt: now,
-      })
-      .run();
+    await db.insert(tables.mcpGatewayUpstreams).values({
+      id,
+      userId,
+      name,
+      slug,
+      description,
+      transport,
+      endpointUrl,
+      localServerId,
+      authType,
+      authHeaderName,
+      credentialsCiphertext,
+      enabled,
+      healthStatus,
+      lastError: "",
+      lastSyncedAt: initialTools.length > 0 ? now : null,
+      rateLimitPerMin,
+      circuitBreakerThreshold,
+      consecutiveFailures: 0,
+      circuitState: "closed",
+      circuitOpenedAt: null,
+      discoveredTools: initialTools,
+      discoveredResources: initialResources,
+      createdAt: now,
+      updatedAt: now,
+    });
 
     const gatewayId = String(body.gateway_id ?? "").trim();
     if (gatewayId) {
-      const gw = db
-        .select({ id: mcpGateways.id })
-        .from(mcpGateways)
-        .where(and(eq(mcpGateways.id, gatewayId), eq(mcpGateways.userId, userId)))
-        .get();
+      const gw = firstRow(
+        await db
+          .select({ id: tables.mcpGateways.id })
+          .from(tables.mcpGateways)
+          .where(and(eq(tables.mcpGateways.id, gatewayId), eq(tables.mcpGateways.userId, userId)))
+          .limit(1),
+      );
       if (gw) {
-        db.insert(mcpGatewayBindings)
+        await db
+          .insert(tables.mcpGatewayBindings)
           .values({
             gatewayId: gw.id,
             upstreamId: id,
@@ -898,12 +901,11 @@ export class McpGatewayService {
             toolPrefix: "",
             createdAt: now,
           })
-          .onConflictDoNothing()
-          .run();
+          .onConflictDoNothing();
       }
     }
 
-    recordAuditEvent({
+    await recordAuditEvent({
       userId,
       actorType: "user",
       action: "mcp.gateway.upstream_created",
@@ -912,21 +914,25 @@ export class McpGatewayService {
       metadata: { name, slug, transport, auth_type: authType },
     });
 
-    const created = db
-      .select()
-      .from(mcpGatewayUpstreams)
-      .where(eq(mcpGatewayUpstreams.id, id))
-      .get()!;
+    const created = firstRow(
+      await db
+        .select()
+        .from(tables.mcpGatewayUpstreams)
+        .where(eq(tables.mcpGatewayUpstreams.id, id))
+        .limit(1),
+    )!;
     return this.toSafeUpstreamDto(created);
   }
 
-  updateUpstream(userId: string, upstreamId: string, body: Record<string, unknown>) {
-    const { db } = getDatabase();
-    const existing = db
-      .select()
-      .from(mcpGatewayUpstreams)
-      .where(and(eq(mcpGatewayUpstreams.id, upstreamId), eq(mcpGatewayUpstreams.userId, userId)))
-      .get();
+  async updateUpstream(userId: string, upstreamId: string, body: Record<string, unknown>) {
+    const { db, tables } = getAsyncDb();
+    const existing = firstRow(
+      await db
+        .select()
+        .from(tables.mcpGatewayUpstreams)
+        .where(and(eq(tables.mcpGatewayUpstreams.id, upstreamId), eq(tables.mcpGatewayUpstreams.userId, userId)))
+        .limit(1),
+    );
     if (!existing) throw new NotFoundException("Upstream MCP server not found");
 
     const name = body.name !== undefined ? String(body.name).trim().slice(0, 80) : existing.name;
@@ -969,7 +975,8 @@ export class McpGatewayService {
     }
 
     const now = new Date().toISOString();
-    db.update(mcpGatewayUpstreams)
+    await db
+      .update(tables.mcpGatewayUpstreams)
       .set({
         name,
         description,
@@ -982,10 +989,9 @@ export class McpGatewayService {
         circuitBreakerThreshold,
         updatedAt: now,
       })
-      .where(eq(mcpGatewayUpstreams.id, upstreamId))
-      .run();
+      .where(eq(tables.mcpGatewayUpstreams.id, upstreamId));
 
-    recordAuditEvent({
+    await recordAuditEvent({
       userId,
       actorType: "user",
       action: "mcp.gateway.upstream_updated",
@@ -994,25 +1000,30 @@ export class McpGatewayService {
       metadata: { name, enabled, auth_type: authType },
     });
 
-    const updated = db
-      .select()
-      .from(mcpGatewayUpstreams)
-      .where(eq(mcpGatewayUpstreams.id, upstreamId))
-      .get()!;
+    const updated = firstRow(
+      await db
+        .select()
+        .from(tables.mcpGatewayUpstreams)
+        .where(eq(tables.mcpGatewayUpstreams.id, upstreamId))
+        .limit(1),
+    )!;
     return this.toSafeUpstreamDto(updated);
   }
 
-  resetUpstreamCircuit(userId: string, upstreamId: string) {
-    const { db } = getDatabase();
-    const existing = db
-      .select()
-      .from(mcpGatewayUpstreams)
-      .where(and(eq(mcpGatewayUpstreams.id, upstreamId), eq(mcpGatewayUpstreams.userId, userId)))
-      .get();
+  async resetUpstreamCircuit(userId: string, upstreamId: string) {
+    const { db, tables } = getAsyncDb();
+    const existing = firstRow(
+      await db
+        .select()
+        .from(tables.mcpGatewayUpstreams)
+        .where(and(eq(tables.mcpGatewayUpstreams.id, upstreamId), eq(tables.mcpGatewayUpstreams.userId, userId)))
+        .limit(1),
+    );
     if (!existing) throw new NotFoundException("Upstream MCP server not found");
 
     const now = new Date().toISOString();
-    db.update(mcpGatewayUpstreams)
+    await db
+      .update(tables.mcpGatewayUpstreams)
       .set({
         circuitState: "closed",
         consecutiveFailures: 0,
@@ -1021,10 +1032,9 @@ export class McpGatewayService {
         lastError: "",
         updatedAt: now,
       })
-      .where(eq(mcpGatewayUpstreams.id, upstreamId))
-      .run();
+      .where(eq(tables.mcpGatewayUpstreams.id, upstreamId));
 
-    recordAuditEvent({
+    await recordAuditEvent({
       userId,
       actorType: "user",
       action: "mcp.gateway.upstream_circuit_reset",
@@ -1033,28 +1043,32 @@ export class McpGatewayService {
       metadata: { name: existing.name },
     });
 
-    const updated = db
-      .select()
-      .from(mcpGatewayUpstreams)
-      .where(eq(mcpGatewayUpstreams.id, upstreamId))
-      .get()!;
+    const updated = firstRow(
+      await db
+        .select()
+        .from(tables.mcpGatewayUpstreams)
+        .where(eq(tables.mcpGatewayUpstreams.id, upstreamId))
+        .limit(1),
+    )!;
     return this.toSafeUpstreamDto(updated);
   }
 
-  deleteUpstream(userId: string, upstreamId: string) {
-    const { db } = getDatabase();
-    const existing = db
-      .select()
-      .from(mcpGatewayUpstreams)
-      .where(and(eq(mcpGatewayUpstreams.id, upstreamId), eq(mcpGatewayUpstreams.userId, userId)))
-      .get();
+  async deleteUpstream(userId: string, upstreamId: string) {
+    const { db, tables } = getAsyncDb();
+    const existing = firstRow(
+      await db
+        .select()
+        .from(tables.mcpGatewayUpstreams)
+        .where(and(eq(tables.mcpGatewayUpstreams.id, upstreamId), eq(tables.mcpGatewayUpstreams.userId, userId)))
+        .limit(1),
+    );
     if (!existing) throw new NotFoundException("Upstream MCP server not found");
     if (existing.transport === "builtin") {
       throw new BadRequestException("Cannot delete the built-in Momken Core upstream; disable or unbind it instead");
     }
 
-    db.delete(mcpGatewayUpstreams).where(eq(mcpGatewayUpstreams.id, upstreamId)).run();
-    recordAuditEvent({
+    await db.delete(tables.mcpGatewayUpstreams).where(eq(tables.mcpGatewayUpstreams.id, upstreamId));
+    await recordAuditEvent({
       userId,
       actorType: "user",
       action: "mcp.gateway.upstream_deleted",
@@ -1065,25 +1079,29 @@ export class McpGatewayService {
     return { deleted: true, id: upstreamId };
   }
 
-  setUpstreamBinding(
+  async setUpstreamBinding(
     userId: string,
     gatewayId: string,
     upstreamId: string,
     body: Record<string, unknown>,
   ) {
-    const { db } = getDatabase();
-    const gw = db
-      .select()
-      .from(mcpGateways)
-      .where(and(eq(mcpGateways.id, gatewayId), eq(mcpGateways.userId, userId)))
-      .get();
+    const { db, tables } = getAsyncDb();
+    const gw = firstRow(
+      await db
+        .select()
+        .from(tables.mcpGateways)
+        .where(and(eq(tables.mcpGateways.id, gatewayId), eq(tables.mcpGateways.userId, userId)))
+        .limit(1),
+    );
     if (!gw) throw new NotFoundException("Gateway not found");
 
-    const up = db
-      .select()
-      .from(mcpGatewayUpstreams)
-      .where(and(eq(mcpGatewayUpstreams.id, upstreamId), eq(mcpGatewayUpstreams.userId, userId)))
-      .get();
+    const up = firstRow(
+      await db
+        .select()
+        .from(tables.mcpGatewayUpstreams)
+        .where(and(eq(tables.mcpGatewayUpstreams.id, upstreamId), eq(tables.mcpGatewayUpstreams.userId, userId)))
+        .limit(1),
+    );
     if (!up) throw new NotFoundException("Upstream server not found");
 
     const enabled = body.enabled !== false;
@@ -1093,18 +1111,19 @@ export class McpGatewayService {
     const now = new Date().toISOString();
 
     if (body.unbound === true) {
-      db.delete(mcpGatewayBindings)
+      await db
+        .delete(tables.mcpGatewayBindings)
         .where(
           and(
-            eq(mcpGatewayBindings.gatewayId, gatewayId),
-            eq(mcpGatewayBindings.upstreamId, upstreamId),
+            eq(tables.mcpGatewayBindings.gatewayId, gatewayId),
+            eq(tables.mcpGatewayBindings.upstreamId, upstreamId),
           ),
-        )
-        .run();
+        );
       return { gateway_id: gatewayId, upstream_id: upstreamId, bound: false, enabled: false };
     }
 
-    db.insert(mcpGatewayBindings)
+    await db
+      .insert(tables.mcpGatewayBindings)
       .values({
         gatewayId,
         upstreamId,
@@ -1113,12 +1132,11 @@ export class McpGatewayService {
         createdAt: now,
       })
       .onConflictDoUpdate({
-        target: [mcpGatewayBindings.gatewayId, mcpGatewayBindings.upstreamId],
+        target: [tables.mcpGatewayBindings.gatewayId, tables.mcpGatewayBindings.upstreamId],
         set: { enabled, toolPrefix },
-      })
-      .run();
+      });
 
-    recordAuditEvent({
+    await recordAuditEvent({
       userId,
       actorType: "user",
       action: "mcp.gateway.binding_updated",
@@ -1137,12 +1155,14 @@ export class McpGatewayService {
   }
 
   async syncUpstreamTools(userId: string, upstreamId: string) {
-    const { db } = getDatabase();
-    const upstream = db
-      .select()
-      .from(mcpGatewayUpstreams)
-      .where(and(eq(mcpGatewayUpstreams.id, upstreamId), eq(mcpGatewayUpstreams.userId, userId)))
-      .get();
+    const { db, tables } = getAsyncDb();
+    const upstream = firstRow(
+      await db
+        .select()
+        .from(tables.mcpGatewayUpstreams)
+        .where(and(eq(tables.mcpGatewayUpstreams.id, upstreamId), eq(tables.mcpGatewayUpstreams.userId, userId)))
+        .limit(1),
+    );
     if (!upstream) throw new NotFoundException("Upstream MCP server not found");
 
     const now = new Date().toISOString();
@@ -1164,24 +1184,25 @@ export class McpGatewayService {
         if (!upstream.localServerId) {
           throw new Error("Local MCP server reference missing");
         }
-        const srv = db
-          .select()
-          .from(localMcpServers)
-          .where(
-            and(
-              eq(localMcpServers.id, upstream.localServerId),
-              eq(localMcpServers.ownerUserId, userId),
-            ),
-          )
-          .get();
+        const srv = firstRow(
+          await db
+            .select()
+            .from(tables.localMcpServers)
+            .where(
+              and(
+                eq(tables.localMcpServers.id, upstream.localServerId),
+                eq(tables.localMcpServers.ownerUserId, userId),
+              ),
+            )
+            .limit(1),
+        );
         if (!srv) {
           throw new Error("Referenced local MCP server no longer exists");
         }
-        const rows = db
+        const rows = await db
           .select()
-          .from(localMcpServerTools)
-          .where(eq(localMcpServerTools.serverId, srv.id))
-          .all();
+          .from(tables.localMcpServerTools)
+          .where(eq(tables.localMcpServerTools.serverId, srv.id));
         tools = rows.map((r) => ({
           name: r.toolName,
           title: r.toolName,
@@ -1239,7 +1260,8 @@ export class McpGatewayService {
         }
       }
 
-      db.update(mcpGatewayUpstreams)
+      await db
+        .update(tables.mcpGatewayUpstreams)
         .set({
           discoveredTools: tools,
           discoveredResources: resources,
@@ -1251,10 +1273,9 @@ export class McpGatewayService {
           circuitOpenedAt: null,
           updatedAt: now,
         })
-        .where(eq(mcpGatewayUpstreams.id, upstreamId))
-        .run();
+        .where(eq(tables.mcpGatewayUpstreams.id, upstreamId));
 
-      recordAuditEvent({
+      await recordAuditEvent({
         userId,
         actorType: "user",
         action: "mcp.gateway.upstream_synced",
@@ -1263,33 +1284,37 @@ export class McpGatewayService {
         metadata: { name: upstream.name, tool_count: tools.length, resource_count: resources.length },
       });
 
-      const updated = db
-        .select()
-        .from(mcpGatewayUpstreams)
-        .where(eq(mcpGatewayUpstreams.id, upstreamId))
-        .get()!;
+      const updated = firstRow(
+        await db
+          .select()
+          .from(tables.mcpGatewayUpstreams)
+          .where(eq(tables.mcpGatewayUpstreams.id, upstreamId))
+          .limit(1),
+      )!;
       return this.toSafeUpstreamDto(updated);
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Failed to sync upstream MCP tools";
-      db.update(mcpGatewayUpstreams)
+      await db
+        .update(tables.mcpGatewayUpstreams)
         .set({
           healthStatus: "error",
           lastError: msg.slice(0, 400),
           updatedAt: now,
         })
-        .where(eq(mcpGatewayUpstreams.id, upstreamId))
-        .run();
+        .where(eq(tables.mcpGatewayUpstreams.id, upstreamId));
       throw new BadRequestException(msg);
     }
   }
 
-  createPolicy(userId: string, gatewayId: string, body: Record<string, unknown>) {
-    const { db } = getDatabase();
-    const gw = db
-      .select()
-      .from(mcpGateways)
-      .where(and(eq(mcpGateways.id, gatewayId), eq(mcpGateways.userId, userId)))
-      .get();
+  async createPolicy(userId: string, gatewayId: string, body: Record<string, unknown>) {
+    const { db, tables } = getAsyncDb();
+    const gw = firstRow(
+      await db
+        .select()
+        .from(tables.mcpGateways)
+        .where(and(eq(tables.mcpGateways.id, gatewayId), eq(tables.mcpGateways.userId, userId)))
+        .limit(1),
+    );
     if (!gw) throw new NotFoundException("MCP Gateway not found");
 
     const name = String(body.name ?? "").trim();
@@ -1300,11 +1325,13 @@ export class McpGatewayService {
     const upstreamIdRaw = String(body.upstream_id ?? "").trim();
     let upstreamId: string | null = null;
     if (upstreamIdRaw && upstreamIdRaw !== "*") {
-      const up = db
-        .select({ id: mcpGatewayUpstreams.id })
-        .from(mcpGatewayUpstreams)
-        .where(and(eq(mcpGatewayUpstreams.id, upstreamIdRaw), eq(mcpGatewayUpstreams.userId, userId)))
-        .get();
+      const up = firstRow(
+        await db
+          .select({ id: tables.mcpGatewayUpstreams.id })
+          .from(tables.mcpGatewayUpstreams)
+          .where(and(eq(tables.mcpGatewayUpstreams.id, upstreamIdRaw), eq(tables.mcpGatewayUpstreams.userId, userId)))
+          .limit(1),
+      );
       if (!up) throw new NotFoundException("Referenced upstream server not found");
       upstreamId = up.id;
     }
@@ -1324,26 +1351,24 @@ export class McpGatewayService {
 
     const id = crypto.randomUUID();
     const now = new Date().toISOString();
-    db.insert(mcpGatewayPolicies)
-      .values({
-        id,
-        gatewayId,
-        userId,
-        name,
-        clientTarget,
-        upstreamId,
-        toolPattern,
-        effect,
-        priority,
-        enabled,
-        readOnlyOnly,
-        maxArgsBytes,
-        createdAt: now,
-        updatedAt: now,
-      })
-      .run();
+    await db.insert(tables.mcpGatewayPolicies).values({
+      id,
+      gatewayId,
+      userId,
+      name,
+      clientTarget,
+      upstreamId,
+      toolPattern,
+      effect,
+      priority,
+      enabled,
+      readOnlyOnly,
+      maxArgsBytes,
+      createdAt: now,
+      updatedAt: now,
+    });
 
-    recordAuditEvent({
+    await recordAuditEvent({
       userId,
       actorType: "user",
       action: "mcp.gateway.policy_created",
@@ -1352,11 +1377,13 @@ export class McpGatewayService {
       metadata: { gateway_id: gatewayId, name, client_target: clientTarget, effect, tool_pattern: toolPattern, priority },
     });
 
-    const row = db
-      .select()
-      .from(mcpGatewayPolicies)
-      .where(eq(mcpGatewayPolicies.id, id))
-      .get()!;
+    const row = firstRow(
+      await db
+        .select()
+        .from(tables.mcpGatewayPolicies)
+        .where(eq(tables.mcpGatewayPolicies.id, id))
+        .limit(1),
+    )!;
     return {
       id: row.id,
       gateway_id: row.gatewayId,
@@ -1374,13 +1401,15 @@ export class McpGatewayService {
     };
   }
 
-  updatePolicy(userId: string, policyId: string, body: Record<string, unknown>) {
-    const { db } = getDatabase();
-    const existing = db
-      .select()
-      .from(mcpGatewayPolicies)
-      .where(and(eq(mcpGatewayPolicies.id, policyId), eq(mcpGatewayPolicies.userId, userId)))
-      .get();
+  async updatePolicy(userId: string, policyId: string, body: Record<string, unknown>) {
+    const { db, tables } = getAsyncDb();
+    const existing = firstRow(
+      await db
+        .select()
+        .from(tables.mcpGatewayPolicies)
+        .where(and(eq(tables.mcpGatewayPolicies.id, policyId), eq(tables.mcpGatewayPolicies.userId, userId)))
+        .limit(1),
+    );
     if (!existing) throw new NotFoundException("Gateway policy not found");
 
     const name = body.name !== undefined ? String(body.name).trim().slice(0, 100) : existing.name;
@@ -1392,11 +1421,13 @@ export class McpGatewayService {
       if (!rawUp || rawUp === "*") {
         upstreamId = null;
       } else {
-        const up = db
-          .select({ id: mcpGatewayUpstreams.id })
-          .from(mcpGatewayUpstreams)
-          .where(and(eq(mcpGatewayUpstreams.id, rawUp), eq(mcpGatewayUpstreams.userId, userId)))
-          .get();
+        const up = firstRow(
+          await db
+            .select({ id: tables.mcpGatewayUpstreams.id })
+            .from(tables.mcpGatewayUpstreams)
+            .where(and(eq(tables.mcpGatewayUpstreams.id, rawUp), eq(tables.mcpGatewayUpstreams.userId, userId)))
+            .limit(1),
+        );
         if (!up) throw new NotFoundException("Referenced upstream server not found");
         upstreamId = up.id;
       }
@@ -1429,7 +1460,8 @@ export class McpGatewayService {
     }
 
     const now = new Date().toISOString();
-    db.update(mcpGatewayPolicies)
+    await db
+      .update(tables.mcpGatewayPolicies)
       .set({
         name,
         clientTarget,
@@ -1442,14 +1474,15 @@ export class McpGatewayService {
         maxArgsBytes,
         updatedAt: now,
       })
-      .where(eq(mcpGatewayPolicies.id, policyId))
-      .run();
+      .where(eq(tables.mcpGatewayPolicies.id, policyId));
 
-    const updated = db
-      .select()
-      .from(mcpGatewayPolicies)
-      .where(eq(mcpGatewayPolicies.id, policyId))
-      .get()!;
+    const updated = firstRow(
+      await db
+        .select()
+        .from(tables.mcpGatewayPolicies)
+        .where(eq(tables.mcpGatewayPolicies.id, policyId))
+        .limit(1),
+    )!;
     return {
       id: updated.id,
       gateway_id: updated.gatewayId,
@@ -1467,16 +1500,18 @@ export class McpGatewayService {
     };
   }
 
-  deletePolicy(userId: string, policyId: string) {
-    const { db } = getDatabase();
-    const existing = db
-      .select()
-      .from(mcpGatewayPolicies)
-      .where(and(eq(mcpGatewayPolicies.id, policyId), eq(mcpGatewayPolicies.userId, userId)))
-      .get();
+  async deletePolicy(userId: string, policyId: string) {
+    const { db, tables } = getAsyncDb();
+    const existing = firstRow(
+      await db
+        .select()
+        .from(tables.mcpGatewayPolicies)
+        .where(and(eq(tables.mcpGatewayPolicies.id, policyId), eq(tables.mcpGatewayPolicies.userId, userId)))
+        .limit(1),
+    );
     if (!existing) throw new NotFoundException("Gateway policy not found");
-    db.delete(mcpGatewayPolicies).where(eq(mcpGatewayPolicies.id, policyId)).run();
-    recordAuditEvent({
+    await db.delete(tables.mcpGatewayPolicies).where(eq(tables.mcpGatewayPolicies.id, policyId));
+    await recordAuditEvent({
       userId,
       actorType: "user",
       action: "mcp.gateway.policy_deleted",
@@ -1487,13 +1522,15 @@ export class McpGatewayService {
     return { deleted: true, id: policyId };
   }
 
-  createGatewayKey(userId: string, gatewayId: string, body: Record<string, unknown>) {
-    const { db } = getDatabase();
-    const gw = db
-      .select()
-      .from(mcpGateways)
-      .where(and(eq(mcpGateways.id, gatewayId), eq(mcpGateways.userId, userId)))
-      .get();
+  async createGatewayKey(userId: string, gatewayId: string, body: Record<string, unknown>) {
+    const { db, tables } = getAsyncDb();
+    const gw = firstRow(
+      await db
+        .select()
+        .from(tables.mcpGateways)
+        .where(and(eq(tables.mcpGateways.id, gatewayId), eq(tables.mcpGateways.userId, userId)))
+        .limit(1),
+    );
     if (!gw) throw new NotFoundException("MCP Gateway not found");
 
     const name = String(body.name ?? "").trim();
@@ -1521,24 +1558,22 @@ export class McpGatewayService {
     const id = crypto.randomUUID();
     const now = new Date().toISOString();
 
-    db.insert(mcpGatewayKeys)
-      .values({
-        id,
-        gatewayId,
-        userId,
-        name,
-        keyPrefix,
-        keyHash,
-        scopes,
-        rateLimitPerMin,
-        lastUsedAt: null,
-        expiresAt,
-        revokedAt: null,
-        createdAt: now,
-      })
-      .run();
+    await db.insert(tables.mcpGatewayKeys).values({
+      id,
+      gatewayId,
+      userId,
+      name,
+      keyPrefix,
+      keyHash,
+      scopes,
+      rateLimitPerMin,
+      lastUsedAt: null,
+      expiresAt,
+      revokedAt: null,
+      createdAt: now,
+    });
 
-    recordAuditEvent({
+    await recordAuditEvent({
       userId,
       actorType: "user",
       action: "mcp.gateway.key_created",
@@ -1547,33 +1582,37 @@ export class McpGatewayService {
       metadata: { gateway_id: gatewayId, name, scopes },
     });
 
-    const created = db
-      .select()
-      .from(mcpGatewayKeys)
-      .where(eq(mcpGatewayKeys.id, id))
-      .get()!;
+    const created = firstRow(
+      await db
+        .select()
+        .from(tables.mcpGatewayKeys)
+        .where(eq(tables.mcpGatewayKeys.id, id))
+        .limit(1),
+    )!;
     return {
       ...this.toSafeKeyDto(created),
       key: rawSecret,
     };
   }
 
-  revokeGatewayKey(userId: string, keyId: string) {
-    const { db } = getDatabase();
-    const existing = db
-      .select()
-      .from(mcpGatewayKeys)
-      .where(and(eq(mcpGatewayKeys.id, keyId), eq(mcpGatewayKeys.userId, userId)))
-      .get();
+  async revokeGatewayKey(userId: string, keyId: string) {
+    const { db, tables } = getAsyncDb();
+    const existing = firstRow(
+      await db
+        .select()
+        .from(tables.mcpGatewayKeys)
+        .where(and(eq(tables.mcpGatewayKeys.id, keyId), eq(tables.mcpGatewayKeys.userId, userId)))
+        .limit(1),
+    );
     if (!existing) throw new NotFoundException("Gateway key not found");
 
     const now = new Date().toISOString();
-    db.update(mcpGatewayKeys)
+    await db
+      .update(tables.mcpGatewayKeys)
       .set({ revokedAt: now })
-      .where(eq(mcpGatewayKeys.id, keyId))
-      .run();
+      .where(eq(tables.mcpGatewayKeys.id, keyId));
 
-    recordAuditEvent({
+    await recordAuditEvent({
       userId,
       actorType: "user",
       action: "mcp.gateway.key_revoked",
@@ -1584,40 +1623,40 @@ export class McpGatewayService {
     return { id: keyId, revoked_at: now };
   }
 
-  decideApproval(userId: string, approvalId: string, decision: "approved" | "rejected", note = "") {
-    const { db } = getDatabase();
+  async decideApproval(userId: string, approvalId: string, decision: "approved" | "rejected", note = "") {
+    const { db, tables } = getAsyncDb();
     const now = new Date().toISOString();
 
-    db.update(mcpGatewayApprovals)
+    await db
+      .update(tables.mcpGatewayApprovals)
       .set({ status: "expired" })
       .where(
         and(
-          eq(mcpGatewayApprovals.id, approvalId),
-          eq(mcpGatewayApprovals.userId, userId),
-          eq(mcpGatewayApprovals.status, "pending"),
-          lte(mcpGatewayApprovals.expiresAt, now),
+          eq(tables.mcpGatewayApprovals.id, approvalId),
+          eq(tables.mcpGatewayApprovals.userId, userId),
+          eq(tables.mcpGatewayApprovals.status, "pending"),
+          lte(tables.mcpGatewayApprovals.expiresAt, now),
         ),
-      )
-      .run();
+      );
 
-    const upd = db
-      .update(mcpGatewayApprovals)
+    const upd = await db
+      .update(tables.mcpGatewayApprovals)
       .set({ status: decision, decidedAt: now, decisionNote: note.slice(0, 200) })
       .where(
         and(
-          eq(mcpGatewayApprovals.id, approvalId),
-          eq(mcpGatewayApprovals.userId, userId),
-          eq(mcpGatewayApprovals.status, "pending"),
-          gt(mcpGatewayApprovals.expiresAt, now),
+          eq(tables.mcpGatewayApprovals.id, approvalId),
+          eq(tables.mcpGatewayApprovals.userId, userId),
+          eq(tables.mcpGatewayApprovals.status, "pending"),
+          gt(tables.mcpGatewayApprovals.expiresAt, now),
         ),
       )
-      .run();
+      .returning({ id: tables.mcpGatewayApprovals.id });
 
-    if (upd.changes !== 1) {
+    if (upd.length !== 1) {
       throw new BadRequestException("Gateway approval request is expired or already decided");
     }
 
-    recordAuditEvent({
+    await recordAuditEvent({
       userId,
       actorType: "user",
       action: `mcp.gateway.approval_${decision}`,
@@ -1628,7 +1667,7 @@ export class McpGatewayService {
     return { id: approvalId, status: decision };
   }
 
-  listAuditLogs(
+  async listAuditLogs(
     userId: string,
     filters: {
       gatewayId?: string;
@@ -1639,15 +1678,14 @@ export class McpGatewayService {
       limit?: number;
     },
   ) {
-    const { db } = getDatabase();
+    const { db, tables } = getAsyncDb();
     const limit = Math.min(Math.max(filters.limit ?? 150, 10), 500);
-    const rows = db
+    const rows = await db
       .select()
-      .from(mcpGatewayAuditLogs)
-      .where(eq(mcpGatewayAuditLogs.userId, userId))
-      .orderBy(desc(mcpGatewayAuditLogs.id))
-      .limit(500)
-      .all();
+      .from(tables.mcpGatewayAuditLogs)
+      .where(eq(tables.mcpGatewayAuditLogs.userId, userId))
+      .orderBy(desc(tables.mcpGatewayAuditLogs.id))
+      .limit(500);
 
     const qLower = (filters.q ?? "").trim().toLowerCase();
     const filtered = rows.filter((row) => {
@@ -1687,10 +1725,10 @@ export class McpGatewayService {
     };
   }
 
-  authenticateGatewayBearer(
+  async authenticateGatewayBearer(
     authHeader: string,
     gatewaySlug: string,
-  ): { gateway: typeof mcpGateways.$inferSelect; caller: ResolvedGatewayCaller } | null {
+  ): Promise<{ gateway: typeof mcpGatewaysTable.$inferSelect; caller: ResolvedGatewayCaller } | null> {
     const parts = authHeader.trim().split(/\s+/);
     if (parts.length !== 2 || parts[0].toLowerCase() !== "bearer") {
       return null;
@@ -1698,38 +1736,42 @@ export class McpGatewayService {
     const rawToken = parts[1];
     if (!rawToken || rawToken.length > 160) return null;
 
-    const { db } = getDatabase();
+    const { db, tables } = getAsyncDb();
     const now = new Date().toISOString();
     const tokenHash = sha256Hex(rawToken);
     const cleanSlug = normalizeGatewaySlug(gatewaySlug || "default", "default");
 
     if (rawToken.startsWith("mgw_")) {
-      const keyRow = db
-        .select()
-        .from(mcpGatewayKeys)
-        .where(
-          and(
-            eq(mcpGatewayKeys.keyHash, tokenHash),
-            isNull(mcpGatewayKeys.revokedAt),
-            or(isNull(mcpGatewayKeys.expiresAt), gt(mcpGatewayKeys.expiresAt, now)),
-          ),
-        )
-        .get();
+      const keyRow = firstRow(
+        await db
+          .select()
+          .from(tables.mcpGatewayKeys)
+          .where(
+            and(
+              eq(tables.mcpGatewayKeys.keyHash, tokenHash),
+              isNull(tables.mcpGatewayKeys.revokedAt),
+              or(isNull(tables.mcpGatewayKeys.expiresAt), gt(tables.mcpGatewayKeys.expiresAt, now)),
+            ),
+          )
+          .limit(1),
+      );
       if (!keyRow) return null;
 
-      const gateway = db
-        .select()
-        .from(mcpGateways)
-        .where(eq(mcpGateways.id, keyRow.gatewayId))
-        .get();
+      const gateway = firstRow(
+        await db
+          .select()
+          .from(tables.mcpGateways)
+          .where(eq(tables.mcpGateways.id, keyRow.gatewayId))
+          .limit(1),
+      );
       if (!gateway || (gatewaySlug && gateway.slug !== cleanSlug)) {
         return null;
       }
 
-      db.update(mcpGatewayKeys)
+      await db
+        .update(tables.mcpGatewayKeys)
         .set({ lastUsedAt: now })
-        .where(eq(mcpGatewayKeys.id, keyRow.id))
-        .run();
+        .where(eq(tables.mcpGatewayKeys.id, keyRow.id));
 
       return {
         gateway,
@@ -1746,52 +1788,60 @@ export class McpGatewayService {
     }
 
     if (rawToken.startsWith("mcp_")) {
-      const mcpRow = db
-        .select()
-        .from(mcpTokens)
-        .where(
-          and(
-            eq(mcpTokens.tokenHash, tokenHash),
-            isNull(mcpTokens.revokedAt),
-            or(isNull(mcpTokens.expiresAt), gt(mcpTokens.expiresAt, now)),
-          ),
-        )
-        .get();
+      const mcpRow = firstRow(
+        await db
+          .select()
+          .from(tables.mcpTokens)
+          .where(
+            and(
+              eq(tables.mcpTokens.tokenHash, tokenHash),
+              isNull(tables.mcpTokens.revokedAt),
+              or(isNull(tables.mcpTokens.expiresAt), gt(tables.mcpTokens.expiresAt, now)),
+            ),
+          )
+          .limit(1),
+      );
       if (!mcpRow) return null;
 
       if (mcpRow.oauthClientId) {
-        const activeGrant = db
-          .select({ id: oauthUserGrants.id })
-          .from(oauthUserGrants)
-          .where(
-            and(
-              eq(oauthUserGrants.userId, mcpRow.userId),
-              eq(oauthUserGrants.clientId, mcpRow.oauthClientId),
-              isNull(oauthUserGrants.revokedAt),
-            ),
-          )
-          .get();
+        const activeGrant = firstRow(
+          await db
+            .select({ id: tables.oauthUserGrants.id })
+            .from(tables.oauthUserGrants)
+            .where(
+              and(
+                eq(tables.oauthUserGrants.userId, mcpRow.userId),
+                eq(tables.oauthUserGrants.clientId, mcpRow.oauthClientId),
+                isNull(tables.oauthUserGrants.revokedAt),
+              ),
+            )
+            .limit(1),
+        );
         if (!activeGrant) return null;
       }
 
-      const gateway = db
-        .select()
-        .from(mcpGateways)
-        .where(and(eq(mcpGateways.userId, mcpRow.userId), eq(mcpGateways.slug, cleanSlug)))
-        .get();
+      const gateway = firstRow(
+        await db
+          .select()
+          .from(tables.mcpGateways)
+          .where(and(eq(tables.mcpGateways.userId, mcpRow.userId), eq(tables.mcpGateways.slug, cleanSlug)))
+          .limit(1),
+      );
       if (!gateway) return null;
 
-      db.update(mcpTokens)
+      await db
+        .update(tables.mcpTokens)
         .set({ lastUsedAt: now })
-        .where(eq(mcpTokens.id, mcpRow.id))
-        .run();
+        .where(eq(tables.mcpTokens.id, mcpRow.id));
 
       const oauthClient = mcpRow.oauthClientId
-        ? db
-            .select({ clientName: oauthClients.clientName })
-            .from(oauthClients)
-            .where(eq(oauthClients.clientId, mcpRow.oauthClientId))
-            .get()
+        ? firstRow(
+            await db
+              .select({ clientName: tables.oauthClients.clientName })
+              .from(tables.oauthClients)
+              .where(eq(tables.oauthClients.clientId, mcpRow.oauthClientId))
+              .limit(1),
+          )
         : null;
 
       return {
@@ -1817,12 +1867,14 @@ export class McpGatewayService {
     body: Record<string, unknown>,
     origin: string,
   ): Promise<{ httpStatus: number; payload: Record<string, unknown> | null }> {
-    const { db } = getDatabase();
-    const gateway = db
-      .select()
-      .from(mcpGateways)
-      .where(and(eq(mcpGateways.id, gatewayId), eq(mcpGateways.userId, userId)))
-      .get();
+    const { db, tables } = getAsyncDb();
+    const gateway = firstRow(
+      await db
+        .select()
+        .from(tables.mcpGateways)
+        .where(and(eq(tables.mcpGateways.id, gatewayId), eq(tables.mcpGateways.userId, userId)))
+        .limit(1),
+    );
     if (!gateway) throw new NotFoundException("MCP Gateway not found");
 
     const scopes = normalizeScopeList(body.scopes ?? ["read", "write", "exec"]);
@@ -1884,19 +1936,25 @@ export class McpGatewayService {
       origin,
     );
     const latencyMs = Date.now() - startMs;
-    const { db } = getDatabase();
-    const latestAudit = db
-      .select({
-        traceId: mcpGatewayAuditLogs.traceId,
-        verdict: mcpGatewayAuditLogs.verdict,
-        policyDecision: mcpGatewayAuditLogs.policyDecision,
-        status: mcpGatewayAuditLogs.status,
-      })
-      .from(mcpGatewayAuditLogs)
-      .where(and(eq(mcpGatewayAuditLogs.gatewayId, gatewayId), eq(mcpGatewayAuditLogs.userId, userId)))
-      .orderBy(desc(mcpGatewayAuditLogs.id))
-      .limit(1)
-      .get();
+    const { db, tables } = getAsyncDb();
+    const latestAudit = firstRow(
+      await db
+        .select({
+          traceId: tables.mcpGatewayAuditLogs.traceId,
+          verdict: tables.mcpGatewayAuditLogs.verdict,
+          policyDecision: tables.mcpGatewayAuditLogs.policyDecision,
+          status: tables.mcpGatewayAuditLogs.status,
+        })
+        .from(tables.mcpGatewayAuditLogs)
+        .where(
+          and(
+            eq(tables.mcpGatewayAuditLogs.gatewayId, gatewayId),
+            eq(tables.mcpGatewayAuditLogs.userId, userId),
+          ),
+        )
+        .orderBy(desc(tables.mcpGatewayAuditLogs.id))
+        .limit(1),
+    );
 
     return {
       http_status: outcome.httpStatus,
@@ -1911,7 +1969,7 @@ export class McpGatewayService {
   }
 
   async executeGatewayRpc(params: {
-    gateway: typeof mcpGateways.$inferSelect;
+    gateway: typeof mcpGatewaysTable.$inferSelect;
     caller: ResolvedGatewayCaller;
     rpcBody: Record<string, unknown>;
     origin: string;
@@ -1938,30 +1996,48 @@ export class McpGatewayService {
     }
 
     const fwConfig = normalizeFirewallConfig(gateway.firewallConfig);
-    const userPlan = this.quota.getUserPlan(caller.userId);
+    const userPlan = await this.quota.getUserPlan(caller.userId);
     const effectiveGatewayLimit = caller.rateLimitPerMin ?? gateway.rateLimitPerMin ?? 120;
     const limitPerMin = Math.min(effectiveGatewayLimit, userPlan.max_calls_per_min);
     const windowStartIso = new Date(Date.now() - 60_000).toISOString();
-    const { db } = getDatabase();
-    const recentConditions = [
-      eq(mcpGatewayAuditLogs.userId, caller.userId),
-      gte(mcpGatewayAuditLogs.createdAt, windowStartIso),
-    ];
-    if (caller.keyId && effectiveGatewayLimit <= userPlan.max_calls_per_min) {
-      recentConditions.push(eq(mcpGatewayAuditLogs.keyId, caller.keyId));
-    }
-    const recentCount = db
-      .select({ id: mcpGatewayAuditLogs.id })
-      .from(mcpGatewayAuditLogs)
-      .where(and(...recentConditions))
-      .all().length;
+    const { db, tables } = getAsyncDb();
 
-    if (recentCount >= limitPerMin) {
+    // Distributed Redis fixed-window rate limiter with DB fallback
+    const rlKey =
+      caller.keyId && effectiveGatewayLimit <= userPlan.max_calls_per_min
+        ? `momken:rl:gw:key:${caller.keyId}`
+        : `momken:rl:gw:user:${caller.userId}`;
+    const redis = getRedisClient();
+    const rlRes = redis ? await redis.incrRateWindow(rlKey, 60_000) : null;
+
+    let callerRateLimited = false;
+    let recentCount = 0;
+    if (rlRes !== null) {
+      callerRateLimited = rlRes.count > limitPerMin;
+      recentCount = Math.min(rlRes.count, limitPerMin);
+    } else {
+      const recentConditions = [
+        eq(tables.mcpGatewayAuditLogs.userId, caller.userId),
+        gte(tables.mcpGatewayAuditLogs.createdAt, windowStartIso),
+      ];
+      if (caller.keyId && effectiveGatewayLimit <= userPlan.max_calls_per_min) {
+        recentConditions.push(eq(tables.mcpGatewayAuditLogs.keyId, caller.keyId));
+      }
+      recentCount = (
+        await db
+          .select({ id: tables.mcpGatewayAuditLogs.id })
+          .from(tables.mcpGatewayAuditLogs)
+          .where(and(...recentConditions))
+      ).length;
+      callerRateLimited = recentCount >= limitPerMin;
+    }
+
+    if (callerRateLimited) {
       const hitPlanLimit = userPlan.max_calls_per_min <= effectiveGatewayLimit;
       const errMsg = hitPlanLimit
         ? `Plan rate limit reached for ${userPlan.plan_name} (${recentCount}/${userPlan.max_calls_per_min} calls/min). Upgrade at /settings/billing.`
         : `Gateway rate limit exceeded (${limitPerMin} requests/min)`;
-      this.writeGatewayAudit({
+      await this.writeGatewayAudit({
         traceId,
         gatewayId: gateway.id,
         userId: caller.userId,
@@ -1991,20 +2067,20 @@ export class McpGatewayService {
     }
 
     const startMs = Date.now();
-    const allUpstreams = db
-      .select()
-      .from(mcpGatewayUpstreams)
-      .where(eq(mcpGatewayUpstreams.userId, caller.userId))
-      .all();
-    const bindings = db
-      .select()
-      .from(mcpGatewayBindings)
-      .where(eq(mcpGatewayBindings.gatewayId, gateway.id))
-      .all();
+    const [allUpstreams, bindings] = await Promise.all([
+      db
+        .select()
+        .from(tables.mcpGatewayUpstreams)
+        .where(eq(tables.mcpGatewayUpstreams.userId, caller.userId)),
+      db
+        .select()
+        .from(tables.mcpGatewayBindings)
+        .where(eq(tables.mcpGatewayBindings.gatewayId, gateway.id)),
+    ]);
     const bindingMap = new Map(bindings.map((b) => [b.upstreamId, b]));
 
     let upstreams = allUpstreams;
-    let scopedUpstream: typeof mcpGatewayUpstreams.$inferSelect | undefined;
+    let scopedUpstream: typeof mcpGatewayUpstreamsTable.$inferSelect | undefined;
     if (scopedUpstreamSlug) {
       const cleanUpSlug = normalizeGatewaySlug(scopedUpstreamSlug, "");
       scopedUpstream = allUpstreams.find((u) => {
@@ -2047,7 +2123,7 @@ export class McpGatewayService {
         .filter((u) => u.enabled && bindings.some((b) => b.upstreamId === u.id && b.enabled))
         .map((u) => u.slug);
 
-      this.writeGatewayAudit({
+      await this.writeGatewayAudit({
         traceId,
         gatewayId: gateway.id,
         userId: caller.userId,
@@ -2097,7 +2173,7 @@ export class McpGatewayService {
     if (method === "tools/list") {
       const catalog = this.buildGatewayToolCatalog(gateway, upstreams, bindings, Boolean(scopedUpstream));
 
-      this.writeGatewayAudit({
+      await this.writeGatewayAudit({
         traceId,
         gatewayId: gateway.id,
         userId: caller.userId,
@@ -2153,7 +2229,7 @@ export class McpGatewayService {
         Boolean(scopedUpstream),
       );
 
-      this.writeGatewayAudit({
+      await this.writeGatewayAudit({
         traceId,
         gatewayId: gateway.id,
         userId: caller.userId,
@@ -2196,7 +2272,7 @@ export class McpGatewayService {
         scopedUpstream,
       );
       if (!route) {
-        this.writeGatewayAudit({
+        await this.writeGatewayAudit({
           traceId,
           gatewayId: gateway.id,
           userId: caller.userId,
@@ -2225,7 +2301,7 @@ export class McpGatewayService {
 
       const fwResCheck = inspectOutboundArgumentsFirewall({ uri: requestedUri }, fwConfig);
       if (fwResCheck.blocked) {
-        this.writeGatewayAudit({
+        await this.writeGatewayAudit({
           traceId,
           gatewayId: gateway.id,
           userId: caller.userId,
@@ -2256,8 +2332,8 @@ export class McpGatewayService {
       try {
         const readResult = await this.dispatchResourceRead(route.upstream, route.rawUri, caller);
         const redacted = redactInboundPayloadFirewall(readResult, fwConfig);
-        this.recordUpstreamSuccess(route.upstream);
-        this.writeGatewayAudit({
+        await this.recordUpstreamSuccess(route.upstream);
+        await this.writeGatewayAudit({
           traceId,
           gatewayId: gateway.id,
           userId: caller.userId,
@@ -2284,8 +2360,8 @@ export class McpGatewayService {
         };
       } catch (err) {
         const msg = err instanceof Error ? err.message : "Failed to read upstream resource";
-        this.recordUpstreamFailure(route.upstream, msg);
-        this.writeGatewayAudit({
+        await this.recordUpstreamFailure(route.upstream, msg);
+        await this.writeGatewayAudit({
           traceId,
           gatewayId: gateway.id,
           userId: caller.userId,
@@ -2314,7 +2390,7 @@ export class McpGatewayService {
     }
 
     if (method === "prompts/list") {
-      this.writeGatewayAudit({
+      await this.writeGatewayAudit({
         traceId,
         gatewayId: gateway.id,
         userId: caller.userId,
@@ -2346,7 +2422,7 @@ export class McpGatewayService {
         : {}) as Record<string, unknown>;
       const rendered = renderEnhancedPrompt(promptName, promptArgs);
       if (!rendered) {
-        this.writeGatewayAudit({
+        await this.writeGatewayAudit({
           traceId,
           gatewayId: gateway.id,
           userId: caller.userId,
@@ -2369,7 +2445,7 @@ export class McpGatewayService {
           },
         };
       }
-      this.writeGatewayAudit({
+      await this.writeGatewayAudit({
         traceId,
         gatewayId: gateway.id,
         userId: caller.userId,
@@ -2405,7 +2481,7 @@ export class McpGatewayService {
         scopedUpstream,
       );
       if (!resolved) {
-        this.writeGatewayAudit({
+        await this.writeGatewayAudit({
           traceId,
           gatewayId: gateway.id,
           userId: caller.userId,
@@ -2459,12 +2535,11 @@ export class McpGatewayService {
         fwConfig.enabled ? fwConfig.redactSecretsInAudit : false,
       ) as Record<string, unknown>;
 
-      const rulesRows = db
+      const rulesRows = await db
         .select()
-        .from(mcpGatewayPolicies)
-        .where(eq(mcpGatewayPolicies.gatewayId, gateway.id))
-        .orderBy(asc(mcpGatewayPolicies.priority), asc(mcpGatewayPolicies.createdAt))
-        .all();
+        .from(tables.mcpGatewayPolicies)
+        .where(eq(tables.mcpGatewayPolicies.gatewayId, gateway.id))
+        .orderBy(asc(tables.mcpGatewayPolicies.priority), asc(tables.mcpGatewayPolicies.createdAt));
 
       const rulesInput: GatewayPolicyRuleInput[] = rulesRows.map((r) => ({
         id: r.id,
@@ -2495,7 +2570,7 @@ export class McpGatewayService {
       });
 
       if (policyResult.decision === "deny") {
-        this.writeGatewayAudit({
+        await this.writeGatewayAudit({
           traceId,
           gatewayId: gateway.id,
           userId: caller.userId,
@@ -2516,7 +2591,7 @@ export class McpGatewayService {
           argsSummary: safeArgsSummary,
           errorMessage: policyResult.reason,
         });
-        recordAuditEvent({
+        await recordAuditEvent({
           userId: caller.userId,
           actorType: "mcp",
           action: "mcp.gateway.tool_denied",
@@ -2551,7 +2626,7 @@ export class McpGatewayService {
       // Payload Firewall outbound inspection before approval persistence or upstream dispatch
       const fwCheck = inspectOutboundArgumentsFirewall(forwardArgs, fwConfig);
       if (fwCheck.blocked) {
-        this.writeGatewayAudit({
+        await this.writeGatewayAudit({
           traceId,
           gatewayId: gateway.id,
           userId: caller.userId,
@@ -2573,7 +2648,7 @@ export class McpGatewayService {
           firewallFlags: fwCheck.flags,
           errorMessage: fwCheck.reason,
         });
-        recordAuditEvent({
+        await recordAuditEvent({
           userId: caller.userId,
           actorType: "mcp",
           action: "mcp.gateway.firewall_blocked",
@@ -2610,24 +2685,22 @@ export class McpGatewayService {
         if (!approvalId) {
           const newApprovalId = crypto.randomUUID();
           const expiresAt = new Date(now.getTime() + 15 * 60 * 1000).toISOString();
-          db.insert(mcpGatewayApprovals)
-            .values({
-              id: newApprovalId,
-              gatewayId: gateway.id,
-              userId: caller.userId,
-              keyId: caller.keyId,
-              upstreamId: resolved.upstream.id,
-              namespacedTool: resolved.namespacedTool,
-              matchedPolicyId: policyResult.matchedRuleId,
-              payloadSha256: requestSha256,
-              argsSummary: safeArgsSummary,
-              status: "pending",
-              requestedAt: nowIso,
-              expiresAt,
-            })
-            .run();
+          await db.insert(tables.mcpGatewayApprovals).values({
+            id: newApprovalId,
+            gatewayId: gateway.id,
+            userId: caller.userId,
+            keyId: caller.keyId,
+            upstreamId: resolved.upstream.id,
+            namespacedTool: resolved.namespacedTool,
+            matchedPolicyId: policyResult.matchedRuleId,
+            payloadSha256: requestSha256,
+            argsSummary: safeArgsSummary,
+            status: "pending",
+            requestedAt: nowIso,
+            expiresAt,
+          });
 
-          this.writeGatewayAudit({
+          await this.writeGatewayAudit({
             traceId,
             gatewayId: gateway.id,
             userId: caller.userId,
@@ -2673,26 +2746,26 @@ export class McpGatewayService {
           };
         }
 
-        const consumed = db
-          .update(mcpGatewayApprovals)
+        const consumed = await db
+          .update(tables.mcpGatewayApprovals)
           .set({ status: "consumed", consumedAt: nowIso })
           .where(
             and(
-              eq(mcpGatewayApprovals.id, approvalId),
-              eq(mcpGatewayApprovals.gatewayId, gateway.id),
-              eq(mcpGatewayApprovals.userId, caller.userId),
-              eq(mcpGatewayApprovals.namespacedTool, resolved.namespacedTool),
-              eq(mcpGatewayApprovals.payloadSha256, requestSha256),
-              eq(mcpGatewayApprovals.status, "approved"),
-              gt(mcpGatewayApprovals.expiresAt, nowIso),
-              isNull(mcpGatewayApprovals.consumedAt),
+              eq(tables.mcpGatewayApprovals.id, approvalId),
+              eq(tables.mcpGatewayApprovals.gatewayId, gateway.id),
+              eq(tables.mcpGatewayApprovals.userId, caller.userId),
+              eq(tables.mcpGatewayApprovals.namespacedTool, resolved.namespacedTool),
+              eq(tables.mcpGatewayApprovals.payloadSha256, requestSha256),
+              eq(tables.mcpGatewayApprovals.status, "approved"),
+              gt(tables.mcpGatewayApprovals.expiresAt, nowIso),
+              isNull(tables.mcpGatewayApprovals.consumedAt),
             ),
           )
-          .run();
+          .returning({ id: tables.mcpGatewayApprovals.id });
 
-        if (consumed.changes !== 1) {
+        if (consumed.length !== 1) {
           const msg = "Gateway approval is missing, expired, already used, or does not match tool arguments";
-          this.writeGatewayAudit({
+          await this.writeGatewayAudit({
             traceId,
             gatewayId: gateway.id,
             userId: caller.userId,
@@ -2728,23 +2801,33 @@ export class McpGatewayService {
         }
       }
 
-      // Per-upstream rate limiting check
+      // Per-upstream rate limiting check (Redis shared bucket with DB fallback)
       const upRateLimit = resolved.upstream.rateLimitPerMin || 60;
-      const upstreamRecentCount = db
-        .select({ id: mcpGatewayAuditLogs.id })
-        .from(mcpGatewayAuditLogs)
-        .where(
-          and(
-            eq(mcpGatewayAuditLogs.gatewayId, gateway.id),
-            eq(mcpGatewayAuditLogs.upstreamId, resolved.upstream.id),
-            gte(mcpGatewayAuditLogs.createdAt, windowStartIso),
-          ),
-        )
-        .all().length;
+      const upRlKey = `momken:rl:upstream:${gateway.id}:${resolved.upstream.id}`;
+      const upRlRes = redis ? await redis.incrRateWindow(upRlKey, 60_000) : null;
 
-      if (upstreamRecentCount >= upRateLimit) {
+      let upstreamRateLimited = false;
+      if (upRlRes !== null) {
+        upstreamRateLimited = upRlRes.count > upRateLimit;
+      } else {
+        const upstreamRecentCount = (
+          await db
+            .select({ id: tables.mcpGatewayAuditLogs.id })
+            .from(tables.mcpGatewayAuditLogs)
+            .where(
+              and(
+                eq(tables.mcpGatewayAuditLogs.gatewayId, gateway.id),
+                eq(tables.mcpGatewayAuditLogs.upstreamId, resolved.upstream.id),
+                gte(tables.mcpGatewayAuditLogs.createdAt, windowStartIso),
+              ),
+            )
+        ).length;
+        upstreamRateLimited = upstreamRecentCount >= upRateLimit;
+      }
+
+      if (upstreamRateLimited) {
         const msg = `Upstream "${resolved.upstream.name}" rate limit exceeded (${upRateLimit} req/min)`;
-        this.writeGatewayAudit({
+        await this.writeGatewayAudit({
           traceId,
           gatewayId: gateway.id,
           userId: caller.userId,
@@ -2786,7 +2869,7 @@ export class McpGatewayService {
           : 0;
         if (openedMs > 0 && Date.now() - openedMs < 30_000) {
           const msg = `Circuit breaker open for "${resolved.upstream.name}" after ${resolved.upstream.consecutiveFailures} consecutive failures`;
-          this.writeGatewayAudit({
+          await this.writeGatewayAudit({
             traceId,
             gatewayId: gateway.id,
             userId: caller.userId,
@@ -2836,9 +2919,9 @@ export class McpGatewayService {
         );
 
         const redacted = redactInboundPayloadFirewall(rawResultPayload, fwConfig);
-        this.recordUpstreamSuccess(resolved.upstream);
+        await this.recordUpstreamSuccess(resolved.upstream);
 
-        this.writeGatewayAudit({
+        await this.writeGatewayAudit({
           traceId,
           gatewayId: gateway.id,
           userId: caller.userId,
@@ -2860,7 +2943,7 @@ export class McpGatewayService {
           firewallFlags: redacted.flags,
         });
 
-        recordAuditEvent({
+        await recordAuditEvent({
           userId: caller.userId,
           actorType: "mcp",
           action: "mcp.gateway.tool_called",
@@ -2884,8 +2967,8 @@ export class McpGatewayService {
         };
       } catch (err) {
         const msg = err instanceof Error ? err.message : "Upstream tool execution failed";
-        this.recordUpstreamFailure(resolved.upstream, msg);
-        this.writeGatewayAudit({
+        await this.recordUpstreamFailure(resolved.upstream, msg);
+        await this.writeGatewayAudit({
           traceId,
           gatewayId: gateway.id,
           userId: caller.userId,
@@ -2931,7 +3014,7 @@ export class McpGatewayService {
     };
   }
 
-  private recordUpstreamSuccess(upstream: typeof mcpGatewayUpstreams.$inferSelect) {
+  private async recordUpstreamSuccess(upstream: typeof mcpGatewayUpstreamsTable.$inferSelect) {
     if (
       upstream.consecutiveFailures === 0 &&
       upstream.circuitState === "closed" &&
@@ -2939,8 +3022,9 @@ export class McpGatewayService {
     ) {
       return;
     }
-    const { db } = getDatabase();
-    db.update(mcpGatewayUpstreams)
+    const { db, tables } = getAsyncDb();
+    await db
+      .update(tables.mcpGatewayUpstreams)
       .set({
         consecutiveFailures: 0,
         circuitState: "closed",
@@ -2949,17 +3033,17 @@ export class McpGatewayService {
         lastError: "",
         updatedAt: new Date().toISOString(),
       })
-      .where(eq(mcpGatewayUpstreams.id, upstream.id))
-      .run();
+      .where(eq(tables.mcpGatewayUpstreams.id, upstream.id));
   }
 
-  private recordUpstreamFailure(upstream: typeof mcpGatewayUpstreams.$inferSelect, errorMsg: string) {
-    const { db } = getDatabase();
+  private async recordUpstreamFailure(upstream: typeof mcpGatewayUpstreamsTable.$inferSelect, errorMsg: string) {
+    const { db, tables } = getAsyncDb();
     const now = new Date().toISOString();
     const nextFailures = (upstream.consecutiveFailures || 0) + 1;
     const threshold = Math.max(upstream.circuitBreakerThreshold || 5, 1);
     const openCircuit = nextFailures >= threshold;
-    db.update(mcpGatewayUpstreams)
+    await db
+      .update(tables.mcpGatewayUpstreams)
       .set({
         consecutiveFailures: nextFailures,
         circuitState: openCircuit ? "open" : upstream.circuitState,
@@ -2968,18 +3052,16 @@ export class McpGatewayService {
         lastError: errorMsg.slice(0, 400),
         updatedAt: now,
       })
-      .where(eq(mcpGatewayUpstreams.id, upstream.id))
-      .run();
+      .where(eq(tables.mcpGatewayUpstreams.id, upstream.id));
   }
 
   private async dispatchResourceRead(
-    upstream: typeof mcpGatewayUpstreams.$inferSelect,
+    upstream: typeof mcpGatewayUpstreamsTable.$inferSelect,
     rawUri: string,
     caller: ResolvedGatewayCaller,
   ): Promise<Record<string, unknown>> {
     if (upstream.transport === "builtin") {
-      const { sqlite } = getDatabase();
-      const ds = new SqliteMcpPlatformDataSource(sqlite);
+      const ds = new AsyncDrizzleMcpPlatformDataSource();
       const callerCtx: McpCallerContext = {
         tokenId: caller.keyId ?? `gw-${caller.userId}`,
         userId: caller.userId,
@@ -2989,7 +3071,7 @@ export class McpGatewayService {
         allowedHostIds: [],
         requireApproval: false,
       };
-      const enhancedPayload = readEnhancedResource(rawUri, callerCtx, ds);
+      const enhancedPayload = await readEnhancedResource(rawUri, callerCtx, ds);
       if (enhancedPayload) {
         return enhancedPayload;
       }
@@ -3008,7 +3090,7 @@ export class McpGatewayService {
   }
 
   private async dispatchToUpstream(
-    upstream: typeof mcpGatewayUpstreams.$inferSelect,
+    upstream: typeof mcpGatewayUpstreamsTable.$inferSelect,
     toolName: string,
     args: Record<string, unknown>,
     caller: ResolvedGatewayCaller,
@@ -3038,26 +3120,30 @@ export class McpGatewayService {
       if (!upstream.localServerId) {
         throw new Error("Local stdio MCP upstream has no local_server_id configured");
       }
-      const { db } = getDatabase();
-      const srv = db
-        .select()
-        .from(localMcpServers)
-        .where(
-          and(
-            eq(localMcpServers.id, upstream.localServerId),
-            eq(localMcpServers.ownerUserId, caller.userId),
-          ),
-        )
-        .get();
+      const { db, tables } = getAsyncDb();
+      const srv = firstRow(
+        await db
+          .select()
+          .from(tables.localMcpServers)
+          .where(
+            and(
+              eq(tables.localMcpServers.id, upstream.localServerId),
+              eq(tables.localMcpServers.ownerUserId, caller.userId),
+            ),
+          )
+          .limit(1),
+      );
       if (!srv || !srv.enabled) {
         throw new Error("Referenced local MCP server is missing or disabled");
       }
       if (srv.target === "device" && srv.hostId) {
-        const hostRow = db
-          .select({ id: hosts.id })
-          .from(hosts)
-          .where(and(eq(hosts.id, srv.hostId), eq(hosts.userId, caller.userId)))
-          .get();
+        const hostRow = firstRow(
+          await db
+            .select({ id: tables.hosts.id })
+            .from(tables.hosts)
+            .where(and(eq(tables.hosts.id, srv.hostId), eq(tables.hosts.userId, caller.userId)))
+            .limit(1),
+        );
         if (!hostRow) throw new Error("Local MCP host device not found");
         const { output } = await this.agents.runAgentTask(srv.hostId, caller.userId, "local_mcp_call", {
           command: srv.command,
@@ -3123,7 +3209,7 @@ export class McpGatewayService {
   }
 
   private async resolveUpstreamAuthHeaders(
-    upstream: typeof mcpGatewayUpstreams.$inferSelect,
+    upstream: typeof mcpGatewayUpstreamsTable.$inferSelect,
   ): Promise<Record<string, string>> {
     if (McpGatewayService.oauthTokenResolver && upstream.authType === "oauth2") {
       const dynamicHeaders = await McpGatewayService.oauthTokenResolver(upstream.id);
@@ -3135,7 +3221,7 @@ export class McpGatewayService {
   }
 
   private buildDecryptedAuthHeaders(
-    upstream: typeof mcpGatewayUpstreams.$inferSelect,
+    upstream: typeof mcpGatewayUpstreamsTable.$inferSelect,
   ): Record<string, string> {
     if (upstream.authType === "none" || !upstream.credentialsCiphertext) {
       return {};
@@ -3155,7 +3241,7 @@ export class McpGatewayService {
   }
 
   private async invokeRemoteHttpUpstream(
-    upstream: typeof mcpGatewayUpstreams.$inferSelect,
+    upstream: typeof mcpGatewayUpstreamsTable.$inferSelect,
     method: "tools/list" | "tools/call" | "resources/list" | "resources/read",
     params: Record<string, unknown>,
   ): Promise<unknown> {
@@ -3218,9 +3304,9 @@ export class McpGatewayService {
   }
 
   private buildGatewayToolCatalog(
-    gateway: typeof mcpGateways.$inferSelect,
-    upstreams: Array<typeof mcpGatewayUpstreams.$inferSelect>,
-    bindings: Array<typeof mcpGatewayBindings.$inferSelect>,
+    gateway: typeof mcpGatewaysTable.$inferSelect,
+    upstreams: Array<typeof mcpGatewayUpstreamsTable.$inferSelect>,
+    bindings: Array<typeof mcpGatewayBindingsTable.$inferSelect>,
     ignoreBuiltinToggle = false,
   ): ResolvedToolRoute[] {
     const bindingMap = new Map(bindings.map((b) => [b.upstreamId, b]));
@@ -3251,9 +3337,9 @@ export class McpGatewayService {
   }
 
   private buildGatewayResourceCatalog(
-    gateway: typeof mcpGateways.$inferSelect,
-    upstreams: Array<typeof mcpGatewayUpstreams.$inferSelect>,
-    bindings: Array<typeof mcpGatewayBindings.$inferSelect>,
+    gateway: typeof mcpGatewaysTable.$inferSelect,
+    upstreams: Array<typeof mcpGatewayUpstreamsTable.$inferSelect>,
+    bindings: Array<typeof mcpGatewayBindingsTable.$inferSelect>,
     ignoreBuiltinToggle = false,
   ): ResolvedResourceRoute[] {
     const bindingMap = new Map(bindings.map((b) => [b.upstreamId, b]));
@@ -3291,11 +3377,11 @@ export class McpGatewayService {
   }
 
   private resolveToolRoute(
-    gateway: typeof mcpGateways.$inferSelect,
-    upstreams: Array<typeof mcpGatewayUpstreams.$inferSelect>,
-    bindings: Array<typeof mcpGatewayBindings.$inferSelect>,
+    gateway: typeof mcpGatewaysTable.$inferSelect,
+    upstreams: Array<typeof mcpGatewayUpstreamsTable.$inferSelect>,
+    bindings: Array<typeof mcpGatewayBindingsTable.$inferSelect>,
     requestedName: string,
-    scopedUpstream?: typeof mcpGatewayUpstreams.$inferSelect,
+    scopedUpstream?: typeof mcpGatewayUpstreamsTable.$inferSelect,
   ): ResolvedToolRoute | null {
     const bindingMap = new Map(bindings.map((b) => [b.upstreamId, b]));
 
@@ -3358,11 +3444,11 @@ export class McpGatewayService {
   }
 
   private resolveResourceRoute(
-    gateway: typeof mcpGateways.$inferSelect,
-    upstreams: Array<typeof mcpGatewayUpstreams.$inferSelect>,
-    bindings: Array<typeof mcpGatewayBindings.$inferSelect>,
+    gateway: typeof mcpGatewaysTable.$inferSelect,
+    upstreams: Array<typeof mcpGatewayUpstreamsTable.$inferSelect>,
+    bindings: Array<typeof mcpGatewayBindingsTable.$inferSelect>,
     requestedUri: string,
-    scopedUpstream?: typeof mcpGatewayUpstreams.$inferSelect,
+    scopedUpstream?: typeof mcpGatewayUpstreamsTable.$inferSelect,
   ): ResolvedResourceRoute | null {
     const catalog = this.buildGatewayResourceCatalog(
       gateway,
@@ -3409,7 +3495,7 @@ export class McpGatewayService {
     return encryptSecret(getEncryptionKey(), JSON.stringify(next));
   }
 
-  private writeGatewayAudit(input: {
+  private async writeGatewayAudit(input: {
     traceId?: string;
     gatewayId: string;
     userId: string;
@@ -3431,35 +3517,33 @@ export class McpGatewayService {
     firewallFlags?: string[];
     errorMessage?: string;
   }) {
-    const { db } = getDatabase();
-    db.insert(mcpGatewayAuditLogs)
-      .values({
-        traceId: input.traceId || `tr_${crypto.randomBytes(6).toString("hex")}`,
-        gatewayId: input.gatewayId,
-        userId: input.userId,
-        keyId: input.keyId,
-        actorLabel: input.actorLabel,
-        method: input.method,
-        upstreamId: input.upstreamId ?? null,
-        upstreamName: input.upstreamName ?? "",
-        namespacedTool: input.namespacedTool ?? "",
-        upstreamTool: input.upstreamTool ?? "",
-        policyDecision: input.policyDecision,
-        verdict: input.verdict ?? (input.status === "success" ? "allowed" : "blocked_policy"),
-        matchedPolicyId: input.matchedPolicyId ?? null,
-        matchedPolicyName: input.matchedPolicyName ?? "",
-        status: input.status,
-        latencyMs: Math.max(0, Math.round(input.latencyMs)),
-        requestSha256: input.requestSha256 ?? "",
-        argsSummary: input.argsSummary ?? {},
-        firewallFlags: input.firewallFlags ?? [],
-        errorMessage: input.errorMessage ?? "",
-        createdAt: new Date().toISOString(),
-      })
-      .run();
+    const { db, tables } = getAsyncDb();
+    await db.insert(tables.mcpGatewayAuditLogs).values({
+      traceId: input.traceId || `tr_${crypto.randomBytes(6).toString("hex")}`,
+      gatewayId: input.gatewayId,
+      userId: input.userId,
+      keyId: input.keyId,
+      actorLabel: input.actorLabel,
+      method: input.method,
+      upstreamId: input.upstreamId ?? null,
+      upstreamName: input.upstreamName ?? "",
+      namespacedTool: input.namespacedTool ?? "",
+      upstreamTool: input.upstreamTool ?? "",
+      policyDecision: input.policyDecision,
+      verdict: input.verdict ?? (input.status === "success" ? "allowed" : "blocked_policy"),
+      matchedPolicyId: input.matchedPolicyId ?? null,
+      matchedPolicyName: input.matchedPolicyName ?? "",
+      status: input.status,
+      latencyMs: Math.max(0, Math.round(input.latencyMs)),
+      requestSha256: input.requestSha256 ?? "",
+      argsSummary: input.argsSummary ?? {},
+      firewallFlags: input.firewallFlags ?? [],
+      errorMessage: input.errorMessage ?? "",
+      createdAt: new Date().toISOString(),
+    });
   }
 
-  private toSafeGatewayDto(row: typeof mcpGateways.$inferSelect) {
+  private toSafeGatewayDto(row: typeof mcpGatewaysTable.$inferSelect) {
     const fw = normalizeFirewallConfig(row.firewallConfig);
     return {
       id: row.id,
@@ -3485,7 +3569,7 @@ export class McpGatewayService {
     };
   }
 
-  private toSafeUpstreamDto(row: typeof mcpGatewayUpstreams.$inferSelect) {
+  private toSafeUpstreamDto(row: typeof mcpGatewayUpstreamsTable.$inferSelect) {
     const tools = Array.isArray(row.discoveredTools) ? row.discoveredTools : [];
     const resources =
       row.transport === "builtin"
@@ -3533,7 +3617,7 @@ export class McpGatewayService {
     };
   }
 
-  private toSafeKeyDto(row: typeof mcpGatewayKeys.$inferSelect) {
+  private toSafeKeyDto(row: typeof mcpGatewayKeysTable.$inferSelect) {
     return {
       id: row.id,
       gateway_id: row.gatewayId,
@@ -3548,7 +3632,7 @@ export class McpGatewayService {
     };
   }
 
-  private toSafeAuditDto(row: typeof mcpGatewayAuditLogs.$inferSelect) {
+  private toSafeAuditDto(row: typeof mcpGatewayAuditLogsTable.$inferSelect) {
     return {
       id: row.id,
       trace_id: row.traceId,

@@ -107,6 +107,22 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     fetch("/api/v1/auth/me", { cache: "no-store" })
       .then(async (response) => {
         if (!response.ok) {
+          try {
+            const setupRes = await fetch("/api/v1/auth/setup/status", {
+              cache: "no-store",
+            });
+            if (setupRes.ok) {
+              const status = (await setupRes.json()) as {
+                setup_required?: boolean;
+              };
+              if (status?.setup_required === true) {
+                window.location.replace("/setup");
+                return;
+              }
+            }
+          } catch {
+            // Fall through to login redirect
+          }
           window.location.replace(
             "/login?next=" +
               encodeURIComponent(window.location.pathname + window.location.search),

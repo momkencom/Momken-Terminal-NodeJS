@@ -102,11 +102,13 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { useAppConfig } from "@/components/app-config-provider";
 import { useLocale } from "@/lib/preferences";
 import { shouldShowSunIcon, useHydrated } from "@/lib/theme-hydration";
 
 export default function DesignSystemPage() {
   const { locale, isRTL, toggleLocale, density, setDensity } = useLocale();
+  const appConfig = useAppConfig();
   const ar = locale === "ar";
   const [showDetails, setShowDetails] = useState(false);
   const { resolvedTheme, setTheme } = useTheme();
@@ -158,7 +160,7 @@ export default function DesignSystemPage() {
         <header className="flex flex-col gap-4 border-b border-border pb-6 sm:flex-row sm:items-end sm:justify-between">
           <div className="space-y-3">
             <div className="flex flex-wrap items-center gap-2">
-              <Badge variant="secondary">Momken Terminal</Badge>
+              <Badge variant="secondary">{appConfig.name}</Badge>
               <Badge variant="outline">Cloud Modern</Badge>
               <Badge variant="outline">Tailwind v4</Badge>
               <Badge variant="outline">{ar ? "عربي RTL" : "English LTR"}</Badge>
@@ -714,7 +716,7 @@ export default function DesignSystemPage() {
         </section>
 
         <footer className="flex flex-wrap items-center justify-between gap-2 border-t pt-5 text-xs text-muted-foreground">
-          <span>Momken Terminal · Cloud Modern</span>
+          <span>{appConfig.name} · Cloud Modern</span>
           <span>
             {ar ? "دعم عربي RTL وإنجليزي LTR" : "Arabic RTL & English LTR ready"}
           </span>

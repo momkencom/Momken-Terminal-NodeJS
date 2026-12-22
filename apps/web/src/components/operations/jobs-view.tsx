@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   BellRing,
   Bookmark,
@@ -219,16 +219,67 @@ export function JobsView() {
     }
   }, [hostID]);
 
+  const [sseConnected, setSseConnected] = useState(false);
+  const [scheduleSyncNonce, setScheduleSyncNonce] = useState(0);
+  const refreshRef = useRef(refresh);
+  const sseRefreshTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    refreshRef.current = refresh;
+  }, [refresh]);
+
   useEffect(() => {
     void Promise.resolve().then(refresh);
   }, [refresh]);
 
   useEffect(() => {
+    if (typeof EventSource === "undefined") return;
+    const source = new EventSource("/api/v1/events/stream", {
+      withCredentials: true,
+    });
+
+    const scheduleRefresh = (bumpSchedules = false) => {
+      if (bumpSchedules) {
+        setScheduleSyncNonce((n) => n + 1);
+      }
+      if (sseRefreshTimerRef.current !== null) return;
+      sseRefreshTimerRef.current = window.setTimeout(() => {
+        sseRefreshTimerRef.current = null;
+        void refreshRef.current();
+      }, 200);
+    };
+
+    const onConnected = () => setSseConnected(true);
+    const onJobUpdated = () => scheduleRefresh(true);
+    const onAlertUpdated = () => scheduleRefresh(false);
+    const onError = () => setSseConnected(false);
+
+    source.addEventListener("connected", onConnected);
+    source.addEventListener("job.updated", onJobUpdated);
+    source.addEventListener("alert.updated", onAlertUpdated);
+    source.addEventListener("error", onError);
+
+    return () => {
+      source.removeEventListener("connected", onConnected);
+      source.removeEventListener("job.updated", onJobUpdated);
+      source.removeEventListener("alert.updated", onAlertUpdated);
+      source.removeEventListener("error", onError);
+      source.close();
+      setSseConnected(false);
+      if (sseRefreshTimerRef.current !== null) {
+        window.clearTimeout(sseRefreshTimerRef.current);
+        sseRefreshTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
     const hasRunning = jobs.some((j) => j.status === "running" || j.status === "stopping");
     if (!hasRunning) return;
-    const timer = window.setInterval(() => void refresh(), 3000);
+    const intervalMs = sseConnected ? 15_000 : 3_000;
+    const timer = window.setInterval(() => void refresh(), intervalMs);
     return () => window.clearInterval(timer);
-  }, [jobs, refresh]);
+  }, [jobs, refresh, sseConnected]);
 
   function openNewTemplateDialog(prefillCommand = "") {
     setEditingTemplate(null);
@@ -432,7 +483,7 @@ export function JobsView() {
       ) : (
         <div className="grid gap-4 lg:grid-cols-12">
           <div className="space-y-4 lg:col-span-7">
-            <Card className="shadow-none">
+            <Card className="rounded-2xl border-border bg-card shadow-none">
               <CardHeader className="gap-2 sm:flex-row sm:items-start sm:justify-between">
                 <div className="space-y-1">
                   <CardTitle className="flex items-center gap-2 text-base">
@@ -449,7 +500,7 @@ export function JobsView() {
                   <button
                     type="button"
                     onClick={() => setMultiMode(false)}
-                    className={`rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors ${
+                    className={`min-h-9 rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors sm:min-h-7 ${
                       !multiMode
                         ? "bg-background text-foreground shadow-xs"
                         : "text-muted-foreground hover:text-foreground"
@@ -465,7 +516,7 @@ export function JobsView() {
                         setTargetHostIds([hostID]);
                       }
                     }}
-                    className={`rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors ${
+                    className={`min-h-9 rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors sm:min-h-7 ${
                       multiMode
                         ? "bg-background text-foreground shadow-xs"
                         : "text-muted-foreground hover:text-foreground"
@@ -724,7 +775,7 @@ export function JobsView() {
               </CardContent>
             </Card>
 
-            <Card className="shadow-none">
+            <Card className="rounded-2xl border-border bg-card shadow-none">
               <CardHeader className="gap-2 border-b border-border pb-3 sm:flex-row sm:items-center sm:justify-between">
                 <div>
                   <CardTitle className="text-base">
@@ -798,7 +849,7 @@ export function JobsView() {
                             <span
                               className={`text-xs font-medium ${
                                 job.status === "finished"
-                                  ? "text-emerald-700 dark:text-emerald-400"
+                                  ? "text-[#10a37f]"
                                   : job.status === "failed"
                                     ? "text-destructive"
                                     : "text-muted-foreground"
@@ -837,7 +888,7 @@ export function JobsView() {
           </div>
 
           <div className="space-y-4 lg:col-span-5">
-            <Card className="shadow-none">
+            <Card className="rounded-2xl border-border bg-card shadow-none">
               <CardHeader className="gap-2 border-b border-border pb-3">
                 <div className="flex items-center justify-between gap-2">
                   <div>
@@ -875,9 +926,9 @@ export function JobsView() {
                         <button
                           type="button"
                           onClick={() => setTemplateTagFilter("all")}
-                          className={`rounded border px-1.5 py-0.5 text-[11px] ${
+                          className={`rounded border px-2 py-0.5 text-[11px] transition-colors ${
                             templateTagFilter === "all"
-                              ? "border-primary bg-primary text-primary-foreground"
+                              ? "border-foreground bg-foreground text-background"
                               : "border-border text-muted-foreground hover:text-foreground"
                           }`}
                         >
@@ -890,9 +941,9 @@ export function JobsView() {
                             onClick={() =>
                               setTemplateTagFilter(templateTagFilter === tag ? "all" : tag)
                             }
-                            className={`rounded border px-1.5 py-0.5 font-mono text-[11px] ${
+                            className={`rounded border px-2 py-0.5 font-mono text-[11px] transition-colors ${
                               templateTagFilter === tag
-                                ? "border-primary bg-primary text-primary-foreground"
+                                ? "border-foreground bg-foreground text-background"
                                 : "border-border text-muted-foreground hover:text-foreground"
                             }`}
                           >
@@ -984,7 +1035,7 @@ export function JobsView() {
               </CardContent>
             </Card>
 
-            <Card className="shadow-none">
+            <Card className="rounded-2xl border-border bg-card shadow-none">
               <CardHeader className="border-b border-border pb-3">
                 <CardTitle className="flex items-center gap-2 text-base">
                   <BellRing className="size-4 text-muted-foreground" />
@@ -1016,7 +1067,7 @@ export function JobsView() {
                           className={
                             alert.status === "active"
                               ? "font-medium text-amber-700 dark:text-amber-400"
-                              : "text-emerald-700 dark:text-emerald-400"
+                              : "font-medium text-[#10a37f]"
                           }
                         >
                           {alert.status}
@@ -1035,10 +1086,15 @@ export function JobsView() {
         </div>
       )}
 
-      <JobSchedulesSection locale={locale} hosts={hosts} templates={templates} />
+      <JobSchedulesSection
+        locale={locale}
+        hosts={hosts}
+        templates={templates}
+        liveSyncNonce={scheduleSyncNonce}
+      />
 
       <Dialog open={templateDialogOpen} onOpenChange={setTemplateDialogOpen}>
-        <DialogContent dir={ar ? "rtl" : "ltr"} className="sm:max-w-lg">
+        <DialogContent dir={ar ? "rtl" : "ltr"} className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>
               {editingTemplate

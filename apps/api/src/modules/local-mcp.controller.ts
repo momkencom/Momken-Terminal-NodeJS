@@ -14,13 +14,8 @@ import {
   UseGuards,
 } from "@nestjs/common";
 import { and, asc, eq } from "drizzle-orm";
-import { getDatabase } from "../db";
-import {
-  hosts,
-  localMcpServerRuntime,
-  localMcpServers,
-  localMcpServerTools,
-} from "../db/schema";
+import { firstRow, getAsyncDb } from "../db";
+import { readAppConfig } from "../common/app-config";
 import { CurrentUser, SessionAuthGuard, type AuthenticatedUser } from "../common/auth.guard";
 import { decryptSecret, encryptSecret, getEncryptionKey } from "../common/secretbox";
 import { isAgentOnline, recordAuditEvent } from "../terminal-engine/host-loader";
@@ -85,7 +80,7 @@ export async function runLocalStdioMcpRpc(
       jsonrpc: "2.0",
       id: 1,
       method: "initialize",
-      params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "momken-terminal", version: "0.3.0" } },
+      params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: readAppConfig().slug, version: "0.3.0" } },
     });
     const callReq = JSON.stringify({
       jsonrpc: "2.0",
@@ -103,30 +98,32 @@ export class LocalMcpController {
   private agents = new AgentsService();
 
   @Get()
-  listServers(@CurrentUser() user: AuthenticatedUser) {
-    const { db } = getDatabase();
-    const rows = db
+  async listServers(@CurrentUser() user: AuthenticatedUser) {
+    const { db, tables } = getAsyncDb();
+    const rows = await db
       .select({
-        id: localMcpServers.id,
-        name: localMcpServers.name,
-        description: localMcpServers.description,
-        target: localMcpServers.target,
-        host_id: localMcpServers.hostId,
-        command: localMcpServers.command,
-        working_directory: localMcpServers.workingDirectory,
-        enabled: localMcpServers.enabled,
-        approval_required: localMcpServers.approvalRequired,
-        created_at: localMcpServers.createdAt,
-        updated_at: localMcpServers.updatedAt,
-        state: localMcpServerRuntime.state,
-        last_seen_at: localMcpServerRuntime.lastSeenAt,
-        last_error: localMcpServerRuntime.lastError,
+        id: tables.localMcpServers.id,
+        name: tables.localMcpServers.name,
+        description: tables.localMcpServers.description,
+        target: tables.localMcpServers.target,
+        host_id: tables.localMcpServers.hostId,
+        command: tables.localMcpServers.command,
+        working_directory: tables.localMcpServers.workingDirectory,
+        enabled: tables.localMcpServers.enabled,
+        approval_required: tables.localMcpServers.approvalRequired,
+        created_at: tables.localMcpServers.createdAt,
+        updated_at: tables.localMcpServers.updatedAt,
+        state: tables.localMcpServerRuntime.state,
+        last_seen_at: tables.localMcpServerRuntime.lastSeenAt,
+        last_error: tables.localMcpServerRuntime.lastError,
       })
-      .from(localMcpServers)
-      .leftJoin(localMcpServerRuntime, eq(localMcpServerRuntime.serverId, localMcpServers.id))
-      .where(eq(localMcpServers.ownerUserId, user.id))
-      .orderBy(asc(localMcpServers.name))
-      .all();
+      .from(tables.localMcpServers)
+      .leftJoin(
+        tables.localMcpServerRuntime,
+        eq(tables.localMcpServerRuntime.serverId, tables.localMcpServers.id),
+      )
+      .where(eq(tables.localMcpServers.ownerUserId, user.id))
+      .orderBy(asc(tables.localMcpServers.name));
 
     return rows.map((r) => ({
       id: r.id,
@@ -147,7 +144,7 @@ export class LocalMcpController {
   }
 
   @Post()
-  createServer(
+  async createServer(
     @Body() body: Record<string, unknown>,
     @CurrentUser() user: AuthenticatedUser,
   ) {
@@ -167,22 +164,25 @@ export class LocalMcpController {
     if (!name || name.length > 80) throw new BadRequestException("Server name must be 1-80 characters");
     if (!command || command.length > 256) throw new BadRequestException("Command executable is required");
 
-    const { db } = getDatabase();
+    const { db, tables } = getAsyncDb();
     if (target === "device") {
       if (!hostId) throw new BadRequestException("host_id is required for device-target local MCP server");
-      const host = db
-        .select({ id: hosts.id })
-        .from(hosts)
-        .where(and(eq(hosts.id, hostId), eq(hosts.userId, user.id)))
-        .get();
+      const host = firstRow(
+        await db
+          .select({ id: tables.hosts.id })
+          .from(tables.hosts)
+          .where(and(eq(tables.hosts.id, hostId), eq(tables.hosts.userId, user.id)))
+          .limit(1),
+      );
       if (!host) throw new BadRequestException("Selected device not found");
     }
 
     const encKey = getEncryptionKey();
     const id = crypto.randomUUID();
     const now = new Date().toISOString();
-    db.insert(localMcpServers)
-      .values({
+
+    await db.transaction(async (tx) => {
+      await tx.insert(tables.localMcpServers).values({
         id,
         ownerUserId: user.id,
         name,
@@ -197,19 +197,17 @@ export class LocalMcpController {
         approvalRequired,
         createdAt: now,
         updatedAt: now,
-      })
-      .run();
+      });
 
-    db.insert(localMcpServerRuntime)
-      .values({
+      await tx.insert(tables.localMcpServerRuntime).values({
         serverId: id,
         ownerUserId: user.id,
         state: "stopped",
         updatedAt: now,
-      })
-      .run();
+      });
+    });
 
-    recordAuditEvent({
+    await recordAuditEvent({
       userId: user.id,
       action: "local_mcp.server.created",
       resourceType: "local_mcp_server",
@@ -235,81 +233,84 @@ export class LocalMcpController {
 
   @Delete(":id")
   @HttpCode(200)
-  deleteServer(@Param("id") id: string, @CurrentUser() user: AuthenticatedUser) {
-    const { db } = getDatabase();
-    const res = db
-      .delete(localMcpServers)
-      .where(and(eq(localMcpServers.id, id), eq(localMcpServers.ownerUserId, user.id)))
-      .run();
-    if (res.changes === 0) throw new NotFoundException("Local MCP server not found");
+  async deleteServer(@Param("id") id: string, @CurrentUser() user: AuthenticatedUser) {
+    const { db, tables } = getAsyncDb();
+    const deleted = await db
+      .delete(tables.localMcpServers)
+      .where(and(eq(tables.localMcpServers.id, id), eq(tables.localMcpServers.ownerUserId, user.id)))
+      .returning({ id: tables.localMcpServers.id });
+    if (deleted.length === 0) throw new NotFoundException("Local MCP server not found");
     return { status: "deleted" };
   }
 
   @Post(":id/enable")
   @HttpCode(200)
-  enableServer(@Param("id") id: string, @CurrentUser() user: AuthenticatedUser) {
-    const { db } = getDatabase();
+  async enableServer(@Param("id") id: string, @CurrentUser() user: AuthenticatedUser) {
+    const { db, tables } = getAsyncDb();
     const now = new Date().toISOString();
-    const res = db
-      .update(localMcpServers)
+    const updated = await db
+      .update(tables.localMcpServers)
       .set({ enabled: true, updatedAt: now })
-      .where(and(eq(localMcpServers.id, id), eq(localMcpServers.ownerUserId, user.id)))
-      .run();
-    if (res.changes === 0) throw new NotFoundException("Local MCP server not found");
+      .where(and(eq(tables.localMcpServers.id, id), eq(tables.localMcpServers.ownerUserId, user.id)))
+      .returning({ id: tables.localMcpServers.id });
+    if (updated.length === 0) throw new NotFoundException("Local MCP server not found");
     return { id, enabled: true };
   }
 
   @Post(":id/disable")
   @HttpCode(200)
-  disableServer(@Param("id") id: string, @CurrentUser() user: AuthenticatedUser) {
-    const { db } = getDatabase();
+  async disableServer(@Param("id") id: string, @CurrentUser() user: AuthenticatedUser) {
+    const { db, tables } = getAsyncDb();
     const now = new Date().toISOString();
-    const res = db
-      .update(localMcpServers)
+    const updated = await db
+      .update(tables.localMcpServers)
       .set({ enabled: false, updatedAt: now })
-      .where(and(eq(localMcpServers.id, id), eq(localMcpServers.ownerUserId, user.id)))
-      .run();
-    if (res.changes === 0) throw new NotFoundException("Local MCP server not found");
-    db.update(localMcpServerRuntime)
+      .where(and(eq(tables.localMcpServers.id, id), eq(tables.localMcpServers.ownerUserId, user.id)))
+      .returning({ id: tables.localMcpServers.id });
+    if (updated.length === 0) throw new NotFoundException("Local MCP server not found");
+    await db
+      .update(tables.localMcpServerRuntime)
       .set({ state: "stopped", updatedAt: now })
-      .where(eq(localMcpServerRuntime.serverId, id))
-      .run();
+      .where(eq(tables.localMcpServerRuntime.serverId, id));
     return { id, enabled: false };
   }
 
   @Get(":id/tools")
-  listTools(@Param("id") id: string, @CurrentUser() user: AuthenticatedUser) {
-    const { db } = getDatabase();
-    const server = db
-      .select({ id: localMcpServers.id })
-      .from(localMcpServers)
-      .where(and(eq(localMcpServers.id, id), eq(localMcpServers.ownerUserId, user.id)))
-      .get();
+  async listTools(@Param("id") id: string, @CurrentUser() user: AuthenticatedUser) {
+    const { db, tables } = getAsyncDb();
+    const server = firstRow(
+      await db
+        .select({ id: tables.localMcpServers.id })
+        .from(tables.localMcpServers)
+        .where(and(eq(tables.localMcpServers.id, id), eq(tables.localMcpServers.ownerUserId, user.id)))
+        .limit(1),
+    );
     if (!server) throw new NotFoundException("Local MCP server not found");
 
     return db
       .select({
-        name: localMcpServerTools.toolName,
-        description: localMcpServerTools.toolDescription,
-        input_schema: localMcpServerTools.inputSchema,
-        enabled: localMcpServerTools.enabled,
-        discovered_at: localMcpServerTools.discoveredAt,
+        name: tables.localMcpServerTools.toolName,
+        description: tables.localMcpServerTools.toolDescription,
+        input_schema: tables.localMcpServerTools.inputSchema,
+        enabled: tables.localMcpServerTools.enabled,
+        discovered_at: tables.localMcpServerTools.discoveredAt,
       })
-      .from(localMcpServerTools)
-      .where(eq(localMcpServerTools.serverId, id))
-      .orderBy(asc(localMcpServerTools.toolName))
-      .all();
+      .from(tables.localMcpServerTools)
+      .where(eq(tables.localMcpServerTools.serverId, id))
+      .orderBy(asc(tables.localMcpServerTools.toolName));
   }
 
   @Post(":id/refresh")
   @HttpCode(200)
   async refreshTools(@Param("id") id: string, @CurrentUser() user: AuthenticatedUser) {
-    const { db, sqlite } = getDatabase();
-    const srv = db
-      .select()
-      .from(localMcpServers)
-      .where(and(eq(localMcpServers.id, id), eq(localMcpServers.ownerUserId, user.id)))
-      .get();
+    const { db, tables } = getAsyncDb();
+    const srv = firstRow(
+      await db
+        .select()
+        .from(tables.localMcpServers)
+        .where(and(eq(tables.localMcpServers.id, id), eq(tables.localMcpServers.ownerUserId, user.id)))
+        .limit(1),
+    );
     if (!srv) throw new NotFoundException("Local MCP server not found");
     if (!srv.enabled) throw new BadRequestException("Local MCP server is disabled");
 
@@ -318,7 +319,9 @@ export class LocalMcpController {
 
     if (srv.target === "device") {
       if (!srv.hostId) throw new BadRequestException("Device host_id missing");
-      const host = db.select().from(hosts).where(eq(hosts.id, srv.hostId)).get();
+      const host = firstRow(
+        await db.select().from(tables.hosts).where(eq(tables.hosts.id, srv.hostId)).limit(1),
+      );
       if (!host || !isAgentOnline(host.agentLastSeenAt)) {
         throw new BadRequestException("Local MCP device Agent is offline or not enrolled");
       }
@@ -334,78 +337,85 @@ export class LocalMcpController {
       const encKey = getEncryptionKey();
       const args = JSON.parse(decryptSecret(encKey, srv.argsCiphertext)) as string[];
       const envVars = JSON.parse(decryptSecret(encKey, srv.environmentCiphertext)) as Record<string, string>;
-      const result = (await runLocalStdioMcpRpc(
-        srv.command,
-        args,
-        srv.workingDirectory,
-        envVars,
-        "tools/list",
-      ).catch((err) => {
-        db.update(localMcpServerRuntime)
-          .set({ state: "error", lastError: String(err?.message ?? err), updatedAt: now })
-          .where(eq(localMcpServerRuntime.serverId, id))
-          .run();
+      try {
+        const result = (await runLocalStdioMcpRpc(
+          srv.command,
+          args,
+          srv.workingDirectory,
+          envVars,
+          "tools/list",
+        )) as { tools?: typeof tools };
+        tools = result?.tools ?? [];
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        await db
+          .update(tables.localMcpServerRuntime)
+          .set({ state: "error", lastError: msg, updatedAt: now })
+          .where(eq(tables.localMcpServerRuntime.serverId, id));
         throw new BadRequestException(err instanceof Error ? err.message : "Could not discover local MCP tools");
-      })) as { tools?: typeof tools };
-      tools = result?.tools ?? [];
+      }
     }
 
     if (tools.length > 100) {
       throw new BadRequestException("Local MCP server exposed more than 100 tools");
     }
 
-    sqlite.transaction(() => {
-      const existingRows = db
+    await db.transaction(async (tx) => {
+      const existingRows = await tx
         .select()
-        .from(localMcpServerTools)
-        .where(eq(localMcpServerTools.serverId, id))
-        .all();
+        .from(tables.localMcpServerTools)
+        .where(eq(tables.localMcpServerTools.serverId, id));
       const enabledByName = new Map(existingRows.map((r) => [r.toolName, r.enabled]));
-      db.delete(localMcpServerTools).where(eq(localMcpServerTools.serverId, id)).run();
+      await tx.delete(tables.localMcpServerTools).where(eq(tables.localMcpServerTools.serverId, id));
       for (const tool of tools) {
-        db.insert(localMcpServerTools)
-          .values({
-            id: crypto.randomUUID(),
-            serverId: id,
-            toolName: tool.name,
-            toolDescription: tool.description ?? "",
-            inputSchema: tool.inputSchema ?? {},
-            enabled: enabledByName.get(tool.name) ?? false,
-            discoveredAt: now,
-          })
-          .run();
+        await tx.insert(tables.localMcpServerTools).values({
+          id: crypto.randomUUID(),
+          serverId: id,
+          toolName: tool.name,
+          toolDescription: tool.description ?? "",
+          inputSchema: tool.inputSchema ?? {},
+          enabled: enabledByName.get(tool.name) ?? false,
+          discoveredAt: now,
+        });
       }
-      db.update(localMcpServerRuntime)
+      await tx
+        .update(tables.localMcpServerRuntime)
         .set({ state: "online", lastSeenAt: now, lastError: "", updatedAt: now })
-        .where(eq(localMcpServerRuntime.serverId, id))
-        .run();
-    })();
+        .where(eq(tables.localMcpServerRuntime.serverId, id));
+    });
 
     return { server_id: id, discovered_count: tools.length, tools_require_owner_allowlist: true };
   }
 
   @Put(":id/tools/:toolName")
-  setToolEnabled(
+  async setToolEnabled(
     @Param("id") id: string,
     @Param("toolName") toolName: string,
     @Body() body: Record<string, unknown>,
     @CurrentUser() user: AuthenticatedUser,
   ) {
-    const { db } = getDatabase();
-    const srv = db
-      .select({ id: localMcpServers.id })
-      .from(localMcpServers)
-      .where(and(eq(localMcpServers.id, id), eq(localMcpServers.ownerUserId, user.id)))
-      .get();
+    const { db, tables } = getAsyncDb();
+    const srv = firstRow(
+      await db
+        .select({ id: tables.localMcpServers.id })
+        .from(tables.localMcpServers)
+        .where(and(eq(tables.localMcpServers.id, id), eq(tables.localMcpServers.ownerUserId, user.id)))
+        .limit(1),
+    );
     if (!srv) throw new NotFoundException("Local MCP server not found");
 
     const enabled = Boolean(body?.enabled);
-    const res = db
-      .update(localMcpServerTools)
+    const updated = await db
+      .update(tables.localMcpServerTools)
       .set({ enabled })
-      .where(and(eq(localMcpServerTools.serverId, id), eq(localMcpServerTools.toolName, toolName)))
-      .run();
-    if (res.changes === 0) throw new NotFoundException("Local MCP tool not found");
+      .where(
+        and(
+          eq(tables.localMcpServerTools.serverId, id),
+          eq(tables.localMcpServerTools.toolName, toolName),
+        ),
+      )
+      .returning({ id: tables.localMcpServerTools.id });
+    if (updated.length === 0) throw new NotFoundException("Local MCP tool not found");
     return { ok: true, tool_name: toolName, enabled };
   }
 }

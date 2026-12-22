@@ -1,6 +1,7 @@
-import { getDatabase } from "../db";
-import { auditEvents, hosts } from "../db/schema";
 import { eq } from "drizzle-orm";
+import { firstRow, getAsyncDb } from "../db";
+import { classifyAuditAction, classifyAuditStatus } from "../modules/audit-classifier";
+import { emitAuditLoggedEvent } from "../modules/live-events.service";
 
 export type RuntimeHostConfig = {
   id: string;
@@ -18,23 +19,25 @@ export type RuntimeHostConfig = {
   tags?: string[];
 };
 
-export function recordAuditEvent(
-  inputOrUserId: string | {
-    userId: string;
-    action: string;
-    resourceType: string;
-    resourceId?: string | null;
-    metadata?: Record<string, unknown> | null;
-    actorType?: string;
-  },
+export async function recordAuditEvent(
+  inputOrUserId:
+    | string
+    | {
+        userId: string;
+        action: string;
+        resourceType: string;
+        resourceId?: string | null;
+        metadata?: Record<string, unknown> | null;
+        actorType?: string;
+      },
   actionArg?: string,
   resourceTypeArg?: string,
   resourceIdArg?: string | null,
   metadataArg?: Record<string, unknown> | null,
   actorTypeArg = "user",
-): void {
+): Promise<void> {
   try {
-    const { db } = getDatabase();
+    const { db, tables } = getAsyncDb();
     let userId: string;
     let action: string;
     let resourceType: string;
@@ -58,36 +61,76 @@ export function recordAuditEvent(
       actorType = actorTypeArg;
     }
 
-    db.insert(auditEvents)
-      .values({
-        userId,
-        actorType,
-        action,
-        resourceType,
-        resourceId,
-        metadata: metadata ? (metadata as any) : undefined,
-        createdAt: new Date().toISOString(),
-      })
-      .run();
+    const createdAt = new Date().toISOString();
+    await db.insert(tables.auditEvents).values({
+      userId,
+      actorType,
+      action,
+      resourceType,
+      resourceId,
+      metadata: metadata ? (metadata as Record<string, unknown>) : undefined,
+      createdAt,
+    });
+
+    emitAuditLoggedEvent(userId, {
+      source: "audit",
+      category: classifyAuditAction(action, resourceType),
+      action: action.slice(0, 120),
+      status: classifyAuditStatus(action, metadata ?? {}),
+      actor: actorType || "user",
+      resourceType,
+      resourceId,
+      createdAt,
+    });
   } catch (err) {
     console.error("Failed to record audit event:", err);
   }
 }
 
-export function isAgentOnline(host: { agentOnline?: boolean; agentLastSeenAt?: string | null; agent_online?: boolean; agent_last_seen_at?: string | null } | string | null | undefined): boolean {
+export const AGENT_ONLINE_WINDOW_MS = 120_000;
+
+export function isAgentOnline(
+  host:
+    | {
+        agentOnline?: boolean;
+        agentLastSeenAt?: string | null;
+        agent_online?: boolean;
+        agent_last_seen_at?: string | null;
+      }
+    | string
+    | null
+    | undefined,
+  nowMs = Date.now(),
+): boolean {
   if (!host) return false;
-  if (typeof host === "string") return true;
+  if (typeof host === "string") {
+    const lastSeen = Date.parse(host);
+    return (
+      Number.isFinite(lastSeen) &&
+      nowMs - lastSeen >= -30_000 &&
+      nowMs - lastSeen < AGENT_ONLINE_WINDOW_MS
+    );
+  }
   const online = host.agentOnline ?? host.agent_online;
+  if (online === true) return true;
   const lastSeenAt = host.agentLastSeenAt ?? host.agent_last_seen_at;
-  if (online) return true;
   if (!lastSeenAt) return false;
-  const lastSeen = new Date(lastSeenAt).getTime();
-  return Date.now() - lastSeen < 120_000;
+  const lastSeen = Date.parse(lastSeenAt);
+  return (
+    Number.isFinite(lastSeen) &&
+    nowMs - lastSeen >= -30_000 &&
+    nowMs - lastSeen < AGENT_ONLINE_WINDOW_MS
+  );
 }
 
-export function loadOwnedHostConfig(userId: string, hostId: string): RuntimeHostConfig {
-  const { db } = getDatabase();
-  const host = db.select().from(hosts).where(eq(hosts.id, hostId)).get();
+export async function loadOwnedHostConfig(
+  userId: string,
+  hostId: string,
+): Promise<RuntimeHostConfig> {
+  const { db, tables } = getAsyncDb();
+  const host = firstRow(
+    await db.select().from(tables.hosts).where(eq(tables.hosts.id, hostId)).limit(1),
+  );
   if (!host || host.userId !== userId) {
     throw new Error("Host not found or access denied");
   }

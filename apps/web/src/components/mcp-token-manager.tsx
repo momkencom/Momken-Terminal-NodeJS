@@ -30,6 +30,7 @@ import {
   FieldSet,
   FieldLegend,
 } from "@/components/ui/field";
+import { useAppConfig } from "@/components/app-config-provider";
 import { ConfirmActionDialog } from "@/components/confirm-action-dialog";
 
 type Token = {
@@ -62,6 +63,7 @@ type Approval = {
 };
 
 export function MCPTokenManager({ locale }: { locale: "ar" | "en" }) {
+  const appConfig = useAppConfig();
   const ar = locale === "ar";
   const endpoint =
     typeof window === "undefined" ? "/mcp" : `${window.location.origin}/mcp`;
@@ -87,17 +89,17 @@ export function MCPTokenManager({ locale }: { locale: "ar" | "en" }) {
     name: ar ? "اسم الاتصال" : "Connection name",
     create: ar ? "إنشاء رمز" : "Create token",
     read: ar ? "قراءة وتشخيص" : "Read & diagnostics",
-    write: ar ? "تعديل الملفات" : "Write files",
-    exec: ar ? "تنفيذ أوامر SSH" : "Run SSH commands",
+    write: ar ? "صلاحيات الكتابة المحدودة" : "Bounded write operations",
+    exec: ar ? "تنفيذ أوامر Agent" : "Run Agent commands",
     readHint: ar
-      ? "عرض الخوادم والملفات ونتائج التشخيص"
-      : "List devices, browse and read files, run diagnostics",
+      ? "عرض الأجهزة ونتائج التشخيص والمقاييس"
+      : "List devices, inspect diagnostics, and read fleet state",
     writeHint: ar
-      ? "يتضمن القراءة، ويتيح تعديل الملفات مع نسخ احتياطية"
-      : "Includes read access; writes version-checked files with backups",
+      ? "يتضمن القراءة، ويتيح تحديث الإعدادات والموارد المعتمدة"
+      : "Includes read access; allows approved configuration updates",
     execHint: ar
-      ? "صلاحية عالية: تسمح بتنفيذ أوامر على الخادم البعيد"
-      : "High privilege: allows commands to run on remote devices",
+      ? "صلاحية عالية: تسمح بتنفيذ مهام وأوامر على الخادم البعيد"
+      : "High privilege: allows bounded commands and jobs on remote devices",
     endpoint: ar ? "عنوان MCP" : "MCP endpoint",
     copy: ar ? "نسخ" : "Copy",
     created: ar
@@ -111,8 +113,8 @@ export function MCPTokenManager({ locale }: { locale: "ar" | "en" }) {
     never: ar ? "لم يستخدم بعد" : "Never used",
     empty: ar ? "لم تنشئ رموزاً بعد." : "No tokens created yet.",
     security: ar
-      ? "يُمنح الوكيل القراءة والكتابة والتنفيذ والجلسات التفاعلية دون قيود أو موافقات لكل عملية. يمكنك إلغاء الرمز في أي وقت."
-      : "Agents receive read, write, unrestricted command execution and persistent shells without per-action approvals. Revoke the token at any time.",
+      ? "يُمنح الوكيل القراءة والكتابة والتنفيذ ضمن الأجهزة المحددة دون موافقات متكررة. يمكنك إلغاء الرمز في أي وقت."
+      : "Agents receive read, write, and bounded command execution on selected devices without per-action approvals. Revoke the token at any time.",
     commands: ar ? "الأوامر المسموح بها" : "Allowed commands",
     commandHint: ar
       ? "أدخل أمراً كاملاً في كل سطر. يجب أن يطابق الأمر المطلوب حرفياً؛ لا يُسمح بإضافة معاملات أو أوامر أخرى."
@@ -337,11 +339,11 @@ export function MCPTokenManager({ locale }: { locale: "ar" | "en" }) {
   }
 
   const issuer = typeof window === "undefined" ? "" : window.location.origin;
-  const codexCommand = `codex mcp add momken-terminal --url ${endpoint}`;
-  const claudeCommand = `claude mcp add --transport http momken-terminal ${endpoint}`;
+  const codexCommand = `codex mcp add ${appConfig.slug} --url ${endpoint}`;
+  const claudeCommand = `claude mcp add --transport http ${appConfig.slug} ${endpoint}`;
   return (
     <div className="space-y-4" dir={ar ? "rtl" : "ltr"}>
-      <Card>
+      <Card className="rounded-2xl border-border bg-card shadow-none">
         <CardHeader>
           <CardTitle>
             {ar
@@ -350,8 +352,8 @@ export function MCPTokenManager({ locale }: { locale: "ar" | "en" }) {
           </CardTitle>
           <CardDescription>
             {ar
-              ? "خادم MCP يستخدم OAuth 2.1 وPKCE لتفويض الوكيل دون مشاركة كلمة مرورك أو مفاتيح SSH."
-              : "MCP server uses OAuth 2.1 + PKCE. Agents receive scoped access without seeing your login or SSH keys."}
+              ? "خادم MCP يستخدم OAuth 2.1 وPKCE لتفويض الوكيل دون مشاركة كلمة مرورك أو مفاتيحك الخاصة."
+              : "MCP server uses OAuth 2.1 + PKCE. Agents receive scoped access without seeing your login or credentials."}
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-3">
@@ -434,10 +436,10 @@ export function MCPTokenManager({ locale }: { locale: "ar" | "en" }) {
           </p>
         </CardContent>
       </Card>
-      <Card>
+      <Card className="rounded-2xl border-border bg-card shadow-none">
         <CardHeader>
           <CardTitle className="flex items-center gap-2">
-            <KeyRound className="size-5" />
+            <KeyRound className="size-4 text-muted-foreground" />
             {t.title}
           </CardTitle>
           <CardDescription>{t.desc}</CardDescription>
@@ -528,7 +530,7 @@ export function MCPTokenManager({ locale }: { locale: "ar" | "en" }) {
             {t.create}
           </Button>
           {createdToken && (
-            <div className="space-y-2 rounded-lg border border-primary/30 bg-primary/5 p-3">
+            <div className="space-y-2 rounded-2xl border border-border bg-muted/40 p-3.5">
               <p className="text-sm font-medium">{t.created}</p>
               <div className="flex gap-2">
                 <Input
@@ -557,16 +559,16 @@ export function MCPTokenManager({ locale }: { locale: "ar" | "en" }) {
             </div>
           )}
           <p className="flex items-start gap-2 text-xs text-muted-foreground">
-            <ShieldCheck className="mt-0.5 size-4 shrink-0" />
+            <ShieldCheck className="mt-0.5 size-4 shrink-0 text-[#10a37f]" />
             {t.security}
           </p>
         </CardContent>
       </Card>
-      <Card>
+      <Card className="rounded-2xl border-border bg-card shadow-none">
         <CardHeader className="flex-row items-center justify-between">
           <div>
             <CardTitle>{t.tokens}</CardTitle>
-            <CardDescription>
+            <CardDescription className="truncate">
               {tokens.length} · {endpoint}
             </CardDescription>
           </div>
@@ -593,19 +595,24 @@ export function MCPTokenManager({ locale }: { locale: "ar" | "en" }) {
             tokens.map((token) => (
               <div
                 key={token.id}
-                className="flex flex-col gap-2 rounded-lg border p-3 sm:flex-row sm:items-center sm:justify-between"
+                className="flex flex-col gap-2 rounded-xl border border-border p-3.5 sm:flex-row sm:items-center sm:justify-between"
               >
                 <div className="min-w-0 space-y-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-medium">{token.name}</span>
-                    <Badge variant={token.revoked_at ? "secondary" : "default"}>
-                      {token.revoked_at ? t.revoked : t.active}
-                    </Badge>
-                    {token.scopes.map((scope) => (
-                      <Badge key={scope} variant="outline">
-                        {scope}
-                      </Badge>
-                    ))}
+                    <span className="inline-flex items-center gap-1.5 text-xs">
+                      <span
+                        className={`size-2 rounded-full ${
+                          token.revoked_at ? "bg-muted-foreground/40" : "bg-[#10a37f]"
+                        }`}
+                      />
+                      <span className={token.revoked_at ? "text-muted-foreground" : "text-foreground"}>
+                        {token.revoked_at ? t.revoked : t.active}
+                      </span>
+                    </span>
+                    <span className="font-mono text-[11px] text-muted-foreground">
+                      {token.scopes.join(" · ")}
+                    </span>
                   </div>
                   <p className="text-xs text-muted-foreground">
                     {t.lastUsed}:{" "}
@@ -620,6 +627,7 @@ export function MCPTokenManager({ locale }: { locale: "ar" | "en" }) {
                   <Button
                     size="sm"
                     variant="destructive"
+                    className="min-h-10 sm:min-h-8"
                     onClick={() => void revokeToken(token.id)}
                   >
                     <Trash2 data-icon="inline-start" />
@@ -631,7 +639,7 @@ export function MCPTokenManager({ locale }: { locale: "ar" | "en" }) {
           )}
         </CardContent>
       </Card>
-      <Card>
+      <Card className="rounded-2xl border-border bg-card shadow-none">
         <CardHeader className="flex-row items-center justify-between">
           <div>
             <CardTitle>{t.approvalsTitle}</CardTitle>
@@ -658,8 +666,8 @@ export function MCPTokenManager({ locale }: { locale: "ar" | "en" }) {
                   <span className="font-medium">
                     {["write_file", "upload_file", "delete_file", "rename_file", "make_directory"].includes(approval.tool)
                       ? ar
-                        ? "عملية ملفات"
-                        : "File operation"
+                        ? "عملية تعديل"
+                        : "Write operation"
                       : ar
                         ? "تنفيذ أمر"
                         : "Run command"}

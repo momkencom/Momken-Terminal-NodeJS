@@ -9,40 +9,39 @@ import {
 } from "./workspace-navigation.ts";
 
 const items = [
+  { id: "fleet", label: "Fleet overview", keywords: ["overview", "telemetry"] },
   { id: "hosts", label: "Devices", keywords: ["servers", "connector"] },
-  { id: "terminal", label: "Terminal", keywords: ["shell", "pty"] },
-  { id: "files", label: "Files", keywords: ["explorer", "browser"] },
   { id: "agents", label: "AI agents & MCP", keywords: ["oauth", "tokens"] },
+  { id: "alerts", label: "Alerts", keywords: ["notifications", "webhooks"] },
 ] as const;
 
 test("workspace navigation resolves only supported destinations", () => {
-  assert.equal(getWorkspaceItem(items, "files")?.label, "Files");
-  assert.equal(getWorkspaceItem(items, "settings"), undefined);
+  assert.equal(getWorkspaceItem(items, "hosts")?.label, "Devices");
+  assert.equal(getWorkspaceItem(items, "terminal"), undefined);
+  assert.equal(getWorkspaceItem(items, "files"), undefined);
 });
 
 test("workspace navigation searches labels and keywords without case sensitivity", () => {
   assert.deepEqual(
-    filterWorkspaceItems(items, "EXPLORER").map((item) => item.id),
-    ["files"],
+    filterWorkspaceItems(items, "TELEMETRY").map((item) => item.id),
+    ["fleet"],
   );
   assert.deepEqual(filterWorkspaceItems(items, "  "), items);
 });
 
-test("primary workspace navigation focuses on Agent and infrastructure operations", async () => {
+test("primary workspace navigation focuses on Fleet, Agent devices, and MCP", async () => {
   const { primaryWorkspaceSections } = await import("./workspace-navigation.ts");
   assert.deepEqual(primaryWorkspaceSections, [
-    "connect",
+    "fleet",
     "hosts",
-    "terminal",
-    "files",
+    "connect",
+    "alerts",
+    "jobs",
+    "device",
+    "control",
     "agents",
     "gateway",
     "marketplace",
-    "fleet",
-    "alerts",
-    "device",
-    "control",
-    "jobs",
     "secrets",
     "environment",
     "audit",
@@ -50,20 +49,21 @@ test("primary workspace navigation focuses on Agent and infrastructure operation
     "billing",
     "admin",
   ]);
-  assert.equal(primaryWorkspaceSections.includes("terminal" as never), true);
-  assert.equal(primaryWorkspaceSections.includes("files" as never), true);
+  assert.equal(primaryWorkspaceSections.includes("terminal" as never), false);
+  assert.equal(primaryWorkspaceSections.includes("files" as never), false);
 });
 
 test("resolves a valid workspace section from a deep link", () => {
   assert.equal(getWorkspaceSectionFromSearch("?section=settings"), "settings");
   assert.equal(getWorkspaceSectionFromSearch("?section=hosts"), "hosts");
-  assert.equal(getWorkspaceSectionFromSearch("?section=terminal"), "terminal");
-  assert.equal(getWorkspaceSectionFromSearch("?section=files"), "files");
+  assert.equal(getWorkspaceSectionFromSearch("?section=fleet"), "fleet");
   assert.equal(getWorkspaceSectionFromSearch("?section=secrets"), "secrets");
   assert.equal(getWorkspaceSectionFromSearch("?section=environment"), "environment");
 });
 
-test("ignores unknown workspace section deep links", () => {
+test("ignores unknown or removed workspace section deep links", () => {
+  assert.equal(getWorkspaceSectionFromSearch("?section=terminal"), undefined);
+  assert.equal(getWorkspaceSectionFromSearch("?section=files"), undefined);
   assert.equal(getWorkspaceSectionFromSearch("?section=unknown_sec"), undefined);
   assert.equal(getWorkspaceSectionFromSearch(""), undefined);
 });
@@ -76,24 +76,23 @@ test("secrets and environment are valid deep-linked workspace destinations", asy
   assert.equal(getWorkspaceSectionFromSearch("?section=environment"), "environment");
 });
 
-test("workspace destinations have stable shareable paths", () => {
+test("workspace destinations have stable shareable paths with / as fleet home", () => {
+  assert.equal(workspaceRouteBySection.fleet, "/");
   assert.equal(workspaceRouteBySection.hosts, "/devices");
   assert.equal(workspaceRouteBySection.gateway, "/agents/gateway");
-  assert.equal(workspaceRouteBySection.terminal, "/terminal");
-  assert.equal(workspaceRouteBySection.files, "/files");
   assert.equal(workspaceRouteBySection.secrets, "/security/secrets");
   assert.equal(workspaceRouteBySection.audit, "/security/audit");
-  assert.equal(workspaceRouteBySection.fleet, "/operations/fleet");
   assert.equal(workspaceRouteBySection.alerts, "/operations/alerts");
   assert.equal(workspaceRouteBySection.control, "/operations/control");
   assert.equal(workspaceRouteBySection.jobs, "/operations/jobs");
+  assert.equal(getWorkspaceSectionFromURL("/", ""), "fleet");
+  assert.equal(getWorkspaceSectionFromURL("/operations/fleet", ""), "fleet");
   assert.equal(getWorkspaceSectionFromURL("/devices", ""), "hosts");
   assert.equal(getWorkspaceSectionFromURL("/agents/gateway", ""), "gateway");
-  assert.equal(getWorkspaceSectionFromURL("/terminal", ""), "terminal");
-  assert.equal(getWorkspaceSectionFromURL("/files", ""), "files");
+  assert.equal(getWorkspaceSectionFromURL("/terminal", ""), undefined);
+  assert.equal(getWorkspaceSectionFromURL("/files", ""), undefined);
   assert.equal(getWorkspaceSectionFromURL("/security/environment", ""), "environment");
   assert.equal(getWorkspaceSectionFromURL("/security/audit", ""), "audit");
-  assert.equal(getWorkspaceSectionFromURL("/operations/fleet", ""), "fleet");
   assert.equal(getWorkspaceSectionFromURL("/operations/alerts", ""), "alerts");
   assert.equal(getWorkspaceSectionFromURL("/operations/control", ""), "control");
 });

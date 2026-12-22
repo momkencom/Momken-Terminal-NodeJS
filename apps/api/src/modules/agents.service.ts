@@ -1,9 +1,10 @@
 import crypto from "node:crypto";
 import { Injectable } from "@nestjs/common";
-import { and, asc, eq, gt, isNull } from "drizzle-orm";
-import { getDatabase } from "../db";
-import { agentCommands, hosts } from "../db/schema";
+import { and, asc, eq, gt } from "drizzle-orm";
+import { firstRow, getAsyncDb } from "../db";
+import type { hosts as hostsTable } from "../db/schema";
 import { sha256Hex } from "../common/crypto";
+import { emitJobUpdatedEvent } from "./live-events.service";
 
 export class AgentOfflineError extends Error {
   constructor(message = "Agent is offline or did not respond in time") {
@@ -14,28 +15,38 @@ export class AgentOfflineError extends Error {
 
 @Injectable()
 export class AgentsService {
-  authenticateAgent(authHeader: string | undefined): typeof hosts.$inferSelect | null {
+  async authenticateAgent(
+    authHeader: string | undefined,
+  ): Promise<typeof hostsTable.$inferSelect | null> {
     if (!authHeader) return null;
     const parts = authHeader.trim().split(/\s+/);
     if (parts.length !== 2 || parts[0].toLowerCase() !== "bearer") return null;
     const token = parts[1];
     if (!token.startsWith("mtagent_") || token.length > 160) return null;
     const hash = sha256Hex(token);
-    const { db } = getDatabase();
-    return db.select().from(hosts).where(eq(hosts.agentTokenHash, hash)).get() ?? null;
+    const { db, tables } = getAsyncDb();
+    return (
+      firstRow(
+        await db
+          .select()
+          .from(tables.hosts)
+          .where(eq(tables.hosts.agentTokenHash, hash))
+          .limit(1),
+      ) ?? null
+    );
   }
 
-  touchAgentHeartbeat(hostId: string, version?: string): void {
-    const { db } = getDatabase();
+  async touchAgentHeartbeat(hostId: string, version?: string): Promise<void> {
+    const { db, tables } = getAsyncDb();
     const now = new Date().toISOString();
-    db.update(hosts)
+    await db
+      .update(tables.hosts)
       .set({
         agentLastSeenAt: now,
         agentVersion: version ? version.slice(0, 64) : undefined,
         updatedAt: now,
       })
-      .where(eq(hosts.id, hostId))
-      .run();
+      .where(eq(tables.hosts.id, hostId));
   }
 
   async runAgentTask(
@@ -45,16 +56,18 @@ export class AgentsService {
     payload: unknown,
     timeoutMs = 55_000,
   ): Promise<{ output: string; exitCode: number }> {
-    const { db } = getDatabase();
-    const host = db
-      .select({
-        id: hosts.id,
-        agentLastSeenAt: hosts.agentLastSeenAt,
-        connectionType: hosts.connectionType,
-      })
-      .from(hosts)
-      .where(and(eq(hosts.id, hostId), eq(hosts.userId, userId)))
-      .get();
+    const { db, tables } = getAsyncDb();
+    const host = firstRow(
+      await db
+        .select({
+          id: tables.hosts.id,
+          agentLastSeenAt: tables.hosts.agentLastSeenAt,
+          connectionType: tables.hosts.connectionType,
+        })
+        .from(tables.hosts)
+        .where(and(eq(tables.hosts.id, hostId), eq(tables.hosts.userId, userId)))
+        .limit(1),
+    );
 
     if (!host) throw new Error("device not found");
     if (host.connectionType !== "agent") {
@@ -67,25 +80,25 @@ export class AgentsService {
 
     const commandId = crypto.randomUUID();
     const now = new Date().toISOString();
-    db.insert(agentCommands)
-      .values({
-        id: commandId,
-        userId,
-        hostId,
-        type,
-        payload,
-        status: "queued",
-        createdAt: now,
-      })
-      .run();
+    await db.insert(tables.agentCommands).values({
+      id: commandId,
+      userId,
+      hostId,
+      type,
+      payload,
+      status: "queued",
+      createdAt: now,
+    });
 
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
-      const row = db
-        .select()
-        .from(agentCommands)
-        .where(eq(agentCommands.id, commandId))
-        .get();
+      const row = firstRow(
+        await db
+          .select()
+          .from(tables.agentCommands)
+          .where(eq(tables.agentCommands.id, commandId))
+          .limit(1),
+      );
       if (!row) throw new Error("agent task disappeared");
       if (row.status === "completed") {
         return { output: row.output, exitCode: row.exitCode };
@@ -96,14 +109,22 @@ export class AgentsService {
       await new Promise((r) => setTimeout(r, 150));
     }
 
-    db.update(agentCommands)
+    const finishedAt = new Date().toISOString();
+    await db
+      .update(tables.agentCommands)
       .set({
         status: "failed",
         error: "agent task timed out",
-        finishedAt: new Date().toISOString(),
+        finishedAt,
       })
-      .where(eq(agentCommands.id, commandId))
-      .run();
+      .where(eq(tables.agentCommands.id, commandId));
+    emitJobUpdatedEvent(userId, {
+      source: "agent_command",
+      hostId,
+      jobId: commandId,
+      status: "failed",
+      updatedAt: finishedAt,
+    });
     throw new AgentOfflineError("agent task timed out");
   }
 
@@ -122,36 +143,57 @@ export class AgentsService {
     );
   }
 
-  claimNextCommand(hostId: string) {
-    const { db, sqlite } = getDatabase();
+  async claimNextCommand(hostId: string) {
+    const { db, tables } = getAsyncDb();
     const now = new Date().toISOString();
-    const tx = sqlite.transaction(() => {
-      const next = db
-        .select()
-        .from(agentCommands)
-        .where(and(eq(agentCommands.hostId, hostId), eq(agentCommands.status, "queued")))
-        .orderBy(asc(agentCommands.createdAt))
-        .get();
+    return db.transaction(async (tx) => {
+      const next = firstRow(
+        await tx
+          .select()
+          .from(tables.agentCommands)
+          .where(
+            and(
+              eq(tables.agentCommands.hostId, hostId),
+              eq(tables.agentCommands.status, "queued"),
+            ),
+          )
+          .orderBy(asc(tables.agentCommands.createdAt))
+          .limit(1),
+      );
       if (!next) return null;
-      db.update(agentCommands)
+      const claimed = await tx
+        .update(tables.agentCommands)
         .set({ status: "running", claimedAt: now })
-        .where(and(eq(agentCommands.id, next.id), eq(agentCommands.status, "queued")))
-        .run();
+        .where(
+          and(
+            eq(tables.agentCommands.id, next.id),
+            eq(tables.agentCommands.status, "queued"),
+          ),
+        )
+        .returning({ id: tables.agentCommands.id });
+      if (claimed.length !== 1) return null;
+      emitJobUpdatedEvent(next.userId, {
+        source: "agent_command",
+        hostId,
+        jobId: next.id,
+        status: "running",
+        updatedAt: now,
+      });
       return {
         id: next.id,
         type: next.type,
         payload: next.payload,
       };
     });
-    return tx();
   }
 }
 
-export function cleanExpiredEnrollments(): void {
-  const { db } = getDatabase();
+export async function cleanExpiredEnrollments(): Promise<void> {
+  const { db, tables } = getAsyncDb();
   const now = new Date().toISOString();
-  db.delete(agentCommands)
-    .where(and(eq(agentCommands.status, "completed"), gt(agentCommands.finishedAt, now)))
-    .run();
-  void isNull;
+  await db
+    .delete(tables.agentCommands)
+    .where(
+      and(eq(tables.agentCommands.status, "completed"), gt(tables.agentCommands.finishedAt, now)),
+    );
 }

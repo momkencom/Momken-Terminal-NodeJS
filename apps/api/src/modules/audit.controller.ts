@@ -1,21 +1,15 @@
 import { Controller, Get, Query, UseGuards } from "@nestjs/common";
 import { desc, eq } from "drizzle-orm";
 import { CurrentUser, SessionAuthGuard, type AuthenticatedUser } from "../common/auth.guard";
-import { getDatabase } from "../db";
-import {
-  auditEvents,
-  hosts,
-  resourceAlertEvents,
-  webhookDeliveries,
-} from "../db/schema";
+import { getAsyncDb } from "../db";
 
-export type AuditCategory =
-  | "operations"
-  | "security"
-  | "alerts"
-  | "webhooks"
-  | "mcp"
-  | "settings";
+import {
+  classifyAuditAction,
+  classifyAuditStatus,
+  type AuditCategory,
+} from "./audit-classifier";
+
+export type { AuditCategory };
 
 export interface UnifiedAuditItem {
   id: string;
@@ -33,31 +27,6 @@ export interface UnifiedAuditItem {
   details: Record<string, unknown>;
 }
 
-function classifyAuditAction(action: string, resourceType: string): AuditCategory {
-  const lower = action.toLowerCase();
-  if (lower.startsWith("alert_thresholds.") || lower.startsWith("settings.")) return "settings";
-  if (lower.startsWith("webhook.")) return "webhooks";
-  if (lower.includes("mcp") || lower.includes("oauth") || lower.includes("agent")) return "mcp";
-  if (
-    lower.includes("key") ||
-    lower.includes("secret") ||
-    lower.includes("auth") ||
-    lower.includes("privileged") ||
-    resourceType === "secret"
-  ) {
-    return "security";
-  }
-  return "operations";
-}
-
-function classifyAuditStatus(action: string, metadata: Record<string, unknown>): UnifiedAuditItem["status"] {
-  const lower = action.toLowerCase();
-  if (lower.includes("rolled_back") || lower.includes("denied")) return "warning";
-  if (lower.includes("failed") || lower.includes("error")) return "error";
-  if (typeof metadata.exit_code === "number" && metadata.exit_code !== 0) return "error";
-  return "ok";
-}
-
 function sanitizeMetadata(input: unknown): Record<string, unknown> {
   if (!input || typeof input !== "object" || Array.isArray(input)) return {};
   const blocked = /secret|password|token|private|authorization|cookie|key_material|payload/i;
@@ -67,7 +36,9 @@ function sanitizeMetadata(input: unknown): Record<string, unknown> {
     if (v === null || typeof v === "string" || typeof v === "number" || typeof v === "boolean") {
       out[k] = typeof v === "string" ? v.slice(0, 200) : v;
     } else if (Array.isArray(v)) {
-      out[k] = v.slice(0, 12).map((entry) => (typeof entry === "string" ? entry.slice(0, 80) : entry));
+      out[k] = v
+        .slice(0, 12)
+        .map((entry) => (typeof entry === "string" ? entry.slice(0, 80) : entry));
     } else if (typeof v === "object") {
       out[k] = sanitizeMetadata(v);
     }
@@ -87,7 +58,7 @@ function formatAuditSummary(action: string, metadata: Record<string, unknown>): 
 @UseGuards(SessionAuthGuard)
 export class AuditController {
   @Get()
-  listUnifiedAudit(
+  async listUnifiedAudit(
     @CurrentUser() user: AuthenticatedUser,
     @Query("q") q = "",
     @Query("category") category = "all",
@@ -95,49 +66,44 @@ export class AuditController {
     @Query("status") status = "all",
     @Query("limit") limitStr = "150",
   ) {
-    const { db } = getDatabase();
+    const { db, tables } = getAsyncDb();
     const limit = Math.min(Math.max(Number.parseInt(limitStr, 10) || 150, 10), 500);
 
-    const userHosts = db
-      .select({ id: hosts.id, name: hosts.name })
-      .from(hosts)
-      .where(eq(hosts.userId, user.id))
-      .all();
+    const [userHosts, auditRows, alertRows, deliveryRows] = await Promise.all([
+      db
+        .select({ id: tables.hosts.id, name: tables.hosts.name })
+        .from(tables.hosts)
+        .where(eq(tables.hosts.userId, user.id)),
+      db
+        .select()
+        .from(tables.auditEvents)
+        .where(eq(tables.auditEvents.userId, user.id))
+        .orderBy(desc(tables.auditEvents.createdAt))
+        .limit(300),
+      db
+        .select()
+        .from(tables.resourceAlertEvents)
+        .where(eq(tables.resourceAlertEvents.userId, user.id))
+        .orderBy(desc(tables.resourceAlertEvents.lastSeenAt))
+        .limit(150),
+      db
+        .select({
+          id: tables.webhookDeliveries.id,
+          webhookId: tables.webhookDeliveries.webhookId,
+          event: tables.webhookDeliveries.event,
+          statusCode: tables.webhookDeliveries.statusCode,
+          durationMs: tables.webhookDeliveries.durationMs,
+          error: tables.webhookDeliveries.error,
+          deliveredAt: tables.webhookDeliveries.deliveredAt,
+          status: tables.webhookDeliveries.status,
+        })
+        .from(tables.webhookDeliveries)
+        .where(eq(tables.webhookDeliveries.userId, user.id))
+        .orderBy(desc(tables.webhookDeliveries.deliveredAt))
+        .limit(150),
+    ]);
+
     const hostMap = new Map(userHosts.map((h) => [h.id, h.name]));
-
-    const auditRows = db
-      .select()
-      .from(auditEvents)
-      .where(eq(auditEvents.userId, user.id))
-      .orderBy(desc(auditEvents.createdAt))
-      .limit(300)
-      .all();
-
-    const alertRows = db
-      .select()
-      .from(resourceAlertEvents)
-      .where(eq(resourceAlertEvents.userId, user.id))
-      .orderBy(desc(resourceAlertEvents.lastSeenAt))
-      .limit(150)
-      .all();
-
-    const deliveryRows = db
-      .select({
-        id: webhookDeliveries.id,
-        webhookId: webhookDeliveries.webhookId,
-        event: webhookDeliveries.event,
-        statusCode: webhookDeliveries.statusCode,
-        durationMs: webhookDeliveries.durationMs,
-        error: webhookDeliveries.error,
-        deliveredAt: webhookDeliveries.deliveredAt,
-        status: webhookDeliveries.status,
-      })
-      .from(webhookDeliveries)
-      .where(eq(webhookDeliveries.userId, user.id))
-      .orderBy(desc(webhookDeliveries.deliveredAt))
-      .limit(150)
-      .all();
-
     const unified: UnifiedAuditItem[] = [];
 
     for (const row of auditRows) {
@@ -185,7 +151,9 @@ export class AuditController {
     }
 
     for (const row of deliveryRows) {
-      const isOk = row.status === "delivered" || (row.statusCode !== null && row.statusCode >= 200 && row.statusCode < 300);
+      const isOk =
+        row.status === "delivered" ||
+        (row.statusCode !== null && row.statusCode >= 200 && row.statusCode < 300);
       unified.push({
         id: `webhook-${row.id}`,
         source: "webhook",
@@ -236,14 +204,7 @@ export class AuditController {
       items: filtered.slice(0, limit),
       total: filtered.length,
       hosts: userHosts,
-      categories: [
-        "operations",
-        "alerts",
-        "webhooks",
-        "security",
-        "mcp",
-        "settings",
-      ],
+      categories: ["operations", "alerts", "webhooks", "security", "mcp", "settings"],
     };
   }
 }

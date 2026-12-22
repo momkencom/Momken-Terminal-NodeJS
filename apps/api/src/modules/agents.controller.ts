@@ -15,18 +15,11 @@ import {
 } from "@nestjs/common";
 import type { Request } from "express";
 import { and, asc, desc, eq, gt, isNull } from "drizzle-orm";
-import { getDatabase } from "../db";
-import {
-  agentCommands,
-  agentEnrollments,
-  agentTerminalIo,
-  hostFolders,
-  hosts,
-  terminalSessions,
-} from "../db/schema";
+import { firstRow, getAsyncDb } from "../db";
+import type { hosts as hostsTable } from "../db/schema";
+import { readAppConfig, resolveAgentServerUrl } from "../common/app-config";
 import {
   CurrentUser,
-  requestOrigin,
   SessionAuthGuard,
   type AuthenticatedUser,
 } from "../common/auth.guard";
@@ -35,6 +28,7 @@ import { normalizeTags } from "../common/validation";
 import { recordAuditEvent } from "../terminal-engine/host-loader";
 import { getTerminalSessionRegistry } from "../terminal-engine/terminal-session-registry";
 import { AgentsService } from "./agents.service";
+import { emitJobUpdatedEvent } from "./live-events.service";
 import { QuotaService } from "./quota.service";
 
 @Controller()
@@ -44,29 +38,28 @@ export class AgentsController {
 
   @Get("api/v1/agents/enrollments")
   @UseGuards(SessionAuthGuard)
-  listPendingEnrollments(@CurrentUser() user: AuthenticatedUser) {
-    const { db } = getDatabase();
+  async listPendingEnrollments(@CurrentUser() user: AuthenticatedUser) {
+    const { db, tables } = getAsyncDb();
     const now = new Date().toISOString();
-    const rows = db
+    const rows = await db
       .select({
-        id: agentEnrollments.id,
-        name: agentEnrollments.name,
-        host_id: agentEnrollments.hostId,
-        folder_id: agentEnrollments.folderId,
-        tags: agentEnrollments.tags,
-        created_at: agentEnrollments.createdAt,
-        expires_at: agentEnrollments.expiresAt,
+        id: tables.agentEnrollments.id,
+        name: tables.agentEnrollments.name,
+        host_id: tables.agentEnrollments.hostId,
+        folder_id: tables.agentEnrollments.folderId,
+        tags: tables.agentEnrollments.tags,
+        created_at: tables.agentEnrollments.createdAt,
+        expires_at: tables.agentEnrollments.expiresAt,
       })
-      .from(agentEnrollments)
+      .from(tables.agentEnrollments)
       .where(
         and(
-          eq(agentEnrollments.userId, user.id),
-          isNull(agentEnrollments.usedAt),
-          gt(agentEnrollments.expiresAt, now),
+          eq(tables.agentEnrollments.userId, user.id),
+          isNull(tables.agentEnrollments.usedAt),
+          gt(tables.agentEnrollments.expiresAt, now),
         ),
       )
-      .orderBy(desc(agentEnrollments.createdAt))
-      .all();
+      .orderBy(desc(tables.agentEnrollments.createdAt));
 
     return rows.map((row) => ({
       ...row,
@@ -77,7 +70,7 @@ export class AgentsController {
 
   @Post("api/v1/agents/enrollments")
   @UseGuards(SessionAuthGuard)
-  createEnrollment(
+  async createEnrollment(
     @Body() body: Record<string, unknown>,
     @Req() req: Request,
     @CurrentUser() user: AuthenticatedUser,
@@ -86,20 +79,31 @@ export class AgentsController {
     const requestedName = String(body?.name ?? "")
       .trim()
       .replace(/[\r\n\t\0]+/g, " ");
-    const { db } = getDatabase();
+    const { db, tables } = getAsyncDb();
 
     let deviceName = requestedName;
     let targetHostId: string | null = null;
     let folderId: string | null = null;
     const tags = normalizeTags(body?.tags);
 
-    if (body?.folder_id !== undefined && body?.folder_id !== null && String(body.folder_id).trim() !== "") {
+    if (
+      body?.folder_id !== undefined &&
+      body?.folder_id !== null &&
+      String(body.folder_id).trim() !== ""
+    ) {
       const candidateFolderId = String(body.folder_id).trim();
-      const foundFolder = db
-        .select({ id: hostFolders.id })
-        .from(hostFolders)
-        .where(and(eq(hostFolders.id, candidateFolderId), eq(hostFolders.userId, user.id)))
-        .get();
+      const foundFolder = firstRow(
+        await db
+          .select({ id: tables.hostFolders.id })
+          .from(tables.hostFolders)
+          .where(
+            and(
+              eq(tables.hostFolders.id, candidateFolderId),
+              eq(tables.hostFolders.userId, user.id),
+            ),
+          )
+          .limit(1),
+      );
       if (!foundFolder) {
         throw new BadRequestException("Selected folder not found");
       }
@@ -107,11 +111,13 @@ export class AgentsController {
     }
 
     if (hostId) {
-      const host = db
-        .select()
-        .from(hosts)
-        .where(and(eq(hosts.id, hostId), eq(hosts.userId, user.id)))
-        .get();
+      const host = firstRow(
+        await db
+          .select()
+          .from(tables.hosts)
+          .where(and(eq(tables.hosts.id, hostId), eq(tables.hosts.userId, user.id)))
+          .limit(1),
+      );
       if (!host) throw new NotFoundException("Device not found");
       deviceName = requestedName || host.name;
       targetHostId = host.id;
@@ -122,29 +128,28 @@ export class AgentsController {
       if (deviceName.length < 1 || deviceName.length > 80) {
         throw new BadRequestException("Device name must be between 1 and 80 characters");
       }
-      this.quota.assertCanAddDevice(user.id);
+      await this.quota.assertCanAddDevice(user.id);
     }
 
     const code = randomToken("mtenroll_", 24);
     const id = crypto.randomUUID();
     const now = new Date();
     const expires = new Date(now.getTime() + 10 * 60 * 1000);
-    db.insert(agentEnrollments)
-      .values({
-        id,
-        userId: user.id,
-        name: deviceName,
-        hostId: targetHostId,
-        folderId,
-        tags,
-        codeHash: sha256Hex(code),
-        createdAt: now.toISOString(),
-        expiresAt: expires.toISOString(),
-      })
-      .run();
+    await db.insert(tables.agentEnrollments).values({
+      id,
+      userId: user.id,
+      name: deviceName,
+      hostId: targetHostId,
+      folderId,
+      tags,
+      codeHash: sha256Hex(code),
+      createdAt: now.toISOString(),
+      expiresAt: expires.toISOString(),
+    });
 
-    const origin = process.env.MCP_PUBLIC_ORIGIN?.trim() || requestOrigin(req);
-    recordAuditEvent({
+    const origin = resolveAgentServerUrl(req);
+    const appCfg = readAppConfig();
+    await recordAuditEvent({
       userId: user.id,
       action: "agent.enrollment.created",
       resourceType: targetHostId ? "host" : "agent_enrollment",
@@ -168,38 +173,40 @@ export class AgentsController {
       expires_in: 600,
       expires_at: expires.toISOString(),
       server_url: origin,
-      install_command: `momken-terminal-agent enroll --server ${origin} --code ${code}`,
+      install_command: `${appCfg.agentBinaryName} enroll --server ${origin} --code ${code}`,
     };
   }
 
   @Delete("api/v1/agents/enrollments/:id")
   @UseGuards(SessionAuthGuard)
   @HttpCode(200)
-  revokePendingEnrollment(
+  async revokePendingEnrollment(
     @Param("id") id: string,
     @CurrentUser() user: AuthenticatedUser,
   ) {
-    const { db } = getDatabase();
-    const existing = db
-      .select({ id: agentEnrollments.id, name: agentEnrollments.name })
-      .from(agentEnrollments)
-      .where(
-        and(
-          eq(agentEnrollments.id, id),
-          eq(agentEnrollments.userId, user.id),
-          isNull(agentEnrollments.usedAt),
-        ),
-      )
-      .get();
+    const { db, tables } = getAsyncDb();
+    const existing = firstRow(
+      await db
+        .select({ id: tables.agentEnrollments.id, name: tables.agentEnrollments.name })
+        .from(tables.agentEnrollments)
+        .where(
+          and(
+            eq(tables.agentEnrollments.id, id),
+            eq(tables.agentEnrollments.userId, user.id),
+            isNull(tables.agentEnrollments.usedAt),
+          ),
+        )
+        .limit(1),
+    );
     if (!existing) {
       throw new NotFoundException("Pending enrollment code not found");
     }
 
-    db.delete(agentEnrollments)
-      .where(and(eq(agentEnrollments.id, id), eq(agentEnrollments.userId, user.id)))
-      .run();
+    await db
+      .delete(tables.agentEnrollments)
+      .where(and(eq(tables.agentEnrollments.id, id), eq(tables.agentEnrollments.userId, user.id)));
 
-    recordAuditEvent({
+    await recordAuditEvent({
       userId: user.id,
       action: "agent.enrollment.revoked",
       resourceType: "agent_enrollment",
@@ -212,17 +219,19 @@ export class AgentsController {
   @Post("api/v1/agents/:id/rotate-token")
   @UseGuards(SessionAuthGuard)
   @HttpCode(200)
-  rotateAgentToken(
+  async rotateAgentToken(
     @Param("id") id: string,
     @Req() req: Request,
     @CurrentUser() user: AuthenticatedUser,
   ) {
-    const { db } = getDatabase();
-    const host = db
-      .select()
-      .from(hosts)
-      .where(and(eq(hosts.id, id), eq(hosts.userId, user.id)))
-      .get();
+    const { db, tables } = getAsyncDb();
+    const host = firstRow(
+      await db
+        .select()
+        .from(tables.hosts)
+        .where(and(eq(tables.hosts.id, id), eq(tables.hosts.userId, user.id)))
+        .limit(1),
+    );
     if (!host || host.connectionType !== "agent") {
       throw new NotFoundException("Enrolled Agent device not found");
     }
@@ -231,45 +240,42 @@ export class AgentsController {
     const nowIso = now.toISOString();
     const expires = new Date(now.getTime() + 10 * 60 * 1000);
 
-    // Invalidate current Agent bearer credential immediately.
-    db.update(hosts)
+    await db
+      .update(tables.hosts)
       .set({
         agentTokenHash: null,
         agentLastSeenAt: null,
         updatedAt: nowIso,
       })
-      .where(and(eq(hosts.id, id), eq(hosts.userId, user.id)))
-      .run();
+      .where(and(eq(tables.hosts.id, id), eq(tables.hosts.userId, user.id)));
 
-    // Remove any previous unused rotation enrollments for this host.
-    db.delete(agentEnrollments)
+    await db
+      .delete(tables.agentEnrollments)
       .where(
         and(
-          eq(agentEnrollments.userId, user.id),
-          eq(agentEnrollments.hostId, host.id),
-          isNull(agentEnrollments.usedAt),
+          eq(tables.agentEnrollments.userId, user.id),
+          eq(tables.agentEnrollments.hostId, host.id),
+          isNull(tables.agentEnrollments.usedAt),
         ),
-      )
-      .run();
+      );
 
     const code = randomToken("mtenroll_", 24);
     const enrollmentId = crypto.randomUUID();
-    db.insert(agentEnrollments)
-      .values({
-        id: enrollmentId,
-        userId: user.id,
-        name: host.name,
-        hostId: host.id,
-        folderId: host.folderId ?? null,
-        tags: Array.isArray(host.tags) ? host.tags : [],
-        codeHash: sha256Hex(code),
-        createdAt: nowIso,
-        expiresAt: expires.toISOString(),
-      })
-      .run();
+    await db.insert(tables.agentEnrollments).values({
+      id: enrollmentId,
+      userId: user.id,
+      name: host.name,
+      hostId: host.id,
+      folderId: host.folderId ?? null,
+      tags: Array.isArray(host.tags) ? host.tags : [],
+      codeHash: sha256Hex(code),
+      createdAt: nowIso,
+      expiresAt: expires.toISOString(),
+    });
 
-    const origin = process.env.MCP_PUBLIC_ORIGIN?.trim() || requestOrigin(req);
-    recordAuditEvent({
+    const origin = resolveAgentServerUrl(req);
+    const appCfg = readAppConfig();
+    await recordAuditEvent({
       userId: user.id,
       action: "agent.token_rotation_requested",
       resourceType: "host",
@@ -285,27 +291,31 @@ export class AgentsController {
       expires_in: 600,
       expires_at: expires.toISOString(),
       server_url: origin,
-      install_command: `momken-terminal-agent enroll --server ${origin} --code ${code}`,
+      install_command: `${appCfg.agentBinaryName} enroll --server ${origin} --code ${code}`,
     };
   }
 
   @Delete("api/v1/agents/:id")
   @UseGuards(SessionAuthGuard)
   @HttpCode(200)
-  revokeAgent(@Param("id") id: string, @CurrentUser() user: AuthenticatedUser) {
-    const { db } = getDatabase();
-    const host = db
-      .select()
-      .from(hosts)
-      .where(and(eq(hosts.id, id), eq(hosts.userId, user.id)))
-      .get();
+  async revokeAgent(@Param("id") id: string, @CurrentUser() user: AuthenticatedUser) {
+    const { db, tables } = getAsyncDb();
+    const host = firstRow(
+      await db
+        .select()
+        .from(tables.hosts)
+        .where(and(eq(tables.hosts.id, id), eq(tables.hosts.userId, user.id)))
+        .limit(1),
+    );
     if (!host || host.connectionType !== "agent") {
       throw new NotFoundException("Enrolled Agent device not found");
     }
 
-    db.delete(hosts).where(and(eq(hosts.id, id), eq(hosts.userId, user.id))).run();
+    await db
+      .delete(tables.hosts)
+      .where(and(eq(tables.hosts.id, id), eq(tables.hosts.userId, user.id)));
 
-    recordAuditEvent({
+    await recordAuditEvent({
       userId: user.id,
       action: "agent.revoked",
       resourceType: "host",
@@ -317,42 +327,47 @@ export class AgentsController {
 
   @Post("agent/v1/enroll")
   @HttpCode(200)
-  enrollAgent(@Body() body: Record<string, unknown>) {
+  async enrollAgent(@Body() body: Record<string, unknown>) {
     const code = String(body?.code ?? "").trim();
     const version = String(body?.version ?? "0.3.0").trim().slice(0, 64);
     const hostname = String(body?.hostname ?? "").trim();
     if (!code) throw new BadRequestException("Enrollment code is required");
 
-    const { db } = getDatabase();
+    const { db, tables } = getAsyncDb();
     const now = new Date().toISOString();
-    const enrollment = db
-      .select()
-      .from(agentEnrollments)
-      .where(
-        and(
-          eq(agentEnrollments.codeHash, sha256Hex(code)),
-          isNull(agentEnrollments.usedAt),
-          gt(agentEnrollments.expiresAt, now),
-        ),
-      )
-      .get();
+    const enrollment = firstRow(
+      await db
+        .select()
+        .from(tables.agentEnrollments)
+        .where(
+          and(
+            eq(tables.agentEnrollments.codeHash, sha256Hex(code)),
+            isNull(tables.agentEnrollments.usedAt),
+            gt(tables.agentEnrollments.expiresAt, now),
+          ),
+        )
+        .limit(1),
+    );
     if (!enrollment) {
       throw new UnauthorizedException("Invalid or expired enrollment code");
     }
 
     const agentToken = randomToken("mtagent_", 32);
     const agentTokenHash = sha256Hex(agentToken);
-    db.update(agentEnrollments)
+    await db
+      .update(tables.agentEnrollments)
       .set({ usedAt: now })
-      .where(eq(agentEnrollments.id, enrollment.id))
-      .run();
+      .where(eq(tables.agentEnrollments.id, enrollment.id));
 
     const enrollmentTags = Array.isArray(enrollment.tags) ? enrollment.tags : [];
     let hostId = enrollment.hostId;
     if (hostId) {
-      const existingHost = db.select().from(hosts).where(eq(hosts.id, hostId)).get();
+      const existingHost = firstRow(
+        await db.select().from(tables.hosts).where(eq(tables.hosts.id, hostId)).limit(1),
+      );
       if (!existingHost) throw new NotFoundException("Linked device not found");
-      db.update(hosts)
+      await db
+        .update(tables.hosts)
         .set({
           connectionType: "agent",
           folderId: enrollment.folderId ?? existingHost.folderId ?? null,
@@ -367,32 +382,29 @@ export class AgentsController {
           agentVersion: version,
           updatedAt: now,
         })
-        .where(eq(hosts.id, hostId))
-        .run();
+        .where(eq(tables.hosts.id, hostId));
     } else {
       hostId = crypto.randomUUID();
-      db.insert(hosts)
-        .values({
-          id: hostId,
-          userId: enrollment.userId,
-          name: enrollment.name,
-          hostname: hostname || enrollment.name,
-          port: 22,
-          username: "agent",
-          authType: "agent",
-          folderId: enrollment.folderId ?? null,
-          tags: enrollmentTags,
-          connectionType: "agent",
-          agentTokenHash,
-          agentLastSeenAt: now,
-          agentVersion: version,
-          createdAt: now,
-          updatedAt: now,
-        })
-        .run();
+      await db.insert(tables.hosts).values({
+        id: hostId,
+        userId: enrollment.userId,
+        name: enrollment.name,
+        hostname: hostname || enrollment.name,
+        port: 22,
+        username: "agent",
+        authType: "agent",
+        folderId: enrollment.folderId ?? null,
+        tags: enrollmentTags,
+        connectionType: "agent",
+        agentTokenHash,
+        agentLastSeenAt: now,
+        agentVersion: version,
+        createdAt: now,
+        updatedAt: now,
+      });
     }
 
-    recordAuditEvent({
+    await recordAuditEvent({
       userId: enrollment.userId,
       actorType: "agent",
       action: "agent.enrolled",
@@ -407,145 +419,187 @@ export class AgentsController {
     };
   }
 
-  private requireAgent(req: Request): typeof hosts.$inferSelect {
-    const host = this.agents.authenticateAgent(req.headers.authorization);
+  private async requireAgent(req: Request): Promise<typeof hostsTable.$inferSelect> {
+    const host = await this.agents.authenticateAgent(req.headers.authorization);
     if (!host) {
       throw new UnauthorizedException("Valid agent bearer token required");
     }
     const version = String(req.headers["x-agent-version"] ?? "").trim() || undefined;
-    this.agents.touchAgentHeartbeat(host.id, version);
+    await this.agents.touchAgentHeartbeat(host.id, version);
     return host;
   }
 
   @Get("agent/v1/next")
-  nextTask(@Req() req: Request) {
-    const host = this.requireAgent(req);
-    const cmd = this.agents.claimNextCommand(host.id);
+  async nextTask(@Req() req: Request) {
+    const host = await this.requireAgent(req);
+    const cmd = await this.agents.claimNextCommand(host.id);
     if (!cmd) return { task: null };
     return { task: cmd };
   }
 
   @Get("agent/v1/tasks/:id")
-  getTask(@Param("id") id: string, @Req() req: Request) {
-    const host = this.requireAgent(req);
-    const { db } = getDatabase();
-    const cmd = db
-      .select()
-      .from(agentCommands)
-      .where(and(eq(agentCommands.id, id), eq(agentCommands.hostId, host.id)))
-      .get();
+  async getTask(@Param("id") id: string, @Req() req: Request) {
+    const host = await this.requireAgent(req);
+    const { db, tables } = getAsyncDb();
+    const cmd = firstRow(
+      await db
+        .select()
+        .from(tables.agentCommands)
+        .where(and(eq(tables.agentCommands.id, id), eq(tables.agentCommands.hostId, host.id)))
+        .limit(1),
+    );
     if (!cmd) throw new NotFoundException("Task not found");
     return cmd;
   }
 
   @Post("agent/v1/result")
   @HttpCode(200)
-  submitResult(@Body() body: Record<string, unknown>, @Req() req: Request) {
-    const host = this.requireAgent(req);
+  async submitResult(@Body() body: Record<string, unknown>, @Req() req: Request) {
+    const host = await this.requireAgent(req);
     const taskId = String(body?.task_id ?? body?.id ?? "").trim();
     if (!taskId) throw new BadRequestException("task_id is required");
 
-    const { db } = getDatabase();
-    const cmd = db
-      .select()
-      .from(agentCommands)
-      .where(and(eq(agentCommands.id, taskId), eq(agentCommands.hostId, host.id)))
-      .get();
+    const { db, tables } = getAsyncDb();
+    const cmd = firstRow(
+      await db
+        .select()
+        .from(tables.agentCommands)
+        .where(and(eq(tables.agentCommands.id, taskId), eq(tables.agentCommands.hostId, host.id)))
+        .limit(1),
+    );
     if (!cmd) throw new NotFoundException("Task not found");
 
     const errorMsg = body?.error ? String(body.error) : "";
     const status = errorMsg ? "failed" : "completed";
-    db.update(agentCommands)
+    const finishedAt = new Date().toISOString();
+    await db
+      .update(tables.agentCommands)
       .set({
         status,
         output: body?.output ? String(body.output) : "",
         exitCode: Number.isFinite(Number(body?.exit_code)) ? Number(body.exit_code) : 0,
         error: errorMsg,
-        finishedAt: new Date().toISOString(),
+        finishedAt,
       })
-      .where(eq(agentCommands.id, taskId))
-      .run();
+      .where(eq(tables.agentCommands.id, taskId));
+
+    emitJobUpdatedEvent(host.userId, {
+      source: "agent_command",
+      hostId: host.id,
+      jobId: taskId,
+      status,
+      updatedAt: finishedAt,
+    });
 
     return { ok: true };
   }
 
   @Post("agent/v1/terminal/:id/opened")
   @HttpCode(200)
-  terminalOpened(@Param("id") sessionId: string, @Req() req: Request) {
-    const host = this.requireAgent(req);
-    const { db } = getDatabase();
-    db.update(terminalSessions)
+  async terminalOpened(@Param("id") sessionId: string, @Req() req: Request) {
+    const host = await this.requireAgent(req);
+    const { db, tables } = getAsyncDb();
+    await db
+      .update(tables.terminalSessions)
       .set({ state: "active" })
-      .where(and(eq(terminalSessions.id, sessionId), eq(terminalSessions.hostId, host.id)))
-      .run();
+      .where(
+        and(
+          eq(tables.terminalSessions.id, sessionId),
+          eq(tables.terminalSessions.hostId, host.id),
+        ),
+      );
     return { ok: true };
   }
 
   @Post("agent/v1/terminal/:id/output")
   @HttpCode(200)
-  terminalOutput(
+  async terminalOutput(
     @Param("id") sessionId: string,
     @Body() body: Record<string, unknown>,
     @Req() req: Request,
   ) {
-    const host = this.requireAgent(req);
-    const { db } = getDatabase();
-    const session = db
-      .select()
-      .from(terminalSessions)
-      .where(and(eq(terminalSessions.id, sessionId), eq(terminalSessions.hostId, host.id)))
-      .get();
+    const host = await this.requireAgent(req);
+    const { db, tables } = getAsyncDb();
+    const session = firstRow(
+      await db
+        .select()
+        .from(tables.terminalSessions)
+        .where(
+          and(
+            eq(tables.terminalSessions.id, sessionId),
+            eq(tables.terminalSessions.hostId, host.id),
+          ),
+        )
+        .limit(1),
+    );
     if (!session) throw new NotFoundException("Session not found");
 
     const dataB64 = String(body?.data ?? "");
     if (dataB64) {
-      db.insert(agentTerminalIo)
-        .values({
-          sessionId,
-          direction: "output",
-          data: dataB64,
-          createdAt: new Date().toISOString(),
-        })
-        .run();
-      getTerminalSessionRegistry().pushAgentOutput(sessionId, Buffer.from(dataB64, "base64").toString("utf8"));
+      await db.insert(tables.agentTerminalIo).values({
+        sessionId,
+        direction: "output",
+        data: dataB64,
+        createdAt: new Date().toISOString(),
+      });
+      getTerminalSessionRegistry().pushAgentOutput(
+        sessionId,
+        Buffer.from(dataB64, "base64").toString("utf8"),
+      );
     }
     return { ok: true };
   }
 
   @Post("agent/v1/terminal/:id/closed")
   @HttpCode(200)
-  terminalClosed(@Param("id") sessionId: string, @Req() req: Request) {
-    const host = this.requireAgent(req);
-    const { db } = getDatabase();
-    db.update(terminalSessions)
+  async terminalClosed(@Param("id") sessionId: string, @Req() req: Request) {
+    const host = await this.requireAgent(req);
+    const { db, tables } = getAsyncDb();
+    await db
+      .update(tables.terminalSessions)
       .set({ state: "closed", endedAt: new Date().toISOString() })
-      .where(and(eq(terminalSessions.id, sessionId), eq(terminalSessions.hostId, host.id)))
-      .run();
+      .where(
+        and(
+          eq(tables.terminalSessions.id, sessionId),
+          eq(tables.terminalSessions.hostId, host.id),
+        ),
+      );
     return { ok: true };
   }
 
   @Get("agent/v1/terminal/:id/next")
-  terminalNextInput(@Param("id") sessionId: string, @Req() req: Request) {
-    const host = this.requireAgent(req);
-    const { db } = getDatabase();
-    const session = db
-      .select()
-      .from(terminalSessions)
-      .where(and(eq(terminalSessions.id, sessionId), eq(terminalSessions.hostId, host.id)))
-      .get();
+  async terminalNextInput(@Param("id") sessionId: string, @Req() req: Request) {
+    const host = await this.requireAgent(req);
+    const { db, tables } = getAsyncDb();
+    const session = firstRow(
+      await db
+        .select()
+        .from(tables.terminalSessions)
+        .where(
+          and(
+            eq(tables.terminalSessions.id, sessionId),
+            eq(tables.terminalSessions.hostId, host.id),
+          ),
+        )
+        .limit(1),
+    );
     if (!session) throw new NotFoundException("Session not found");
 
-    const rows = db
+    const rows = await db
       .select()
-      .from(agentTerminalIo)
-      .where(and(eq(agentTerminalIo.sessionId, sessionId), eq(agentTerminalIo.direction, "input")))
-      .orderBy(asc(agentTerminalIo.id))
-      .limit(32)
-      .all();
+      .from(tables.agentTerminalIo)
+      .where(
+        and(
+          eq(tables.agentTerminalIo.sessionId, sessionId),
+          eq(tables.agentTerminalIo.direction, "input"),
+        ),
+      )
+      .orderBy(asc(tables.agentTerminalIo.id))
+      .limit(32);
 
     if (rows.length > 0) {
       for (const r of rows) {
-        db.delete(agentTerminalIo).where(eq(agentTerminalIo.id, r.id)).run();
+        await db.delete(tables.agentTerminalIo).where(eq(tables.agentTerminalIo.id, r.id));
       }
     }
     return {

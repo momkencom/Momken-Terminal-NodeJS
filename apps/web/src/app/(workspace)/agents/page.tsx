@@ -20,7 +20,7 @@ export default function AgentsPage() {
   return (
     <div className="space-y-6">
       <div className="grid gap-4 lg:grid-cols-2" dir={ar ? "rtl" : "ltr"}>
-        <Card className="border-primary/25 bg-gradient-to-br from-primary/5 via-card to-card">
+        <Card className="rounded-2xl border-border bg-card shadow-none">
           <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-4 space-y-0">
             <div className="space-y-1">
               <div className="flex items-center gap-2">
@@ -42,7 +42,7 @@ export default function AgentsPage() {
           </CardHeader>
         </Card>
 
-        <Card>
+        <Card className="rounded-2xl border-border bg-card shadow-none">
           <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-4 space-y-0">
             <div className="space-y-1">
               <div className="flex items-center gap-2">

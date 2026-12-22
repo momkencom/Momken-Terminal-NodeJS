@@ -18,8 +18,12 @@ process.env.PRIVILEGED_SIGNING_KEY_ID = "test-ed25519-key";
 process.env.PRIVILEGED_SIGNING_PRIVATE_KEY_FILE = signingKeyPath;
 process.env.SQLITE_DB_PATH = dbPath;
 process.env.CREDENTIAL_ENCRYPTION_KEY = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-process.env.DEMO_LOGIN_ENABLED = "true";
 process.env.REGISTRATION_MODE = "open";
+
+const TEST_ADMIN_EMAIL = "admin@example.com";
+const TEST_ADMIN_PASSWORD = "InitialAdminPass#2026!";
+const TEST_OPERATOR_EMAIL = "operator@example.com";
+const TEST_OPERATOR_PASSWORD = "SuperStrongPassword#2026!";
 
 let server: http.Server;
 let baseUrl = "";
@@ -48,6 +52,27 @@ function extractSessionCookie(res: Response): string {
     if (match) return match[1];
   }
   return "";
+}
+
+async function loginAs(email: string, password: string): Promise<string> {
+  const res = await apiFetch("/api/v1/auth/login", {
+    method: "POST",
+    cookie: "",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email, password }),
+  });
+  assert.equal(res.status, 200, `Login failed for ${email}`);
+  const cookie = extractSessionCookie(res);
+  assert.ok(cookie.startsWith("momken_session="));
+  return cookie;
+}
+
+async function getAdminCookie(): Promise<string> {
+  return loginAs(TEST_ADMIN_EMAIL, TEST_ADMIN_PASSWORD);
+}
+
+async function getOperatorCookie(): Promise<string> {
+  return loginAs(TEST_OPERATOR_EMAIL, TEST_OPERATOR_PASSWORD);
 }
 
 before(async () => {
@@ -80,20 +105,200 @@ test("healthz and v1 status respond cleanly", async () => {
   assert.equal(v1Json.status, "ok");
   assert.equal(v1Json.service, "momken-terminal-api");
   assert.equal(v1Json.database, "sqlite");
+
+  const publicCfg = await apiFetch("/api/v1/public/config", { cookie: "" });
+  assert.equal(publicCfg.status, 200);
+  const publicCfgJson = (await publicCfg.json()) as {
+    app_name: string;
+    app_slug: string;
+    app_url: string;
+    agent_binary_name: string;
+    registration_mode: string;
+  };
+  assert.equal(publicCfgJson.app_name, "Momken Terminal");
+  assert.equal(publicCfgJson.app_slug, "momken-terminal");
+  assert.equal(publicCfgJson.agent_binary_name, "momken-terminal-agent");
+  assert.equal(publicCfgJson.registration_mode, "open");
+  assert.ok(typeof publicCfgJson.app_url === "string" && publicCfgJson.app_url.length > 0);
 });
 
-test("registration, login, me, and demo-login set authenticated SQLite sessions", async () => {
+test("first-run admin setup locks after completion, demo routes return 404, and registration/login work", async () => {
   const unauth = await apiFetch("/api/v1/auth/me", { cookie: "" });
   assert.equal(unauth.status, 401);
 
+  // Clean DB requires initial admin setup
+  const statusBefore = await apiFetch("/api/v1/auth/setup/status", { cookie: "" });
+  assert.equal(statusBefore.status, 200);
+  const statusBeforeJson = (await statusBefore.json()) as {
+    setup_required: boolean;
+    admin_exists: boolean;
+  };
+  assert.equal(statusBeforeJson.setup_required, true);
+  assert.equal(statusBeforeJson.admin_exists, false);
+
+  // Demo routes are completely removed
+  const demoList = await apiFetch("/api/v1/auth/demo-accounts", { cookie: "" });
+  assert.equal(demoList.status, 404);
+  const demoPost = await apiFetch("/api/demo-login", { method: "POST", cookie: "" });
+  assert.equal(demoPost.status, 404);
+
+  // Registration is disabled until first admin is configured
+  const regConfigBefore = await apiFetch("/api/v1/auth/registration", { cookie: "" });
+  assert.equal(regConfigBefore.status, 200);
+  const regConfigBeforeJson = (await regConfigBefore.json()) as {
+    enabled: boolean;
+    setup_required: boolean;
+  };
+  assert.equal(regConfigBeforeJson.enabled, false);
+  assert.equal(regConfigBeforeJson.setup_required, true);
+
+  const regBeforeSetup = await apiFetch("/api/v1/auth/register", {
+    method: "POST",
+    cookie: "",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      email: TEST_OPERATOR_EMAIL,
+      display_name: "Operator",
+      password: TEST_OPERATOR_PASSWORD,
+    }),
+  });
+  assert.equal(regBeforeSetup.status, 403);
+
+  // Validation rejects weak password, mismatched confirmation, and invalid email
+  const weakPw = await apiFetch("/api/v1/auth/setup", {
+    method: "POST",
+    cookie: "",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      email: TEST_ADMIN_EMAIL,
+      display_name: "Root Admin",
+      password: "short",
+      confirm_password: "short",
+    }),
+  });
+  assert.equal(weakPw.status, 400);
+
+  const mismatchPw = await apiFetch("/api/v1/auth/setup", {
+    method: "POST",
+    cookie: "",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      email: TEST_ADMIN_EMAIL,
+      display_name: "Root Admin",
+      password: TEST_ADMIN_PASSWORD,
+      confirm_password: "DifferentPassword#2026!",
+    }),
+  });
+  assert.equal(mismatchPw.status, 400);
+
+  const badEmail = await apiFetch("/api/v1/auth/setup", {
+    method: "POST",
+    cookie: "",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      email: "not-an-email",
+      display_name: "Root Admin",
+      password: TEST_ADMIN_PASSWORD,
+      confirm_password: TEST_ADMIN_PASSWORD,
+    }),
+  });
+  assert.equal(badEmail.status, 400);
+
+  // First setup succeeds and signs in as admin
+  const setupRes = await apiFetch("/api/v1/auth/setup", {
+    method: "POST",
+    cookie: "",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      email: TEST_ADMIN_EMAIL,
+      display_name: "Workspace Admin",
+      password: TEST_ADMIN_PASSWORD,
+      confirm_password: TEST_ADMIN_PASSWORD,
+    }),
+  });
+  assert.equal(setupRes.status, 201);
+  const setupJson = (await setupRes.json()) as {
+    email: string;
+    role: string;
+    authenticated: boolean;
+  };
+  assert.equal(setupJson.email, TEST_ADMIN_EMAIL);
+  assert.equal(setupJson.role, "admin");
+  assert.equal(setupJson.authenticated, true);
+  sessionCookie = extractSessionCookie(setupRes);
+  assert.ok(sessionCookie.startsWith("momken_session="));
+
+  // Setup status is now locked and repeat setup returns 409
+  const statusAfter = await apiFetch("/api/v1/auth/setup/status", { cookie: "" });
+  assert.equal(statusAfter.status, 200);
+  const statusAfterJson = (await statusAfter.json()) as {
+    setup_required: boolean;
+    admin_exists: boolean;
+  };
+  assert.equal(statusAfterJson.setup_required, false);
+  assert.equal(statusAfterJson.admin_exists, true);
+
+  const repeatSetup = await apiFetch("/api/v1/auth/setup", {
+    method: "POST",
+    cookie: "",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      email: "attacker@example.com",
+      display_name: "Attacker",
+      password: "AttackerPassword#2026!",
+      confirm_password: "AttackerPassword#2026!",
+    }),
+  });
+  assert.equal(repeatSetup.status, 409);
+
+  // Login & /me work for the created admin
+  const adminCookie = await getAdminCookie();
+  const me = await apiFetch("/api/v1/auth/me", { cookie: adminCookie });
+  assert.equal(me.status, 200);
+  const meJson = (await me.json()) as { email: string; role: string; authenticated: boolean };
+  assert.equal(meJson.authenticated, true);
+  assert.equal(meJson.email, TEST_ADMIN_EMAIL);
+  assert.equal(meJson.role, "admin");
+
+  // Unset REGISTRATION_MODE defaults to closed after initial setup
+  const prevRegMode = process.env.REGISTRATION_MODE;
+  delete process.env.REGISTRATION_MODE;
+  try {
+    const defaultConfigRes = await apiFetch("/api/v1/auth/registration", { cookie: "" });
+    assert.equal(defaultConfigRes.status, 200);
+    const defaultConfig = (await defaultConfigRes.json()) as {
+      mode: string;
+      enabled: boolean;
+      setup_required: boolean;
+    };
+    assert.equal(defaultConfig.mode, "closed");
+    assert.equal(defaultConfig.enabled, false);
+    assert.equal(defaultConfig.setup_required, false);
+
+    const closedRegRes = await apiFetch("/api/v1/auth/register", {
+      method: "POST",
+      cookie: "",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        email: "blocked-by-default@example.com",
+        display_name: "Blocked User",
+        password: TEST_OPERATOR_PASSWORD,
+      }),
+    });
+    assert.equal(closedRegRes.status, 403);
+  } finally {
+    process.env.REGISTRATION_MODE = prevRegMode;
+  }
+
+  // Standard registration works when REGISTRATION_MODE=open
   const reg = await apiFetch("/api/v1/auth/register", {
     method: "POST",
     cookie: "",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      email: "operator@example.com",
+      email: TEST_OPERATOR_EMAIL,
       display_name: "Operator",
-      password: "SuperStrongPassword#2026!",
+      password: TEST_OPERATOR_PASSWORD,
     }),
   });
   assert.equal(reg.status, 201);
@@ -105,22 +310,11 @@ test("registration, login, me, and demo-login set authenticated SQLite sessions"
     cookie: "",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      email: "operator@example.com",
-      password: "SuperStrongPassword#2026!",
+      email: TEST_OPERATOR_EMAIL,
+      password: TEST_OPERATOR_PASSWORD,
     }),
   });
   assert.equal(dup.status, 409);
-
-  const demo = await apiFetch("/api/demo-login", { method: "POST", cookie: "" });
-  assert.equal(demo.status, 200);
-  sessionCookie = extractSessionCookie(demo);
-  assert.ok(sessionCookie.startsWith("momken_session="));
-
-  const me = await apiFetch("/api/v1/auth/me");
-  assert.equal(me.status, 200);
-  const meJson = (await me.json()) as { email: string; authenticated: boolean };
-  assert.equal(meJson.authenticated, true);
-  assert.equal(meJson.email, "admin@momken.local");
 });
 
 test("removed SSH host creation, host-key, diagnostics, and ssh-config endpoints return 404", async () => {
@@ -214,9 +408,26 @@ test("SSH key vault endpoints are removed (404), and secrets vault encrypts valu
 });
 
 test("agent enrollment pairs outbound agent to existing host and authenticates heartbeats", async () => {
-  const hostListRes = await apiFetch("/api/v1/hosts");
-  const existingHosts = (await hostListRes.json()) as Array<{ id: string }>;
-  const targetHostId = existingHosts[0].id;
+  const initialEnrollCreate = await apiFetch("/api/v1/agents/enrollments", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name: "edge-agent-seed" }),
+  });
+  assert.equal(initialEnrollCreate.status, 201);
+  const { code: initialCode } = (await initialEnrollCreate.json()) as { code: string };
+  const initialRegister = await apiFetch("/agent/v1/enroll", {
+    method: "POST",
+    cookie: "",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      code: initialCode,
+      name: "edge-agent-seed",
+      hostname: "edge-seed.internal",
+      version: "0.3.0",
+    }),
+  });
+  assert.equal(initialRegister.status, 200);
+  const { host_id: targetHostId } = (await initialRegister.json()) as { host_id: string };
 
   const enrollCreate = await apiFetch("/api/v1/agents/enrollments", {
     method: "POST",
@@ -571,67 +782,27 @@ test("MCP tokens, /mcp JSON-RPC 2.0 scope checks, approvals, privileged envelope
   assert.equal(lmcpRes.status, 201);
 });
 
-test("demo accounts list and multi-account login flow", async () => {
-  // 1. GET /api/v1/auth/demo-accounts returns 3 seeded accounts
+test("demo account endpoints remain disabled and removed security-events endpoint returns 404", async () => {
   const demoListRes = await apiFetch("/api/v1/auth/demo-accounts", { cookie: "" });
-  assert.equal(demoListRes.status, 200);
-  const demoListData = (await demoListRes.json()) as {
-    enabled: boolean;
-    accounts: Array<{ id: string; email: string; role: string }>;
-  };
-  assert.equal(demoListData.enabled, true);
-  assert.equal(demoListData.accounts.length, 3);
-  assert.equal(demoListData.accounts[0].id, "admin");
-  assert.equal(demoListData.accounts[1].id, "devops");
-  assert.equal(demoListData.accounts[2].id, "auditor");
+  assert.equal(demoListRes.status, 404);
 
-  // 2. Demo login as DevOps
-  const devopsLogin = await apiFetch("/api/demo-login", {
+  const demoLoginRes = await apiFetch("/api/demo-login", {
     method: "POST",
     cookie: "",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ account: "devops" }),
+    body: JSON.stringify({ account: "admin" }),
   });
-  assert.equal(devopsLogin.status, 200);
-  const devopsCookie = extractSessionCookie(devopsLogin);
-  assert.ok(devopsCookie);
-  const devopsMe = await apiFetch("/api/v1/auth/me", { cookie: devopsCookie });
-  assert.equal(devopsMe.status, 200);
-  const devopsUser = (await devopsMe.json()) as { email: string; role: string };
-  assert.equal(devopsUser.email, "devops@momken.local");
+  assert.equal(demoLoginRes.status, 404);
 
-  // DevOps has seeded remote jobs and hosts
-  const devopsJobs = await apiFetch("/api/v1/jobs", { cookie: devopsCookie });
-  assert.equal(devopsJobs.status, 200);
-  const devopsJobsData = (await devopsJobs.json()) as unknown[];
-  assert.ok(devopsJobsData.length >= 1);
+  const opCookie = await getOperatorCookie();
+  const opMe = await apiFetch("/api/v1/auth/me", { cookie: opCookie });
+  assert.equal(opMe.status, 200);
+  const opUser = (await opMe.json()) as { email: string; role: string };
+  assert.equal(opUser.email, TEST_OPERATOR_EMAIL);
+  assert.equal(opUser.role, "user");
 
-  // 3. Demo login as Auditor
-  const auditorLogin = await apiFetch("/api/demo-login", {
-    method: "POST",
-    cookie: "",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ account: "auditor" }),
-  });
-  assert.equal(auditorLogin.status, 200);
-  const auditorCookie = extractSessionCookie(auditorLogin);
-  assert.ok(auditorCookie);
-  const auditorMe = await apiFetch("/api/v1/auth/me", { cookie: auditorCookie });
-  assert.equal(auditorMe.status, 200);
-  const auditorUser = (await auditorMe.json()) as { email: string; role: string };
-  assert.equal(auditorUser.email, "auditor@momken.local");
-  assert.equal(auditorUser.role, "auditor");
-
-  // Auditor has seeded hosts and host-key history
-  const auditorHosts = await apiFetch("/api/v1/hosts", { cookie: auditorCookie });
-  assert.equal(auditorHosts.status, 200);
-  const auditorHostsData = (await auditorHosts.json()) as Array<{ id: string; name: string }>;
-  assert.ok(auditorHostsData.length >= 1);
-
-  const complianceHost = auditorHostsData.find((h) => h.name.includes("compliance"));
-  assert.ok(complianceHost);
-  const keyHistory = await apiFetch(`/api/v1/hosts/${complianceHost.id}/security-events`, {
-    cookie: auditorCookie,
+  const keyHistory = await apiFetch("/api/v1/hosts/nonexistent/security-events", {
+    cookie: opCookie,
   });
   assert.equal(keyHistory.status, 404);
 });
@@ -670,12 +841,7 @@ test("devicePowerCommand validates power action and removed custom service endpo
   assert.equal(mod.devicePowerCommand("reboot"), "systemctl reboot --no-wall || reboot");
   assert.throws(() => mod.devicePowerCommand("shutdown"));
 
-  const adminLogin = await apiFetch("/api/demo-login", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ role: "admin" }),
-  });
-  const cookie = extractSessionCookie(adminLogin);
+  const cookie = await getAdminCookie();
 
   const dockerRes = await apiFetch("/api/v1/hosts/dummy-host/docker/action", { method: "POST", cookie });
   assert.equal(dockerRes.status, 404);
@@ -694,13 +860,7 @@ test("devicePowerCommand validates power action and removed custom service endpo
 });
 
 test("webhooks API handles endpoint creation, secret masking, SSRF blocking, test dispatch, deliveries, and deletion", async () => {
-  const demoLogin = await apiFetch("/api/demo-login", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ role: "admin" }),
-  });
-  assert.equal(demoLogin.status, 200);
-  const cookie = extractSessionCookie(demoLogin);
+  const cookie = await getAdminCookie();
   assert.ok(cookie);
 
   // 0. Reject private / loopback / metadata SSRF targets
@@ -821,13 +981,7 @@ test("webhooks API handles endpoint creation, secret masking, SSRF blocking, tes
 });
 
 test("alert thresholds API supports global defaults, validation, per-device overrides, and reset", async () => {
-  const login = await apiFetch("/api/demo-login", {
-    method: "POST",
-    cookie: "",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ account: "admin" }),
-  });
-  const cookie = extractSessionCookie(login);
+  const cookie = await getAdminCookie();
 
   // Reject out-of-range thresholds
   const badRes = await apiFetch("/api/v1/settings/alert-thresholds", {
@@ -898,12 +1052,7 @@ test("alert thresholds API supports global defaults, validation, per-device over
 });
 
 test("proxy hub endpoints return 404 as custom proxy-hub services are removed", async () => {
-  const adminLogin = await apiFetch("/api/demo-login", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ role: "admin" }),
-  });
-  const cookie = extractSessionCookie(adminLogin);
+  const cookie = await getAdminCookie();
 
   const deployRes = await apiFetch("/api/v1/hosts/dummy-host/proxy-hub/deploy", {
     method: "POST",
@@ -918,13 +1067,7 @@ test("proxy hub endpoints return 404 as custom proxy-hub services are removed", 
 });
 
 test("unified audit endpoint filters results and omits sensitive fields", async () => {
-  const login = await apiFetch("/api/demo-login", {
-    method: "POST",
-    cookie: "",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ account: "admin" }),
-  });
-  const cookie = extractSessionCookie(login);
+  const cookie = await getAdminCookie();
 
   const res = await apiFetch("/api/v1/audit?limit=100", { cookie });
   assert.equal(res.status, 200);
@@ -948,21 +1091,8 @@ test("unified audit endpoint filters results and omits sensitive fields", async 
 });
 
 test("host folders CRUD and host organization normalize tags and enforce ownership", async () => {
-  const adminLogin = await apiFetch("/api/demo-login", {
-    method: "POST",
-    cookie: "",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ account: "admin" }),
-  });
-  const adminCookie = extractSessionCookie(adminLogin);
-
-  const devopsLogin = await apiFetch("/api/demo-login", {
-    method: "POST",
-    cookie: "",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ account: "devops" }),
-  });
-  const devopsCookie = extractSessionCookie(devopsLogin);
+  const adminCookie = await getAdminCookie();
+  const operatorCookie = await getOperatorCookie();
 
   // Create folder
   const createRes = await apiFetch("/api/v1/host-folders", {
@@ -995,11 +1125,39 @@ test("host folders CRUD and host organization normalize tags and enforce ownersh
   const renamed = (await renameRes.json()) as { name: string };
   assert.equal(renamed.name, "Prod Europe");
 
-  // Fetch an admin host and assign folder + tags (with normalization & dedupe)
-  const hostsRes = await apiFetch("/api/v1/hosts", { cookie: adminCookie });
-  const hostsList = (await hostsRes.json()) as Array<{ id: string }>;
-  assert.ok(hostsList.length >= 1);
-  const hostId = hostsList[0].id;
+  // Enroll an admin host and an operator host for ownership testing
+  const adminEnrollCodeRes = await apiFetch("/api/v1/agents/enrollments", {
+    method: "POST",
+    cookie: adminCookie,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name: "admin-folder-node" }),
+  });
+  assert.equal(adminEnrollCodeRes.status, 201);
+  const adminEnrollCode = (await adminEnrollCodeRes.json()) as { code: string };
+  const adminEnrollRes = await apiFetch("/agent/v1/enroll", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ code: adminEnrollCode.code, version: "0.4.2", hostname: "admin-folder.internal" }),
+  });
+  assert.equal(adminEnrollRes.status, 200);
+  const adminEnrolled = (await adminEnrollRes.json()) as { host_id: string };
+  const hostId = adminEnrolled.host_id;
+
+  const opEnrollCodeRes = await apiFetch("/api/v1/agents/enrollments", {
+    method: "POST",
+    cookie: operatorCookie,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name: "op-folder-node" }),
+  });
+  assert.equal(opEnrollCodeRes.status, 201);
+  const opEnrollCode = (await opEnrollCodeRes.json()) as { code: string };
+  const opEnrollRes = await apiFetch("/agent/v1/enroll", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ code: opEnrollCode.code, version: "0.4.2", hostname: "op-folder.internal" }),
+  });
+  assert.equal(opEnrollRes.status, 200);
+  const opEnrolled = (await opEnrollRes.json()) as { host_id: string };
 
   const orgRes = await apiFetch(`/api/v1/hosts/${hostId}/organization`, {
     method: "PUT",
@@ -1016,17 +1174,13 @@ test("host folders CRUD and host organization normalize tags and enforce ownersh
   assert.deepEqual(organized.tags, ["prod", "eu-west", "docker"]);
 
   // Cross-user folder assignment rejected
-  const devopsHostsRes = await apiFetch("/api/v1/hosts", { cookie: devopsCookie });
-  const devopsHosts = (await devopsHostsRes.json()) as Array<{ id: string }>;
-  if (devopsHosts.length > 0) {
-    const crossRes = await apiFetch(`/api/v1/hosts/${devopsHosts[0].id}/organization`, {
-      method: "PUT",
-      cookie: devopsCookie,
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ folder_id: folder.id }),
-    });
-    assert.equal(crossRes.status, 400);
-  }
+  const crossRes = await apiFetch(`/api/v1/hosts/${opEnrolled.host_id}/organization`, {
+    method: "PUT",
+    cookie: operatorCookie,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ folder_id: folder.id }),
+  });
+  assert.equal(crossRes.status, 400);
 
   // Delete folder unassigns host cleanly
   const delRes = await apiFetch(`/api/v1/host-folders/${folder.id}`, {
@@ -1040,16 +1194,13 @@ test("host folders CRUD and host organization normalize tags and enforce ownersh
   const afterHost = afterHosts.find((h) => h.id === hostId);
   assert.ok(afterHost);
   assert.equal(afterHost.folder_id, null);
+
+  await apiFetch(`/api/v1/agents/${hostId}`, { method: "DELETE", cookie: adminCookie });
+  await apiFetch(`/api/v1/agents/${opEnrolled.host_id}`, { method: "DELETE", cookie: operatorCookie });
 });
 
 test("job templates CRUD and batch job validation enforce safety and ownership", async () => {
-  const login = await apiFetch("/api/demo-login", {
-    method: "POST",
-    cookie: "",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ account: "admin" }),
-  });
-  const cookie = extractSessionCookie(login);
+  const cookie = await getAdminCookie();
 
   // Reject empty or NUL-byte command
   const emptyRes = await apiFetch("/api/v1/job-templates", {
@@ -1147,14 +1298,7 @@ test("job templates CRUD and batch job validation enforce safety and ownership",
 });
 
 test("Agent lifecycle: pending list/revoke, folder+tags enrollment, token rotation, and fleet overview", async () => {
-  const login = await apiFetch("/api/demo-login", {
-    method: "POST",
-    cookie: "",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ account: "admin" }),
-  });
-  assert.equal(login.status, 200);
-  const cookie = extractSessionCookie(login);
+  const cookie = await getAdminCookie();
 
   // Create a folder for enrollment assignment
   const folderRes = await apiFetch("/api/v1/host-folders", {
@@ -1315,14 +1459,7 @@ test("Agent lifecycle: pending list/revoke, folder+tags enrollment, token rotati
 });
 
 test("Pass 5: monitoring scheduler settings, bulk organization, alerts ack/resolve, and job schedules", async () => {
-  const login = await apiFetch("/api/demo-login", {
-    method: "POST",
-    cookie: "",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ account: "admin" }),
-  });
-  assert.equal(login.status, 200);
-  const cookie = extractSessionCookie(login);
+  const cookie = await getAdminCookie();
 
   // 1. Monitoring scheduler settings validation & persistence
   const badThreshold = await apiFetch("/api/v1/settings/monitoring", {
@@ -1592,13 +1729,7 @@ test("Pass 5: monitoring scheduler settings, bulk organization, alerts ack/resol
 });
 
 test("User preferences persist in SQLite and hydrate on auth/me", async () => {
-  const login = await apiFetch("/api/demo-login", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ account: "devops" }),
-  });
-  assert.equal(login.status, 200);
-  const cookie = extractSessionCookie(login);
+  const cookie = await getOperatorCookie();
 
   // Unauthenticated access rejected
   const unauth = await apiFetch("/api/v1/settings/preferences", { cookie: "" });
@@ -1709,14 +1840,7 @@ test("MCP Gateway routes single-endpoint calls, injects upstream auth, enforces 
   });
   assert.equal(apiMcpMissing.status, 404);
 
-  const login = await apiFetch("/api/demo-login", {
-    method: "POST",
-    cookie: "",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ account: "admin" }),
-  });
-  assert.equal(login.status, 200);
-  const cookie = extractSessionCookie(login);
+  const cookie = await getAdminCookie();
   assert.ok(cookie);
 
   // 1. Default gateway is auto-provisioned with built-in Momken upstream
@@ -2487,30 +2611,15 @@ test("MCP Gateway routes single-endpoint calls, injects upstream auth, enforces 
 });
 
 test("Marketplace catalog, OpenAPI scan-register, multi-auth install/unbind, and Admin RBAC/CRUD work end-to-end", async () => {
-  // Login as admin and non-admin (devops)
-  const adminLogin = await apiFetch("/api/demo-login", {
-    method: "POST",
-    cookie: "",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ account: "admin" }),
-  });
-  assert.equal(adminLogin.status, 200);
-  const adminCookie = extractSessionCookie(adminLogin);
-
-  const devopsLogin = await apiFetch("/api/demo-login", {
-    method: "POST",
-    cookie: "",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ account: "devops" }),
-  });
-  assert.equal(devopsLogin.status, 200);
-  const devopsCookie = extractSessionCookie(devopsLogin);
+  // Login as admin and non-admin (operator)
+  const adminCookie = await getAdminCookie();
+  const operatorCookie = await getOperatorCookie();
 
   // 1. Admin RBAC: 401 unauthenticated, 403 non-admin, 200 admin
   const unauthAdmin = await apiFetch("/api/v1/admin/overview", { cookie: "" });
   assert.equal(unauthAdmin.status, 401);
 
-  const forbiddenAdmin = await apiFetch("/api/v1/admin/overview", { cookie: devopsCookie });
+  const forbiddenAdmin = await apiFetch("/api/v1/admin/overview", { cookie: operatorCookie });
   assert.equal(forbiddenAdmin.status, 403);
 
   const okAdmin = await apiFetch("/api/v1/admin/overview", { cookie: adminCookie });
@@ -2521,7 +2630,7 @@ test("Marketplace catalog, OpenAPI scan-register, multi-auth install/unbind, and
     marketplace_apps_total: number;
     gateways_total: number;
   };
-  assert.ok(overview.users_total >= 3);
+  assert.ok(overview.users_total >= 2);
   assert.ok(overview.plans_count >= 3);
   assert.ok(overview.marketplace_apps_total >= 5);
 
@@ -2567,7 +2676,7 @@ test("Marketplace catalog, OpenAPI scan-register, multi-auth install/unbind, and
     is_active: boolean;
     plan_id: string | null;
   }>;
-  const devopsUser = usersList.find((u) => u.email === "devops@momken.local");
+  const devopsUser = usersList.find((u) => u.email === TEST_OPERATOR_EMAIL);
   assert.ok(devopsUser);
 
   const patchUserRes = await apiFetch(`/api/v1/admin/users/${devopsUser.id}`, {
@@ -2840,14 +2949,7 @@ test("Platform-managed Official OAuth Apps flow: admin registry, 1-click install
   process.env.APP_URL = baseUrl;
 
   try {
-    const adminLogin = await apiFetch("/api/demo-login", {
-      method: "POST",
-      cookie: "",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ account: "admin" }),
-    });
-    assert.equal(adminLogin.status, 200);
-    const adminCookie = extractSessionCookie(adminLogin);
+    const adminCookie = await getAdminCookie();
 
     // 1. Seeded OAuth providers exist and never expose client_secret
     const listProvRes = await apiFetch("/api/v1/admin/oauth-providers", { cookie: adminCookie });
@@ -3040,14 +3142,7 @@ test("Platform-managed Official OAuth Apps flow: admin registry, 1-click install
 });
 
 test("Quotas enforce hard blocks, billing APIs work, new official OAuth apps exist, admin creates users & force-disconnects, and test-tool executes", async () => {
-  const adminLogin = await apiFetch("/api/demo-login", {
-    method: "POST",
-    cookie: "",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ account: "admin" }),
-  });
-  assert.equal(adminLogin.status, 200);
-  const adminCookie = extractSessionCookie(adminLogin);
+  const adminCookie = await getAdminCookie();
 
   // 1. Newly seeded official OAuth apps exist in marketplace & admin OAuth providers
   const provRes = await apiFetch("/api/v1/admin/oauth-providers", { cookie: adminCookie });
@@ -3254,4 +3349,75 @@ test("Quotas enforce hard blocks, billing APIs work, new official OAuth apps exi
   sqlite.prepare("DELETE FROM mcp_gateway_upstreams WHERE user_id = ?").run(createdUser.id);
   sqlite.prepare("DELETE FROM hosts WHERE user_id = ?").run(createdUser.id);
   sqlite.prepare("DELETE FROM users WHERE id = ?").run(createdUser.id);
+});
+
+test("admin system-status enforces RBAC and reports live uptime, sqlite latency, and redis state", async () => {
+  const adminCookie = await getAdminCookie();
+  const unauthRes = await apiFetch("/api/v1/admin/system-status", { cookie: "" });
+  assert.equal(unauthRes.status, 401);
+
+  const nonAdminEmail = `status-user-${Date.now()}@example.com`;
+  const createRes = await apiFetch("/api/v1/admin/users", {
+    method: "POST",
+    cookie: adminCookie,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      name: "Status Operator",
+      email: nonAdminEmail,
+      password: "OperatorPassword#2026!",
+      role: "user",
+    }),
+  });
+  assert.equal(createRes.status, 201);
+  const created = (await createRes.json()) as { id: string };
+
+  const loginRes = await apiFetch("/api/v1/auth/login", {
+    method: "POST",
+    cookie: "",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      email: nonAdminEmail,
+      password: "OperatorPassword#2026!",
+    }),
+  });
+  assert.equal(loginRes.status, 200);
+  const setCookie = loginRes.headers.get("set-cookie") ?? "";
+  const operatorCookie = setCookie.split(";")[0] ?? "";
+
+  const forbiddenRes = await apiFetch("/api/v1/admin/system-status", { cookie: operatorCookie });
+  assert.equal(forbiddenRes.status, 403);
+
+  const prevRedisUrl = process.env.REDIS_URL;
+  delete process.env.REDIS_URL;
+  try {
+    const okRes = await apiFetch("/api/v1/admin/system-status", { cookie: adminCookie });
+    assert.equal(okRes.status, 200);
+    const body = (await okRes.json()) as {
+      overall_status: string;
+      checked_at: string;
+      uptime_seconds: number;
+      started_at: string;
+      database: { engine: string; status: string; latency_ms: number | null };
+      redis: { configured: boolean; status: string; latency_ms: number | null; error_code: string | null };
+    };
+    assert.equal(body.overall_status, "healthy");
+    assert.ok(body.uptime_seconds >= 0);
+    assert.ok(Date.parse(body.checked_at) > 0);
+    assert.ok(Date.parse(body.started_at) > 0);
+    assert.equal(body.database.engine, "sqlite");
+    assert.equal(body.database.status, "connected");
+    assert.equal(typeof body.database.latency_ms, "number");
+    assert.ok((body.database.latency_ms ?? -1) >= 0);
+    assert.equal(body.redis.configured, false);
+    assert.equal(body.redis.status, "not_configured");
+    assert.equal(body.redis.latency_ms, null);
+    assert.equal(body.redis.error_code, null);
+  } finally {
+    if (prevRedisUrl === undefined) delete process.env.REDIS_URL;
+    else process.env.REDIS_URL = prevRedisUrl;
+    // @ts-expect-error Compiled JS output has declarations disabled
+    const { getDatabase } = (await import("../dist/db/index.js")) as typeof import("../src/db");
+    const { sqlite } = getDatabase();
+    sqlite.prepare("DELETE FROM users WHERE id = ?").run(created.id);
+  }
 });

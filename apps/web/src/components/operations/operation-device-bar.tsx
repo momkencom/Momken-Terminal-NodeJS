@@ -56,7 +56,7 @@ export function OperationDeviceBar({
 
   return (
     <div className="space-y-3">
-      <div className="flex flex-col gap-4 rounded-xl border border-border bg-card p-4 lg:flex-row lg:items-center lg:justify-between">
+      <div className="flex flex-col gap-4 rounded-2xl border border-border bg-card p-4 lg:flex-row lg:items-center lg:justify-between">
         <div className="flex min-w-0 items-start gap-3">
           <Button
             size="icon"
@@ -161,7 +161,7 @@ export function OperationDeviceBar({
 export function OperationNoHostState({ locale }: { locale: "ar" | "en" }) {
   const ar = locale === "ar";
   return (
-    <Card className="shadow-none">
+    <Card className="rounded-2xl border-border bg-card shadow-none">
       <CardContent className="flex flex-col items-center gap-3 p-10 text-center">
         <Server className="size-8 text-muted-foreground" />
         <div className="space-y-1">
@@ -195,7 +195,7 @@ export function OperationErrorState({
 }) {
   const ar = locale === "ar";
   return (
-    <Card className="shadow-none">
+    <Card className="rounded-2xl border-border bg-card shadow-none">
       <CardContent className="flex flex-col gap-3 p-6 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex items-start gap-3">
           {offlineAgent ? (

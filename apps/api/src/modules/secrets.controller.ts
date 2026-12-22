@@ -14,8 +14,8 @@ import {
   UseGuards,
 } from "@nestjs/common";
 import { and, desc, eq } from "drizzle-orm";
-import { getDatabase } from "../db";
-import { hosts, secrets } from "../db/schema";
+import { firstRow, getAsyncDb, isUniqueConstraintError } from "../db";
+import type { secrets as secretsTable } from "../db/schema";
 import { CurrentUser, SessionAuthGuard, type AuthenticatedUser } from "../common/auth.guard";
 import { decryptSecret, encryptSecret, getEncryptionKey } from "../common/secretbox";
 import {
@@ -26,7 +26,7 @@ import {
 } from "../common/validation";
 import { recordAuditEvent } from "../terminal-engine/host-loader";
 
-function serializeSecret(row: typeof secrets.$inferSelect) {
+function serializeSecret(row: typeof secretsTable.$inferSelect) {
   return {
     id: row.id,
     name: row.name,
@@ -42,28 +42,30 @@ function serializeSecret(row: typeof secrets.$inferSelect) {
   };
 }
 
-export function resolveJobSecretBindings(
+export async function resolveJobSecretBindings(
   userId: string,
   hostId: string,
   environment: string,
   secretRefs: Record<string, string> | undefined,
-): { env: Record<string, string>; secretIds: string[] } {
+): Promise<{ env: Record<string, string>; secretIds: string[] }> {
   validateSecretEnvironmentVariables(environment, secretRefs);
   if (!secretRefs || Object.keys(secretRefs).length === 0) {
     return { env: {}, secretIds: [] };
   }
-  const { db } = getDatabase();
+  const { db, tables } = getAsyncDb();
   const encKey = getEncryptionKey();
   const resolved: Record<string, string> = {};
   const secretIds: string[] = [];
 
   for (const [envVar, ref] of Object.entries(secretRefs)) {
     const secretId = ref.replace("vault://secrets/", "");
-    const row = db
-      .select()
-      .from(secrets)
-      .where(and(eq(secrets.id, secretId), eq(secrets.userId, userId)))
-      .get();
+    const row = firstRow(
+      await db
+        .select()
+        .from(tables.secrets)
+        .where(and(eq(tables.secrets.id, secretId), eq(tables.secrets.userId, userId)))
+        .limit(1),
+    );
     if (!row) {
       throw new Error(`Referenced secret "${secretId}" not found`);
     }
@@ -83,19 +85,18 @@ export function resolveJobSecretBindings(
 @UseGuards(SessionAuthGuard)
 export class SecretsController {
   @Get()
-  listSecrets(@CurrentUser() user: AuthenticatedUser) {
-    const { db } = getDatabase();
-    return db
+  async listSecrets(@CurrentUser() user: AuthenticatedUser) {
+    const { db, tables } = getAsyncDb();
+    const rows = await db
       .select()
-      .from(secrets)
-      .where(eq(secrets.userId, user.id))
-      .orderBy(desc(secrets.updatedAt))
-      .all()
-      .map(serializeSecret);
+      .from(tables.secrets)
+      .where(eq(tables.secrets.userId, user.id))
+      .orderBy(desc(tables.secrets.updatedAt));
+    return rows.map(serializeSecret);
   }
 
   @Post()
-  createSecret(
+  async createSecret(
     @Body() body: Record<string, unknown>,
     @CurrentUser() user: AuthenticatedUser,
   ) {
@@ -123,14 +124,16 @@ export class SecretsController {
       throw new BadRequestException("Secret value is required and must be at most 32 KiB");
     }
 
-    const { db } = getDatabase();
+    const { db, tables } = getAsyncDb();
     if (scope === "host") {
       if (!scopeRef) throw new BadRequestException("scope_ref is required for host-scoped secret");
-      const host = db
-        .select({ id: hosts.id })
-        .from(hosts)
-        .where(and(eq(hosts.id, scopeRef), eq(hosts.userId, user.id)))
-        .get();
+      const host = firstRow(
+        await db
+          .select({ id: tables.hosts.id })
+          .from(tables.hosts)
+          .where(and(eq(tables.hosts.id, scopeRef), eq(tables.hosts.userId, user.id)))
+          .limit(1),
+      );
       if (!host) throw new BadRequestException("Selected host not found");
     } else if (scope === "global" || scope === "environment") {
       scopeRef = "";
@@ -141,8 +144,10 @@ export class SecretsController {
     const id = crypto.randomUUID();
     const now = new Date().toISOString();
 
+    let createdRow: typeof secretsTable.$inferSelect | undefined;
     try {
-      db.insert(secrets)
+      const inserted = await db
+        .insert(tables.secrets)
         .values({
           id,
           userId: user.id,
@@ -157,13 +162,19 @@ export class SecretsController {
           createdAt: now,
           updatedAt: now,
         })
-        .run();
-    } catch {
-      throw new ConflictException("A secret with this name and scope already exists");
+        .returning();
+      createdRow = inserted[0];
+    } catch (err) {
+      if (isUniqueConstraintError(err)) {
+        throw new ConflictException("A secret with this name and scope already exists");
+      }
+      throw err;
     }
 
-    const created = db.select().from(secrets).where(eq(secrets.id, id)).get()!;
-    recordAuditEvent({
+    const created =
+      createdRow ??
+      firstRow(await db.select().from(tables.secrets).where(eq(tables.secrets.id, id)).limit(1))!;
+    await recordAuditEvent({
       userId: user.id,
       action: "secret.created",
       resourceType: "secret",
@@ -174,17 +185,19 @@ export class SecretsController {
   }
 
   @Put(":id")
-  updateSecret(
+  async updateSecret(
     @Param("id") id: string,
     @Body() body: Record<string, unknown>,
     @CurrentUser() user: AuthenticatedUser,
   ) {
-    const { db } = getDatabase();
-    const existing = db
-      .select()
-      .from(secrets)
-      .where(and(eq(secrets.id, id), eq(secrets.userId, user.id)))
-      .get();
+    const { db, tables } = getAsyncDb();
+    const existing = firstRow(
+      await db
+        .select()
+        .from(tables.secrets)
+        .where(and(eq(tables.secrets.id, id), eq(tables.secrets.userId, user.id)))
+        .limit(1),
+    );
     if (!existing) throw new NotFoundException("Secret not found");
 
     const name = body?.name !== undefined ? String(body.name).trim() : existing.name;
@@ -216,8 +229,10 @@ export class SecretsController {
     }
 
     const now = new Date().toISOString();
+    let updatedRow: typeof secretsTable.$inferSelect | undefined;
     try {
-      db.update(secrets)
+      const updatedRows = await db
+        .update(tables.secrets)
         .set({
           name,
           description,
@@ -229,14 +244,20 @@ export class SecretsController {
           version: nextVersion,
           updatedAt: now,
         })
-        .where(and(eq(secrets.id, id), eq(secrets.userId, user.id)))
-        .run();
-    } catch {
-      throw new ConflictException("Secret name/scope conflicts with an existing secret");
+        .where(and(eq(tables.secrets.id, id), eq(tables.secrets.userId, user.id)))
+        .returning();
+      updatedRow = updatedRows[0];
+    } catch (err) {
+      if (isUniqueConstraintError(err)) {
+        throw new ConflictException("Secret name/scope conflicts with an existing secret");
+      }
+      throw err;
     }
 
-    const updated = db.select().from(secrets).where(eq(secrets.id, id)).get()!;
-    recordAuditEvent({
+    const updated =
+      updatedRow ??
+      firstRow(await db.select().from(tables.secrets).where(eq(tables.secrets.id, id)).limit(1))!;
+    await recordAuditEvent({
       userId: user.id,
       action: "secret.updated",
       resourceType: "secret",
@@ -248,17 +269,21 @@ export class SecretsController {
 
   @Delete(":id")
   @HttpCode(200)
-  deleteSecret(@Param("id") id: string, @CurrentUser() user: AuthenticatedUser) {
-    const { db } = getDatabase();
-    const existing = db
-      .select({ id: secrets.id, name: secrets.name })
-      .from(secrets)
-      .where(and(eq(secrets.id, id), eq(secrets.userId, user.id)))
-      .get();
+  async deleteSecret(@Param("id") id: string, @CurrentUser() user: AuthenticatedUser) {
+    const { db, tables } = getAsyncDb();
+    const existing = firstRow(
+      await db
+        .select({ id: tables.secrets.id, name: tables.secrets.name })
+        .from(tables.secrets)
+        .where(and(eq(tables.secrets.id, id), eq(tables.secrets.userId, user.id)))
+        .limit(1),
+    );
     if (!existing) throw new NotFoundException("Secret not found");
 
-    db.delete(secrets).where(and(eq(secrets.id, id), eq(secrets.userId, user.id))).run();
-    recordAuditEvent({
+    await db
+      .delete(tables.secrets)
+      .where(and(eq(tables.secrets.id, id), eq(tables.secrets.userId, user.id)));
+    await recordAuditEvent({
       userId: user.id,
       action: "secret.deleted",
       resourceType: "secret",

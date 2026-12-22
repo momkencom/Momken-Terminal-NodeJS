@@ -2,14 +2,14 @@ import "reflect-metadata";
 import type { Express } from "express";
 import { NestFactory } from "@nestjs/core";
 import { AppModule } from "./app.module";
-import { getDatabase } from "./db";
+import { initDatabase } from "./db";
 
 const globalForNest = globalThis as typeof globalThis & {
   __momkenNestExpressPromise?: Promise<Express>;
 };
 
 export async function createNestExpressHandler(): Promise<Express> {
-  getDatabase();
+  await initDatabase();
   const app = await NestFactory.create(AppModule, {
     logger: ["error", "warn"],
   });

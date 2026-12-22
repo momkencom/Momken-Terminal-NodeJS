@@ -7,16 +7,8 @@ import {
   NotFoundException,
 } from "@nestjs/common";
 import { and, desc, eq, or } from "drizzle-orm";
-import { getDatabase } from "../db";
-import {
-  appConnections,
-  appMarketplaceInstalls,
-  appMarketplaceItems,
-  marketplaceOauthProviders,
-  mcpGateways,
-  mcpGatewayUpstreams,
-  type GatewayDiscoveredToolRecord,
-} from "../db/schema";
+import { firstRow, getAsyncDb } from "../db";
+import type { GatewayDiscoveredToolRecord } from "../db/schema";
 import { decryptSecret, encryptSecret, getEncryptionKey } from "../common/secretbox";
 import { recordAuditEvent } from "../terminal-engine/host-loader";
 import {
@@ -55,31 +47,44 @@ export class MarketplaceService {
       this.resolveDynamicHeadersForUpstream(upstreamId);
   }
 
-  listApps(userId: string) {
-    const { db } = getDatabase();
-    const items = db
-      .select()
-      .from(appMarketplaceItems)
-      .where(or(eq(appMarketplaceItems.isPublic, true), eq(appMarketplaceItems.publisherId, userId)))
-      .orderBy(desc(appMarketplaceItems.verified), desc(appMarketplaceItems.downloadsCount))
-      .all();
+  async listApps(userId: string) {
+    const { db, tables } = getAsyncDb();
+    const [items, providers, installs, connections, gateways] = await Promise.all([
+      db
+        .select()
+        .from(tables.appMarketplaceItems)
+        .where(
+          or(
+            eq(tables.appMarketplaceItems.isPublic, true),
+            eq(tables.appMarketplaceItems.publisherId, userId),
+          ),
+        )
+        .orderBy(
+          desc(tables.appMarketplaceItems.verified),
+          desc(tables.appMarketplaceItems.downloadsCount),
+        ),
+      db.select().from(tables.marketplaceOauthProviders),
+      db
+        .select()
+        .from(tables.appMarketplaceInstalls)
+        .where(eq(tables.appMarketplaceInstalls.userId, userId)),
+      db
+        .select()
+        .from(tables.appConnections)
+        .where(eq(tables.appConnections.userId, userId))
+        .orderBy(desc(tables.appConnections.createdAt)),
+      db
+        .select({
+          id: tables.mcpGateways.id,
+          name: tables.mcpGateways.name,
+          slug: tables.mcpGateways.slug,
+        })
+        .from(tables.mcpGateways)
+        .where(eq(tables.mcpGateways.userId, userId)),
+    ]);
 
-    const providers = db.select().from(marketplaceOauthProviders).all();
     const providerByAppId = new Map(providers.map((p) => [p.appId, p]));
-
-    const installs = db
-      .select()
-      .from(appMarketplaceInstalls)
-      .where(eq(appMarketplaceInstalls.userId, userId))
-      .all();
     const installByAppId = new Map(installs.map((i) => [i.appId, i]));
-
-    const connections = db
-      .select()
-      .from(appConnections)
-      .where(eq(appConnections.userId, userId))
-      .orderBy(desc(appConnections.createdAt))
-      .all();
     const connectionsByAppId = new Map<string, typeof connections>();
     for (const c of connections) {
       if (c.status === "revoked") continue;
@@ -87,12 +92,6 @@ export class MarketplaceService {
       list.push(c);
       connectionsByAppId.set(c.appId, list);
     }
-
-    const gateways = db
-      .select({ id: mcpGateways.id, name: mcpGateways.name, slug: mcpGateways.slug })
-      .from(mcpGateways)
-      .where(eq(mcpGateways.userId, userId))
-      .all();
 
     const callbackUrl = getMarketplaceOAuthRedirectUri();
 
@@ -325,7 +324,7 @@ export class MarketplaceService {
     let description = String(body.description ?? "").trim().slice(0, 400);
     let endpointUrl = String(body.endpoint_url ?? "").trim();
     const category = String(body.category ?? "developer_tools").trim().slice(0, 50) || "developer_tools";
-    const isPublic = body.is_public === true; // Custom apps default to private unless explicitly shared
+    const isPublic = body.is_public === true;
     let discoveredTools: GatewayDiscoveredToolRecord[] = [];
     let openapiSpecJson = "";
 
@@ -351,47 +350,47 @@ export class MarketplaceService {
     }
 
     const baseSlug = buildMarketplaceSlug(name, body.slug ? String(body.slug) : undefined);
-    const { db } = getDatabase();
-    const existingSlug = db
-      .select({ id: appMarketplaceItems.id })
-      .from(appMarketplaceItems)
-      .where(eq(appMarketplaceItems.slug, baseSlug))
-      .get();
+    const { db, tables } = getAsyncDb();
+    const existingSlug = firstRow(
+      await db
+        .select({ id: tables.appMarketplaceItems.id })
+        .from(tables.appMarketplaceItems)
+        .where(eq(tables.appMarketplaceItems.slug, baseSlug))
+        .limit(1),
+    );
     const slug = existingSlug ? `${baseSlug}-${crypto.randomBytes(2).toString("hex")}` : baseSlug;
 
     const appId = crypto.randomUUID();
     const now = new Date().toISOString();
 
-    db.insert(appMarketplaceItems)
-      .values({
-        id: appId,
-        publisherId: userId,
-        name,
-        slug,
-        category,
-        appType,
-        sourceType: "custom",
-        authMode: authType === "none" ? "none" : authType === "api_key" ? "api_key" : "manual_token",
-        requestedScopes: [],
-        description,
-        manifestUrl: appType === "mcp" ? `${endpointUrl.replace(/\/+$/, "")}/.well-known/mcp.json` : "",
-        endpointUrl,
-        authType,
-        authHeaderName,
-        capabilities: appType === "openapi" ? ["tools", "openapi"] : ["tools", "resources"],
-        discoveredTools,
-        openapiSpecJson,
-        verified: false,
-        isPublic,
-        downloadsCount: 0,
-        createdAt: now,
-        updatedAt: now,
-      })
-      .run();
+    await db.insert(tables.appMarketplaceItems).values({
+      id: appId,
+      publisherId: userId,
+      name,
+      slug,
+      category,
+      appType,
+      sourceType: "custom",
+      authMode: authType === "none" ? "none" : authType === "api_key" ? "api_key" : "manual_token",
+      requestedScopes: [],
+      description,
+      manifestUrl: appType === "mcp" ? `${endpointUrl.replace(/\/+$/, "")}/.well-known/mcp.json` : "",
+      endpointUrl,
+      authType,
+      authHeaderName,
+      capabilities: appType === "openapi" ? ["tools", "openapi"] : ["tools", "resources"],
+      discoveredTools,
+      openapiSpecJson,
+      verified: false,
+      isPublic,
+      downloadsCount: 0,
+      createdAt: now,
+      updatedAt: now,
+    });
 
     const installResult = await this.installApp(userId, appId, body);
 
-    recordAuditEvent({
+    await recordAuditEvent({
       userId,
       actorType: "user",
       action: "marketplace.custom_app_registered",
@@ -428,36 +427,51 @@ export class MarketplaceService {
   }
 
   async installApp(userId: string, appId: string, body: Record<string, unknown>) {
-    const { db } = getDatabase();
-    const app = db
-      .select()
-      .from(appMarketplaceItems)
-      .where(eq(appMarketplaceItems.id, appId))
-      .get();
+    const { db, tables } = getAsyncDb();
+    const app = firstRow(
+      await db
+        .select()
+        .from(tables.appMarketplaceItems)
+        .where(eq(tables.appMarketplaceItems.id, appId))
+        .limit(1),
+    );
     if (!app) {
       throw new NotFoundException("Marketplace app not found");
     }
 
-    const defaultGateway = this.gatewayService.ensureDefaultGateway(userId);
+    const defaultGateway = await this.gatewayService.ensureDefaultGateway(userId);
     const targetGatewayId = String(body.gateway_id ?? "").trim() || defaultGateway.id;
-    const targetGw = db
-      .select()
-      .from(mcpGateways)
-      .where(and(eq(mcpGateways.id, targetGatewayId), eq(mcpGateways.userId, userId)))
-      .get();
+    const targetGw = firstRow(
+      await db
+        .select()
+        .from(tables.mcpGateways)
+        .where(
+          and(
+            eq(tables.mcpGateways.id, targetGatewayId),
+            eq(tables.mcpGateways.userId, userId),
+          ),
+        )
+        .limit(1),
+    );
     if (!targetGw) {
       throw new NotFoundException("Target MCP gateway not found");
     }
 
-    const existingInstall = db
-      .select()
-      .from(appMarketplaceInstalls)
-      .where(and(eq(appMarketplaceInstalls.userId, userId), eq(appMarketplaceInstalls.appId, appId)))
-      .get();
+    const existingInstall = firstRow(
+      await db
+        .select()
+        .from(tables.appMarketplaceInstalls)
+        .where(
+          and(
+            eq(tables.appMarketplaceInstalls.userId, userId),
+            eq(tables.appMarketplaceInstalls.appId, appId),
+          ),
+        )
+        .limit(1),
+    );
 
     const now = new Date().toISOString();
 
-    // Official managed_oauth apps: Install is a clean 1-click workspace step — authorization happens via OAuth popup!
     const isManagedOAuth =
       app.authMode === "managed_oauth" &&
       body.manual_override !== true &&
@@ -468,31 +482,29 @@ export class MarketplaceService {
 
     if (isManagedOAuth) {
       if (existingInstall) {
-        db.update(appMarketplaceInstalls)
+        await db
+          .update(tables.appMarketplaceInstalls)
           .set({ gatewayId: targetGw.id })
-          .where(eq(appMarketplaceInstalls.id, existingInstall.id))
-          .run();
+          .where(eq(tables.appMarketplaceInstalls.id, existingInstall.id));
       } else {
-        db.insert(appMarketplaceInstalls)
-          .values({
-            id: crypto.randomUUID(),
-            userId,
-            appId,
-            upstreamId: null,
-            gatewayId: targetGw.id,
-            connectionId: null,
-            status: "installed",
-            credentialsCiphertext: "",
-            installedAt: now,
-          })
-          .run();
-        db.update(appMarketplaceItems)
+        await db.insert(tables.appMarketplaceInstalls).values({
+          id: crypto.randomUUID(),
+          userId,
+          appId,
+          upstreamId: null,
+          gatewayId: targetGw.id,
+          connectionId: null,
+          status: "installed",
+          credentialsCiphertext: "",
+          installedAt: now,
+        });
+        await db
+          .update(tables.appMarketplaceItems)
           .set({ downloadsCount: (app.downloadsCount || 0) + 1, updatedAt: now })
-          .where(eq(appMarketplaceItems.id, appId))
-          .run();
+          .where(eq(tables.appMarketplaceItems.id, appId));
       }
 
-      recordAuditEvent({
+      await recordAuditEvent({
         userId,
         actorType: "user",
         action: "marketplace.app_installed",
@@ -529,13 +541,20 @@ export class MarketplaceService {
     let upstreamDto;
 
     if (existingInstall?.upstreamId) {
-      const existingUp = db
-        .select({ id: mcpGatewayUpstreams.id })
-        .from(mcpGatewayUpstreams)
-        .where(and(eq(mcpGatewayUpstreams.id, existingInstall.upstreamId), eq(mcpGatewayUpstreams.userId, userId)))
-        .get();
+      const existingUp = firstRow(
+        await db
+          .select({ id: tables.mcpGatewayUpstreams.id })
+          .from(tables.mcpGatewayUpstreams)
+          .where(
+            and(
+              eq(tables.mcpGatewayUpstreams.id, existingInstall.upstreamId),
+              eq(tables.mcpGatewayUpstreams.userId, userId),
+            ),
+          )
+          .limit(1),
+      );
       if (existingUp) {
-        upstreamDto = this.gatewayService.updateUpstream(userId, existingUp.id, {
+        upstreamDto = await this.gatewayService.updateUpstream(userId, existingUp.id, {
           name: app.name,
           description: app.description,
           endpoint_url: app.endpointUrl,
@@ -549,15 +568,22 @@ export class MarketplaceService {
 
     if (!upstreamDto) {
       let candidateSlug = app.slug;
-      const slugConflict = db
-        .select({ id: mcpGatewayUpstreams.id })
-        .from(mcpGatewayUpstreams)
-        .where(and(eq(mcpGatewayUpstreams.userId, userId), eq(mcpGatewayUpstreams.slug, candidateSlug)))
-        .get();
+      const slugConflict = firstRow(
+        await db
+          .select({ id: tables.mcpGatewayUpstreams.id })
+          .from(tables.mcpGatewayUpstreams)
+          .where(
+            and(
+              eq(tables.mcpGatewayUpstreams.userId, userId),
+              eq(tables.mcpGatewayUpstreams.slug, candidateSlug),
+            ),
+          )
+          .limit(1),
+      );
       if (slugConflict) {
         candidateSlug = `${app.slug}-${crypto.randomBytes(2).toString("hex")}`;
       }
-      upstreamDto = this.gatewayService.createUpstream(userId, {
+      upstreamDto = await this.gatewayService.createUpstream(userId, {
         name: app.name,
         slug: candidateSlug,
         description: app.description,
@@ -571,7 +597,7 @@ export class MarketplaceService {
       });
     }
 
-    this.gatewayService.setUpstreamBinding(userId, targetGw.id, upstreamDto.id, {
+    await this.gatewayService.setUpstreamBinding(userId, targetGw.id, upstreamDto.id, {
       enabled: true,
       tool_prefix: upstreamDto.slug,
     });
@@ -586,7 +612,8 @@ export class MarketplaceService {
     }
 
     if (existingInstall) {
-      db.update(appMarketplaceInstalls)
+      await db
+        .update(tables.appMarketplaceInstalls)
         .set({
           upstreamId: upstreamDto.id,
           gatewayId: targetGw.id,
@@ -594,29 +621,26 @@ export class MarketplaceService {
           credentialsCiphertext: credentialsCiphertext || existingInstall.credentialsCiphertext,
           installedAt: now,
         })
-        .where(eq(appMarketplaceInstalls.id, existingInstall.id))
-        .run();
+        .where(eq(tables.appMarketplaceInstalls.id, existingInstall.id));
     } else {
-      db.insert(appMarketplaceInstalls)
-        .values({
-          id: crypto.randomUUID(),
-          userId,
-          appId,
-          upstreamId: upstreamDto.id,
-          gatewayId: targetGw.id,
-          connectionId: null,
-          status: "connected",
-          credentialsCiphertext,
-          installedAt: now,
-        })
-        .run();
-      db.update(appMarketplaceItems)
+      await db.insert(tables.appMarketplaceInstalls).values({
+        id: crypto.randomUUID(),
+        userId,
+        appId,
+        upstreamId: upstreamDto.id,
+        gatewayId: targetGw.id,
+        connectionId: null,
+        status: "connected",
+        credentialsCiphertext,
+        installedAt: now,
+      });
+      await db
+        .update(tables.appMarketplaceItems)
         .set({ downloadsCount: (app.downloadsCount || 0) + 1, updatedAt: now })
-        .where(eq(appMarketplaceItems.id, appId))
-        .run();
+        .where(eq(tables.appMarketplaceItems.id, appId));
     }
 
-    recordAuditEvent({
+    await recordAuditEvent({
       userId,
       actorType: "user",
       action: "marketplace.app_installed",
@@ -640,22 +664,26 @@ export class MarketplaceService {
     };
   }
 
-  startOAuthConnect(userId: string, appId: string, body: Record<string, unknown>) {
-    const { db } = getDatabase();
-    const app = db
-      .select()
-      .from(appMarketplaceItems)
-      .where(eq(appMarketplaceItems.id, appId))
-      .get();
+  async startOAuthConnect(userId: string, appId: string, body: Record<string, unknown>) {
+    const { db, tables } = getAsyncDb();
+    const app = firstRow(
+      await db
+        .select()
+        .from(tables.appMarketplaceItems)
+        .where(eq(tables.appMarketplaceItems.id, appId))
+        .limit(1),
+    );
     if (!app) {
       throw new NotFoundException("Marketplace app not found");
     }
 
-    const provider = db
-      .select()
-      .from(marketplaceOauthProviders)
-      .where(eq(marketplaceOauthProviders.appId, appId))
-      .get();
+    const provider = firstRow(
+      await db
+        .select()
+        .from(tables.marketplaceOauthProviders)
+        .where(eq(tables.marketplaceOauthProviders.appId, appId))
+        .limit(1),
+    );
     if (!provider || !provider.enabled) {
       throw new BadRequestException("This app does not have an active platform OAuth provider");
     }
@@ -667,42 +695,53 @@ export class MarketplaceService {
       );
     }
 
-    const defaultGateway = this.gatewayService.ensureDefaultGateway(userId);
+    const defaultGateway = await this.gatewayService.ensureDefaultGateway(userId);
     const targetGatewayId = String(body.gateway_id ?? "").trim() || defaultGateway.id;
-    const targetGw = db
-      .select()
-      .from(mcpGateways)
-      .where(and(eq(mcpGateways.id, targetGatewayId), eq(mcpGateways.userId, userId)))
-      .get();
+    const targetGw = firstRow(
+      await db
+        .select()
+        .from(tables.mcpGateways)
+        .where(
+          and(
+            eq(tables.mcpGateways.id, targetGatewayId),
+            eq(tables.mcpGateways.userId, userId),
+          ),
+        )
+        .limit(1),
+    );
     if (!targetGw) {
       throw new NotFoundException("Target MCP gateway not found");
     }
 
-    // Ensure install record exists before redirecting
-    const existingInstall = db
-      .select()
-      .from(appMarketplaceInstalls)
-      .where(and(eq(appMarketplaceInstalls.userId, userId), eq(appMarketplaceInstalls.appId, appId)))
-      .get();
+    const existingInstall = firstRow(
+      await db
+        .select()
+        .from(tables.appMarketplaceInstalls)
+        .where(
+          and(
+            eq(tables.appMarketplaceInstalls.userId, userId),
+            eq(tables.appMarketplaceInstalls.appId, appId),
+          ),
+        )
+        .limit(1),
+    );
     const now = new Date().toISOString();
     if (!existingInstall) {
-      db.insert(appMarketplaceInstalls)
-        .values({
-          id: crypto.randomUUID(),
-          userId,
-          appId,
-          upstreamId: null,
-          gatewayId: targetGw.id,
-          connectionId: null,
-          status: "installed",
-          credentialsCiphertext: "",
-          installedAt: now,
-        })
-        .run();
-      db.update(appMarketplaceItems)
+      await db.insert(tables.appMarketplaceInstalls).values({
+        id: crypto.randomUUID(),
+        userId,
+        appId,
+        upstreamId: null,
+        gatewayId: targetGw.id,
+        connectionId: null,
+        status: "installed",
+        credentialsCiphertext: "",
+        installedAt: now,
+      });
+      await db
+        .update(tables.appMarketplaceItems)
         .set({ downloadsCount: (app.downloadsCount || 0) + 1, updatedAt: now })
-        .where(eq(appMarketplaceItems.id, appId))
-        .run();
+        .where(eq(tables.appMarketplaceItems.id, appId));
     }
 
     const requestedScopes = normalizeScopes(
@@ -777,17 +816,21 @@ export class MarketplaceService {
       };
     }
 
-    const { db } = getDatabase();
-    const app = db
-      .select()
-      .from(appMarketplaceItems)
-      .where(eq(appMarketplaceItems.id, stateRecord.appId))
-      .get();
-    const provider = db
-      .select()
-      .from(marketplaceOauthProviders)
-      .where(eq(marketplaceOauthProviders.appId, stateRecord.appId))
-      .get();
+    const { db, tables } = getAsyncDb();
+    const [app, provider] = await Promise.all([
+      db
+        .select()
+        .from(tables.appMarketplaceItems)
+        .where(eq(tables.appMarketplaceItems.id, stateRecord.appId))
+        .limit(1)
+        .then(firstRow),
+      db
+        .select()
+        .from(tables.marketplaceOauthProviders)
+        .where(eq(tables.marketplaceOauthProviders.appId, stateRecord.appId))
+        .limit(1)
+        .then(firstRow),
+    ]);
     if (!app || !provider) {
       return { success: false, status: 404, error: "Marketplace app or OAuth provider not found" };
     }
@@ -840,7 +883,6 @@ export class MarketplaceService {
       };
     }
 
-    // Slack v2 puts bot access_token at root or authed_user.access_token
     const accessToken = String(
       tokenData.access_token ??
         (tokenData.authed_user as { access_token?: string } | undefined)?.access_token ??
@@ -864,36 +906,33 @@ export class MarketplaceService {
         ? provider.defaultScopes
         : [];
 
-    // Best-effort account identity lookup (never fails the OAuth connection if profile lookup errors)
     const profile = await this.fetchProviderAccountIdentity(provider.providerKey, provider.userinfoUrl, accessToken);
 
     const encKey = getEncryptionKey();
     const connectionId = crypto.randomUUID();
     const now = new Date().toISOString();
 
-    db.insert(appConnections)
-      .values({
-        id: connectionId,
-        userId: stateRecord.userId,
-        appId: app.id,
-        label: stateRecord.label,
-        externalAccountId: profile.id,
-        externalAccountLabel: profile.label,
-        grantedScopes,
-        accessTokenCiphertext: encryptSecret(encKey, accessToken),
-        refreshTokenCiphertext: refreshToken ? encryptSecret(encKey, refreshToken) : "",
-        expiresAt,
-        status: "active",
-        lastRefreshedAt: now,
-        lastError: "",
-        createdAt: now,
-        updatedAt: now,
-      })
-      .run();
+    await db.insert(tables.appConnections).values({
+      id: connectionId,
+      userId: stateRecord.userId,
+      appId: app.id,
+      label: stateRecord.label,
+      externalAccountId: profile.id,
+      externalAccountLabel: profile.label,
+      grantedScopes,
+      accessTokenCiphertext: encryptSecret(encKey, accessToken),
+      refreshTokenCiphertext: refreshToken ? encryptSecret(encKey, refreshToken) : "",
+      expiresAt,
+      status: "active",
+      lastRefreshedAt: now,
+      lastError: "",
+      createdAt: now,
+      updatedAt: now,
+    });
 
     await this.bindConnectionToGatewayInternal(stateRecord.userId, app.id, connectionId, stateRecord.gatewayId);
 
-    recordAuditEvent({
+    await recordAuditEvent({
       userId: stateRecord.userId,
       actorType: "user",
       action: "marketplace.oauth_connected",
@@ -999,13 +1038,27 @@ export class MarketplaceService {
     connectionId: string,
     gatewayId?: string,
   ) {
-    const { db } = getDatabase();
-    const app = db.select().from(appMarketplaceItems).where(eq(appMarketplaceItems.id, appId)).get();
-    const conn = db
-      .select()
-      .from(appConnections)
-      .where(and(eq(appConnections.id, connectionId), eq(appConnections.userId, userId), eq(appConnections.appId, appId)))
-      .get();
+    const { db, tables } = getAsyncDb();
+    const [app, conn] = await Promise.all([
+      db
+        .select()
+        .from(tables.appMarketplaceItems)
+        .where(eq(tables.appMarketplaceItems.id, appId))
+        .limit(1)
+        .then(firstRow),
+      db
+        .select()
+        .from(tables.appConnections)
+        .where(
+          and(
+            eq(tables.appConnections.id, connectionId),
+            eq(tables.appConnections.userId, userId),
+            eq(tables.appConnections.appId, appId),
+          ),
+        )
+        .limit(1)
+        .then(firstRow),
+    ]);
     if (!app || !conn) {
       throw new NotFoundException("App or connection not found");
     }
@@ -1013,35 +1066,50 @@ export class MarketplaceService {
       throw new BadRequestException("Cannot bind a revoked connection");
     }
 
-    const defaultGw = this.gatewayService.ensureDefaultGateway(userId);
+    const defaultGw = await this.gatewayService.ensureDefaultGateway(userId);
     const targetGwId = gatewayId || defaultGw.id;
-    const targetGw = db
-      .select()
-      .from(mcpGateways)
-      .where(and(eq(mcpGateways.id, targetGwId), eq(mcpGateways.userId, userId)))
-      .get();
+    const [targetGw, existingInstall] = await Promise.all([
+      db
+        .select()
+        .from(tables.mcpGateways)
+        .where(and(eq(tables.mcpGateways.id, targetGwId), eq(tables.mcpGateways.userId, userId)))
+        .limit(1)
+        .then(firstRow),
+      db
+        .select()
+        .from(tables.appMarketplaceInstalls)
+        .where(
+          and(
+            eq(tables.appMarketplaceInstalls.userId, userId),
+            eq(tables.appMarketplaceInstalls.appId, appId),
+          ),
+        )
+        .limit(1)
+        .then(firstRow),
+    ]);
     if (!targetGw) {
       throw new NotFoundException("Target MCP gateway not found");
     }
-
-    const existingInstall = db
-      .select()
-      .from(appMarketplaceInstalls)
-      .where(and(eq(appMarketplaceInstalls.userId, userId), eq(appMarketplaceInstalls.appId, appId)))
-      .get();
 
     const accessToken = decryptSecret(getEncryptionKey(), conn.accessTokenCiphertext);
     const transport = app.appType === "openapi" ? "openapi" : "streamable_http";
     let upstreamDto;
 
     if (existingInstall?.upstreamId) {
-      const existingUp = db
-        .select({ id: mcpGatewayUpstreams.id })
-        .from(mcpGatewayUpstreams)
-        .where(and(eq(mcpGatewayUpstreams.id, existingInstall.upstreamId), eq(mcpGatewayUpstreams.userId, userId)))
-        .get();
+      const existingUp = firstRow(
+        await db
+          .select({ id: tables.mcpGatewayUpstreams.id })
+          .from(tables.mcpGatewayUpstreams)
+          .where(
+            and(
+              eq(tables.mcpGatewayUpstreams.id, existingInstall.upstreamId),
+              eq(tables.mcpGatewayUpstreams.userId, userId),
+            ),
+          )
+          .limit(1),
+      );
       if (existingUp) {
-        upstreamDto = this.gatewayService.updateUpstream(userId, existingUp.id, {
+        upstreamDto = await this.gatewayService.updateUpstream(userId, existingUp.id, {
           name: app.name,
           description: app.description,
           endpoint_url: app.endpointUrl,
@@ -1055,15 +1123,22 @@ export class MarketplaceService {
 
     if (!upstreamDto) {
       let candidateSlug = app.slug;
-      const slugConflict = db
-        .select({ id: mcpGatewayUpstreams.id })
-        .from(mcpGatewayUpstreams)
-        .where(and(eq(mcpGatewayUpstreams.userId, userId), eq(mcpGatewayUpstreams.slug, candidateSlug)))
-        .get();
+      const slugConflict = firstRow(
+        await db
+          .select({ id: tables.mcpGatewayUpstreams.id })
+          .from(tables.mcpGatewayUpstreams)
+          .where(
+            and(
+              eq(tables.mcpGatewayUpstreams.userId, userId),
+              eq(tables.mcpGatewayUpstreams.slug, candidateSlug),
+            ),
+          )
+          .limit(1),
+      );
       if (slugConflict) {
         candidateSlug = `${app.slug}-${crypto.randomBytes(2).toString("hex")}`;
       }
-      upstreamDto = this.gatewayService.createUpstream(userId, {
+      upstreamDto = await this.gatewayService.createUpstream(userId, {
         name: app.name,
         slug: candidateSlug,
         description: app.description,
@@ -1077,36 +1152,34 @@ export class MarketplaceService {
       });
     }
 
-    this.gatewayService.setUpstreamBinding(userId, targetGw.id, upstreamDto.id, {
+    await this.gatewayService.setUpstreamBinding(userId, targetGw.id, upstreamDto.id, {
       enabled: true,
       tool_prefix: upstreamDto.slug,
     });
 
     const now = new Date().toISOString();
     if (existingInstall) {
-      db.update(appMarketplaceInstalls)
+      await db
+        .update(tables.appMarketplaceInstalls)
         .set({
           upstreamId: upstreamDto.id,
           gatewayId: targetGw.id,
           connectionId: conn.id,
           status: conn.status === "active" ? "connected" : "needs_reauth",
         })
-        .where(eq(appMarketplaceInstalls.id, existingInstall.id))
-        .run();
+        .where(eq(tables.appMarketplaceInstalls.id, existingInstall.id));
     } else {
-      db.insert(appMarketplaceInstalls)
-        .values({
-          id: crypto.randomUUID(),
-          userId,
-          appId,
-          upstreamId: upstreamDto.id,
-          gatewayId: targetGw.id,
-          connectionId: conn.id,
-          status: conn.status === "active" ? "connected" : "needs_reauth",
-          credentialsCiphertext: "",
-          installedAt: now,
-        })
-        .run();
+      await db.insert(tables.appMarketplaceInstalls).values({
+        id: crypto.randomUUID(),
+        userId,
+        appId,
+        upstreamId: upstreamDto.id,
+        gatewayId: targetGw.id,
+        connectionId: conn.id,
+        status: conn.status === "active" ? "connected" : "needs_reauth",
+        credentialsCiphertext: "",
+        installedAt: now,
+      });
     }
 
     return { upstream: upstreamDto, gateway_id: targetGw.id, connection_id: conn.id };
@@ -1114,7 +1187,7 @@ export class MarketplaceService {
 
   async bindConnection(userId: string, appId: string, connectionId: string, gatewayId?: string) {
     const result = await this.bindConnectionToGatewayInternal(userId, appId, connectionId, gatewayId);
-    recordAuditEvent({
+    await recordAuditEvent({
       userId,
       actorType: "user",
       action: "marketplace.connection_bound",
@@ -1126,22 +1199,31 @@ export class MarketplaceService {
   }
 
   async disconnectConnection(userId: string, appId: string, connectionId: string) {
-    const { db } = getDatabase();
-    const conn = db
-      .select()
-      .from(appConnections)
-      .where(and(eq(appConnections.id, connectionId), eq(appConnections.userId, userId), eq(appConnections.appId, appId)))
-      .get();
+    const { db, tables } = getAsyncDb();
+    const conn = firstRow(
+      await db
+        .select()
+        .from(tables.appConnections)
+        .where(
+          and(
+            eq(tables.appConnections.id, connectionId),
+            eq(tables.appConnections.userId, userId),
+            eq(tables.appConnections.appId, appId),
+          ),
+        )
+        .limit(1),
+    );
     if (!conn) {
       throw new NotFoundException("Connection not found");
     }
 
-    // Best-effort remote token revocation
-    const provider = db
-      .select()
-      .from(marketplaceOauthProviders)
-      .where(eq(marketplaceOauthProviders.appId, appId))
-      .get();
+    const provider = firstRow(
+      await db
+        .select()
+        .from(tables.marketplaceOauthProviders)
+        .where(eq(tables.marketplaceOauthProviders.appId, appId))
+        .limit(1),
+    );
     if (provider?.revokeUrl && conn.accessTokenCiphertext) {
       try {
         const creds = resolveOAuthProviderCredentials(provider);
@@ -1163,36 +1245,43 @@ export class MarketplaceService {
     }
 
     const now = new Date().toISOString();
-    db.update(appConnections)
+    await db
+      .update(tables.appConnections)
       .set({
         accessTokenCiphertext: "",
         refreshTokenCiphertext: "",
         status: "revoked",
         updatedAt: now,
       })
-      .where(eq(appConnections.id, conn.id))
-      .run();
+      .where(eq(tables.appConnections.id, conn.id));
 
-    const install = db
-      .select()
-      .from(appMarketplaceInstalls)
-      .where(and(eq(appMarketplaceInstalls.userId, userId), eq(appMarketplaceInstalls.appId, appId)))
-      .get();
+    const install = firstRow(
+      await db
+        .select()
+        .from(tables.appMarketplaceInstalls)
+        .where(
+          and(
+            eq(tables.appMarketplaceInstalls.userId, userId),
+            eq(tables.appMarketplaceInstalls.appId, appId),
+          ),
+        )
+        .limit(1),
+    );
     if (install && install.connectionId === conn.id) {
       if (install.upstreamId) {
         try {
-          this.gatewayService.updateUpstream(userId, install.upstreamId, { enabled: false });
+          await this.gatewayService.updateUpstream(userId, install.upstreamId, { enabled: false });
         } catch {
           // upstream may already be deleted
         }
       }
-      db.update(appMarketplaceInstalls)
+      await db
+        .update(tables.appMarketplaceInstalls)
         .set({ connectionId: null, status: "installed" })
-        .where(eq(appMarketplaceInstalls.id, install.id))
-        .run();
+        .where(eq(tables.appMarketplaceInstalls.id, install.id));
     }
 
-    recordAuditEvent({
+    await recordAuditEvent({
       userId,
       actorType: "user",
       action: "marketplace.oauth_disconnected",
@@ -1205,19 +1294,23 @@ export class MarketplaceService {
   }
 
   async resolveDynamicHeadersForUpstream(upstreamId: string): Promise<Record<string, string> | null> {
-    const { db } = getDatabase();
-    const install = db
-      .select()
-      .from(appMarketplaceInstalls)
-      .where(eq(appMarketplaceInstalls.upstreamId, upstreamId))
-      .get();
+    const { db, tables } = getAsyncDb();
+    const install = firstRow(
+      await db
+        .select()
+        .from(tables.appMarketplaceInstalls)
+        .where(eq(tables.appMarketplaceInstalls.upstreamId, upstreamId))
+        .limit(1),
+    );
     if (!install?.connectionId) return null;
 
-    const conn = db
-      .select()
-      .from(appConnections)
-      .where(eq(appConnections.id, install.connectionId))
-      .get();
+    const conn = firstRow(
+      await db
+        .select()
+        .from(tables.appConnections)
+        .where(eq(tables.appConnections.id, install.connectionId))
+        .limit(1),
+    );
     if (!conn || conn.status === "revoked") {
       throw new ForbiddenException("Connected OAuth account was revoked. Reconnect from Marketplace.");
     }
@@ -1247,15 +1340,23 @@ export class MarketplaceService {
   }
 
   private async refreshConnectionToken(connectionId: string): Promise<string | null> {
-    const { db } = getDatabase();
-    const conn = db.select().from(appConnections).where(eq(appConnections.id, connectionId)).get();
+    const { db, tables } = getAsyncDb();
+    const conn = firstRow(
+      await db
+        .select()
+        .from(tables.appConnections)
+        .where(eq(tables.appConnections.id, connectionId))
+        .limit(1),
+    );
     if (!conn || !conn.refreshTokenCiphertext) return null;
 
-    const provider = db
-      .select()
-      .from(marketplaceOauthProviders)
-      .where(eq(marketplaceOauthProviders.appId, conn.appId))
-      .get();
+    const provider = firstRow(
+      await db
+        .select()
+        .from(tables.marketplaceOauthProviders)
+        .where(eq(tables.marketplaceOauthProviders.appId, conn.appId))
+        .limit(1),
+    );
     if (!provider) return null;
 
     const creds = resolveOAuthProviderCredentials(provider);
@@ -1297,7 +1398,8 @@ export class MarketplaceService {
           : conn.expiresAt;
 
       const encKey = getEncryptionKey();
-      db.update(appConnections)
+      await db
+        .update(tables.appConnections)
         .set({
           accessTokenCiphertext: encryptSecret(encKey, nextAccess),
           refreshTokenCiphertext: nextRefresh
@@ -1309,43 +1411,51 @@ export class MarketplaceService {
           lastError: "",
           updatedAt: now,
         })
-        .where(eq(appConnections.id, conn.id))
-        .run();
+        .where(eq(tables.appConnections.id, conn.id));
       return nextAccess;
     } catch (err) {
-      db.update(appConnections)
+      await db
+        .update(tables.appConnections)
         .set({
           status: "needs_reauth",
           lastError: err instanceof Error ? err.message : "Refresh failed",
           updatedAt: now,
         })
-        .where(eq(appConnections.id, conn.id))
-        .run();
+        .where(eq(tables.appConnections.id, conn.id));
       return null;
     }
   }
 
-  uninstallApp(userId: string, appId: string) {
-    const { db } = getDatabase();
-    const install = db
-      .select()
-      .from(appMarketplaceInstalls)
-      .where(and(eq(appMarketplaceInstalls.userId, userId), eq(appMarketplaceInstalls.appId, appId)))
-      .get();
+  async uninstallApp(userId: string, appId: string) {
+    const { db, tables } = getAsyncDb();
+    const install = firstRow(
+      await db
+        .select()
+        .from(tables.appMarketplaceInstalls)
+        .where(
+          and(
+            eq(tables.appMarketplaceInstalls.userId, userId),
+            eq(tables.appMarketplaceInstalls.appId, appId),
+          ),
+        )
+        .limit(1),
+    );
     if (!install) {
       throw new NotFoundException("Marketplace installation not found");
     }
 
     if (install.upstreamId) {
       try {
-        this.gatewayService.deleteUpstream(userId, install.upstreamId);
+        await this.gatewayService.deleteUpstream(userId, install.upstreamId);
       } catch {
         // upstream may already be deleted
       }
     }
 
-    db.delete(appMarketplaceInstalls).where(eq(appMarketplaceInstalls.id, install.id)).run();
-    recordAuditEvent({
+    await db
+      .delete(tables.appMarketplaceInstalls)
+      .where(eq(tables.appMarketplaceInstalls.id, install.id));
+    await recordAuditEvent({
       userId,
       actorType: "user",
       action: "marketplace.app_uninstalled",
@@ -1355,18 +1465,20 @@ export class MarketplaceService {
     return { uninstalled: true, app_id: appId };
   }
 
-  deleteOwnedApp(userId: string, appId: string) {
-    const { db } = getDatabase();
-    const app = db
-      .select()
-      .from(appMarketplaceItems)
-      .where(eq(appMarketplaceItems.id, appId))
-      .get();
+  async deleteOwnedApp(userId: string, appId: string) {
+    const { db, tables } = getAsyncDb();
+    const app = firstRow(
+      await db
+        .select()
+        .from(tables.appMarketplaceItems)
+        .where(eq(tables.appMarketplaceItems.id, appId))
+        .limit(1),
+    );
     if (!app) throw new NotFoundException("Marketplace app not found");
     if (app.publisherId !== userId) {
       throw new ConflictException("Only the publisher or an administrator can delete this app");
     }
-    db.delete(appMarketplaceItems).where(eq(appMarketplaceItems.id, appId)).run();
+    await db.delete(tables.appMarketplaceItems).where(eq(tables.appMarketplaceItems.id, appId));
     return { deleted: true, id: appId };
   }
 }

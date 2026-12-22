@@ -1,14 +1,38 @@
 import fs from "node:fs";
 import path from "node:path";
-import crypto from "node:crypto";
+import { performance } from "node:perf_hooks";
 import Database from "better-sqlite3";
 import { drizzle, type BetterSQLite3Database } from "drizzle-orm/better-sqlite3";
-import { eq } from "drizzle-orm";
 import * as schema from "./schema";
-import { hashPassword } from "../common/crypto";
-import { seedDemoAccounts } from "./seeds";
+import {
+  resolveDatabaseConfig,
+  type DatabaseDialect,
+} from "./config";
+import {
+  initializePostgresDatabase,
+  measurePostgresHealth,
+  type PgDbInstance,
+} from "./postgres";
+import { reconcileDatabaseStartupAsync, seedStarterMarketplaceCatalogAsync } from "./repository";
 
 export type AppDatabase = BetterSQLite3Database<typeof schema>;
+export type { DatabaseDialect, PgDbInstance };
+export { schema };
+export { resolveDatabaseConfig, redactDatabaseConfig } from "./config";
+export { convertPlaceholdersToPostgres, splitSqlStatements } from "./dialect";
+export {
+  getAsyncDb,
+  firstRow,
+  firstOrNull,
+  isUniqueConstraintError,
+  wrapSqliteAsAsync,
+  seedSubscriptionPlansAsync,
+  seedStarterMarketplaceCatalogAsync,
+  reconcileDatabaseStartupAsync,
+  type AsyncDb,
+  type AppSchema,
+  type AsyncDatabaseContext,
+} from "./repository";
 
 const DDL_STATEMENTS = `
 CREATE TABLE IF NOT EXISTS users (
@@ -745,6 +769,8 @@ export interface DbInstance {
 
 const globalForDb = globalThis as typeof globalThis & {
   __momkenSqliteDb?: DbInstance;
+  __momkenPostgresDb?: PgDbInstance;
+  __momkenActiveDialect?: DatabaseDialect;
 };
 
 export function createSqliteDatabase(dbPath = defaultSqlitePath()): DbInstance {
@@ -873,515 +899,120 @@ export function createSqliteDatabase(dbPath = defaultSqlitePath()): DbInstance {
   }
 
   const db = drizzle(sqlite, { schema });
-  const now = new Date().toISOString();
-
-  // Close orphaned running jobs from a previous server restart
-  sqlite
-    .prepare(
-      `UPDATE remote_jobs SET status='stopped', error='server restarted before job completion', finished_at=? WHERE status IN ('running', 'stopping') AND finished_at IS NULL`,
-    )
-    .run(now);
-
-  // Close orphaned connecting/active SSH terminal sessions from previous process
-  sqlite
-    .prepare(
-      `UPDATE terminal_sessions SET state='closed', ended_at=? WHERE transport_type='ssh' AND state IN ('connecting', 'active') AND ended_at IS NULL`,
-    )
-    .run(now);
-
-  // Seed standard demo accounts (Admin, DevOps, Auditor) with full infrastructure state
-  if (process.env.DEMO_LOGIN_ENABLED !== "false") {
-    try {
-      seedDemoAccounts(db, sqlite);
-    } catch (err) {
-      // Log failure non-destructively so database initialization continues
-      console.error("[db] seedDemoAccounts error:", err);
-    }
-  }
-
-  // Ensure configured bootstrap user exists if custom LOCAL_USER_EMAIL is provided
-  const customUserEmail = process.env.LOCAL_USER_EMAIL?.trim().toLowerCase();
-  if (customUserEmail) {
-    const existing = db
-      .select({ id: schema.users.id })
-      .from(schema.users)
-      .where(eq(schema.users.email, customUserEmail))
-      .get();
-    if (!existing) {
-      const configuredPassword =
-        process.env.LOCAL_ADMIN_PASSWORD ||
-        crypto.randomBytes(24).toString("base64url");
-      db.insert(schema.users)
-        .values({
-          id: crypto.randomUUID(),
-          email: customUserEmail,
-          name: "Local Admin",
-          passwordHash: hashPassword(configuredPassword),
-          isActive: true,
-          role: "admin",
-          createdAt: now,
-          updatedAt: now,
-        })
-        .run();
-    }
-  }
-
-  // Seed default subscription plans & starter Marketplace catalog idempotently
-  try {
-    const defaultPlans = [
-      {
-        id: "plan_free",
-        slug: "free",
-        name: "Free Tier",
-        description: "For solo operators exploring Connector Agent and unified MCP routing.",
-        monthlyPriceCents: 0,
-        maxDevices: 3,
-        maxGateways: 1,
-        maxUpstreams: 3,
-        maxCallsPerMin: 60,
-      },
-      {
-        id: "plan_team",
-        slug: "team",
-        name: "Team Pro",
-        description: "For engineering teams managing fleets, policies, and shared integrations.",
-        monthlyPriceCents: 9900,
-        maxDevices: 25,
-        maxGateways: 5,
-        maxUpstreams: 20,
-        maxCallsPerMin: 300,
-      },
-      {
-        id: "plan_enterprise",
-        slug: "enterprise",
-        name: "Enterprise",
-        description: "High-throughput gateways, audit governance, and priority SLA.",
-        monthlyPriceCents: 29900,
-        maxDevices: 250,
-        maxGateways: 25,
-        maxUpstreams: 100,
-        maxCallsPerMin: 2000,
-      },
-    ];
-    for (const plan of defaultPlans) {
-      db.insert(schema.subscriptionPlans)
-        .values({ ...plan, isActive: true, createdAt: now, updatedAt: now })
-        .onConflictDoNothing()
-        .run();
-    }
-
-    const allUsers = db.select({ id: schema.users.id, role: schema.users.role }).from(schema.users).all();
-    for (const u of allUsers) {
-      const assignedPlan = u.role === "admin" || u.role === "super_admin" ? "plan_enterprise" : "plan_team";
-      db.insert(schema.userSubscriptions)
-        .values({ userId: u.id, planId: assignedPlan, status: "active", updatedAt: now })
-        .onConflictDoNothing()
-        .run();
-    }
-
-    const publisher = allUsers.find((u) => u.role === "admin" || u.role === "super_admin") ?? allUsers[0];
-    if (publisher) {
-      const starterApps = [
-        {
-          id: "mkt_github_mcp",
-          slug: "github-mcp",
-          name: "GitHub MCP Server",
-          category: "developer_tools",
-          appType: "mcp",
-          description: "Repositories, pull requests, issues, and workflow runs over Streamable HTTP MCP.",
-          endpointUrl: "https://api.githubcopilot.com/mcp/",
-          authType: "bearer",
-          authHeaderName: "Authorization",
-          capabilities: ["tools", "resources"],
-          discoveredTools: [
-            { name: "list_repositories", title: "List Repositories", description: "List accessible repositories.", readOnly: true, requiredScope: "read" as const },
-            { name: "create_issue", title: "Create Issue", description: "Open a new repository issue.", readOnly: false, requiredScope: "write" as const },
-            { name: "get_pull_request", title: "Get Pull Request", description: "Inspect pull request metadata and diff.", readOnly: true, requiredScope: "read" as const },
-          ],
-          openapiSpecJson: "",
-          verified: true,
-          downloadsCount: 842,
-        },
-        {
-          id: "mkt_slack_mcp",
-          slug: "slack-mcp",
-          name: "Slack Messaging MCP",
-          category: "communication",
-          appType: "mcp",
-          description: "Send alerts, inspect channels, and search workspace threads through one OAuth2/Bearer upstream.",
-          endpointUrl: "https://mcp.slack.com/sse",
-          authType: "oauth2",
-          authHeaderName: "Authorization",
-          capabilities: ["tools"],
-          discoveredTools: [
-            { name: "list_channels", title: "List Channels", description: "List public and joined channels.", readOnly: true, requiredScope: "read" as const },
-            { name: "post_message", title: "Post Message", description: "Send a notification message to a channel.", readOnly: false, requiredScope: "write" as const },
-          ],
-          openapiSpecJson: "",
-          verified: true,
-          downloadsCount: 519,
-        },
-        {
-          id: "mkt_brave_search",
-          slug: "brave-search-api",
-          name: "Brave Search REST API",
-          category: "search",
-          appType: "openapi",
-          description: "Web and news search REST API auto-converted into policy-gated MCP tools via OpenAPI.",
-          endpointUrl: "https://api.search.brave.com/res/v1",
-          authType: "api_key",
-          authHeaderName: "X-Subscription-Token",
-          capabilities: ["tools", "openapi"],
-          discoveredTools: [
-            {
-              name: "web_search",
-              title: "GET /web/search",
-              description: "Search the public web with Brave Search API.",
-              readOnly: true,
-              requiredScope: "read" as const,
-              inputSchema: {
-                type: "object",
-                properties: {
-                  q: { type: "string", description: "Search query string" },
-                  count: { type: "integer", description: "Number of results (1-20)" },
-                },
-                required: ["q"],
-                _http: { method: "GET", path: "/web/search", paramLocations: { q: "query", count: "query" } },
-              },
-            },
-          ],
-          openapiSpecJson: JSON.stringify({
-            openapi: "3.0.3",
-            info: { title: "Brave Search API", version: "1.0.0" },
-            servers: [{ url: "https://api.search.brave.com/res/v1" }],
-            paths: {
-              "/web/search": {
-                get: {
-                  operationId: "web_search",
-                  summary: "Search the public web with Brave Search API.",
-                  parameters: [
-                    { name: "q", in: "query", required: true, schema: { type: "string" }, description: "Search query string" },
-                    { name: "count", in: "query", required: false, schema: { type: "integer" }, description: "Number of results (1-20)" },
-                  ],
-                },
-              },
-            },
-          }),
-          verified: true,
-          downloadsCount: 394,
-        },
-        {
-          id: "mkt_linear_mcp",
-          slug: "linear-mcp",
-          name: "Linear Issues MCP",
-          category: "productivity",
-          appType: "mcp",
-          description: "Track sprints, create issues, and triage engineering bugs with API Key or OAuth2.",
-          endpointUrl: "https://mcp.linear.app/mcp",
-          authType: "api_key",
-          authHeaderName: "Authorization",
-          capabilities: ["tools", "resources"],
-          discoveredTools: [
-            { name: "list_issues", title: "List Issues", description: "Fetch issues by team or status.", readOnly: true, requiredScope: "read" as const },
-            { name: "update_issue", title: "Update Issue", description: "Update issue state, priority, or assignee.", readOnly: false, requiredScope: "write" as const },
-          ],
-          openapiSpecJson: "",
-          verified: true,
-          downloadsCount: 276,
-        },
-        {
-          id: "mkt_notion_mcp",
-          slug: "notion-mcp",
-          name: "Notion Workspace MCP",
-          category: "productivity",
-          appType: "mcp",
-          description: "Search pages, query databases, and update team documentation through official Notion OAuth.",
-          endpointUrl: "https://mcp.notion.com/mcp",
-          authType: "oauth2",
-          authHeaderName: "Authorization",
-          capabilities: ["tools", "resources"],
-          discoveredTools: [
-            { name: "search_pages", title: "Search Pages", description: "Search pages and databases in the connected Notion workspace.", readOnly: true, requiredScope: "read" as const },
-            { name: "create_page", title: "Create Page", description: "Create a new page inside a Notion database or parent page.", readOnly: false, requiredScope: "write" as const },
-          ],
-          openapiSpecJson: "",
-          verified: true,
-          downloadsCount: 618,
-        },
-        {
-          id: "mkt_jira_mcp",
-          slug: "jira-atlassian-mcp",
-          name: "Jira & Confluence MCP",
-          category: "developer_tools",
-          appType: "mcp",
-          description: "Manage Jira issues, sprints, and Confluence docs via official Atlassian OAuth 2.0 (3LO).",
-          endpointUrl: "https://mcp.atlassian.com/v1/mcp",
-          authType: "oauth2",
-          authHeaderName: "Authorization",
-          capabilities: ["tools", "resources"],
-          discoveredTools: [
-            { name: "search_jira_issues", title: "Search Jira Issues", description: "Run JQL queries across accessible Jira projects.", readOnly: true, requiredScope: "read" as const },
-            { name: "create_jira_issue", title: "Create Jira Issue", description: "Create a new bug, story, or task in Jira.", readOnly: false, requiredScope: "write" as const },
-            { name: "search_confluence", title: "Search Confluence", description: "Search engineering runbooks and documentation.", readOnly: true, requiredScope: "read" as const },
-          ],
-          openapiSpecJson: "",
-          verified: true,
-          downloadsCount: 485,
-        },
-        {
-          id: "mkt_google_mcp",
-          slug: "google-workspace-mcp",
-          name: "Google Workspace MCP",
-          category: "productivity",
-          appType: "mcp",
-          description: "Access Google Drive files, Docs, and Calendar events through official Google OAuth 2.0.",
-          endpointUrl: "https://www.googleapis.com/drive/v3",
-          authType: "oauth2",
-          authHeaderName: "Authorization",
-          capabilities: ["tools", "resources"],
-          discoveredTools: [
-            { name: "list_drive_files", title: "List Drive Files", description: "Search and list files in Google Drive.", readOnly: true, requiredScope: "read" as const },
-            { name: "list_calendar_events", title: "List Calendar Events", description: "Read upcoming Google Calendar events.", readOnly: true, requiredScope: "read" as const },
-          ],
-          openapiSpecJson: "",
-          verified: true,
-          downloadsCount: 734,
-        },
-        {
-          id: "mkt_figma_mcp",
-          slug: "figma-design-mcp",
-          name: "Figma Design MCP",
-          category: "design",
-          appType: "mcp",
-          description: "Inspect design files, components, and comments using official Figma OAuth 2.0.",
-          endpointUrl: "https://api.figma.com/v1",
-          authType: "oauth2",
-          authHeaderName: "Authorization",
-          capabilities: ["tools", "resources"],
-          discoveredTools: [
-            { name: "get_file_components", title: "Get File Components", description: "Read design system components and metadata from a Figma file.", readOnly: true, requiredScope: "read" as const },
-            { name: "list_file_comments", title: "List Comments", description: "Fetch review comments on a Figma design file.", readOnly: true, requiredScope: "read" as const },
-          ],
-          openapiSpecJson: "",
-          verified: true,
-          downloadsCount: 312,
-        },
-        {
-          id: "mkt_cloudflare_api",
-          slug: "cloudflare-dns-api",
-          name: "Cloudflare DNS REST API",
-          category: "infrastructure",
-          appType: "openapi",
-          description: "List zones and DNS records securely through Basic/Bearer/Custom header injection.",
-          endpointUrl: "https://api.cloudflare.com/client/v4",
-          authType: "custom_headers",
-          authHeaderName: "Authorization",
-          capabilities: ["tools", "openapi"],
-          discoveredTools: [
-            {
-              name: "list_zones",
-              title: "GET /zones",
-              description: "List Cloudflare DNS zones.",
-              readOnly: true,
-              requiredScope: "read" as const,
-              inputSchema: {
-                type: "object",
-                properties: {
-                  name: { type: "string", description: "Filter by domain name" },
-                },
-                _http: { method: "GET", path: "/zones", paramLocations: { name: "query" } },
-              },
-            },
-          ],
-          openapiSpecJson: JSON.stringify({
-            openapi: "3.0.3",
-            info: { title: "Cloudflare DNS API", version: "4.0.0" },
-            servers: [{ url: "https://api.cloudflare.com/client/v4" }],
-            paths: {
-              "/zones": {
-                get: {
-                  operationId: "list_zones",
-                  summary: "List Cloudflare DNS zones.",
-                  parameters: [{ name: "name", in: "query", required: false, schema: { type: "string" } }],
-                },
-              },
-            },
-          }),
-          verified: true,
-          downloadsCount: 211,
-        },
-      ];
-      const managedOAuthScopes: Record<string, string[]> = {
-        mkt_github_mcp: ["read:user", "repo"],
-        mkt_slack_mcp: ["channels:read", "chat:write"],
-        mkt_linear_mcp: ["read", "write"],
-        mkt_notion_mcp: ["read_content", "update_content"],
-        mkt_jira_mcp: ["read:jira-work", "write:jira-work", "offline_access"],
-        mkt_google_mcp: ["openid", "email", "https://www.googleapis.com/auth/drive.readonly"],
-        mkt_figma_mcp: ["file_read"],
-      };
-      for (const app of starterApps) {
-        const scopes = managedOAuthScopes[app.id];
-        db.insert(schema.appMarketplaceItems)
-          .values({
-            ...app,
-            publisherId: publisher.id,
-            sourceType: "official",
-            authMode: scopes ? "managed_oauth" : "api_key",
-            requestedScopes: scopes ?? [],
-            manifestUrl: app.appType === "mcp" ? `${app.endpointUrl.replace(/\/+$/, "")}/.well-known/mcp.json` : "",
-            isPublic: true,
-            createdAt: now,
-            updatedAt: now,
-          })
-          .onConflictDoNothing()
-          .run();
-      }
-
-      // Upgrade previously seeded official apps to managed_oauth idempotently
-      sqlite
-        .prepare(
-          `UPDATE app_marketplace_items
-           SET source_type='official', auth_mode='managed_oauth', auth_type='oauth2', requested_scopes=?
-           WHERE id='mkt_github_mcp'`,
-        )
-        .run(JSON.stringify(["read:user", "repo"]));
-      sqlite
-        .prepare(
-          `UPDATE app_marketplace_items
-           SET source_type='official', auth_mode='managed_oauth', auth_type='oauth2', requested_scopes=?
-           WHERE id='mkt_slack_mcp'`,
-        )
-        .run(JSON.stringify(["channels:read", "chat:write"]));
-      sqlite
-        .prepare(
-          `UPDATE app_marketplace_items
-           SET source_type='official', auth_mode='managed_oauth', auth_type='oauth2', requested_scopes=?
-           WHERE id='mkt_linear_mcp'`,
-        )
-        .run(JSON.stringify(["read", "write"]));
-
-      // Seed official platform-managed OAuth providers (secrets stay empty until admin configures them or sets env vars)
-      const oauthProviders = [
-        {
-          id: "oauthp_github",
-          appId: "mkt_github_mcp",
-          providerKey: "github",
-          providerKind: "github_app",
-          authorizeUrl: "https://github.com/login/oauth/authorize",
-          tokenUrl: "https://github.com/login/oauth/access_token",
-          revokeUrl: "",
-          userinfoUrl: "https://api.github.com/user",
-          envPrefix: "GITHUB",
-          defaultScopes: ["read:user", "repo"],
-          usePkce: true,
-        },
-        {
-          id: "oauthp_slack",
-          appId: "mkt_slack_mcp",
-          providerKey: "slack",
-          providerKind: "oauth2",
-          authorizeUrl: "https://slack.com/oauth/v2/authorize",
-          tokenUrl: "https://slack.com/api/oauth.v2.access",
-          revokeUrl: "https://slack.com/api/auth.revoke",
-          userinfoUrl: "https://slack.com/api/auth.test",
-          envPrefix: "SLACK",
-          defaultScopes: ["channels:read", "chat:write"],
-          usePkce: false,
-        },
-        {
-          id: "oauthp_linear",
-          appId: "mkt_linear_mcp",
-          providerKey: "linear",
-          providerKind: "oauth2_pkce",
-          authorizeUrl: "https://linear.app/oauth/authorize",
-          tokenUrl: "https://api.linear.app/oauth/token",
-          revokeUrl: "https://api.linear.app/oauth/revoke",
-          userinfoUrl: "https://api.linear.app/graphql",
-          envPrefix: "LINEAR",
-          defaultScopes: ["read", "write"],
-          usePkce: true,
-        },
-        {
-          id: "oauthp_notion",
-          appId: "mkt_notion_mcp",
-          providerKey: "notion",
-          providerKind: "oauth2",
-          authorizeUrl: "https://api.notion.com/v1/oauth/authorize",
-          tokenUrl: "https://api.notion.com/v1/oauth/token",
-          revokeUrl: "",
-          userinfoUrl: "https://api.notion.com/v1/users/me",
-          envPrefix: "NOTION",
-          defaultScopes: ["read_content", "update_content"],
-          usePkce: false,
-        },
-        {
-          id: "oauthp_jira",
-          appId: "mkt_jira_mcp",
-          providerKey: "jira",
-          providerKind: "oauth2_pkce",
-          authorizeUrl: "https://auth.atlassian.com/authorize",
-          tokenUrl: "https://auth.atlassian.com/oauth/token",
-          revokeUrl: "",
-          userinfoUrl: "https://api.atlassian.com/me",
-          envPrefix: "ATLASSIAN",
-          defaultScopes: ["read:jira-work", "write:jira-work", "offline_access"],
-          usePkce: true,
-        },
-        {
-          id: "oauthp_google",
-          appId: "mkt_google_mcp",
-          providerKey: "google",
-          providerKind: "oauth2_pkce",
-          authorizeUrl: "https://accounts.google.com/o/oauth2/v2/auth",
-          tokenUrl: "https://oauth2.googleapis.com/token",
-          revokeUrl: "https://oauth2.googleapis.com/revoke",
-          userinfoUrl: "https://openidconnect.googleapis.com/v1/userinfo",
-          envPrefix: "GOOGLE",
-          defaultScopes: ["openid", "email", "https://www.googleapis.com/auth/drive.readonly"],
-          usePkce: true,
-        },
-        {
-          id: "oauthp_figma",
-          appId: "mkt_figma_mcp",
-          providerKey: "figma",
-          providerKind: "oauth2_pkce",
-          authorizeUrl: "https://www.figma.com/oauth",
-          tokenUrl: "https://api.figma.com/v1/oauth/token",
-          revokeUrl: "",
-          userinfoUrl: "https://api.figma.com/v1/me",
-          envPrefix: "FIGMA",
-          defaultScopes: ["file_read"],
-          usePkce: true,
-        },
-      ];
-      for (const provider of oauthProviders) {
-        db.insert(schema.marketplaceOauthProviders)
-          .values({
-            ...provider,
-            clientId: "",
-            clientSecretCiphertext: "",
-            enabled: true,
-            createdAt: now,
-            updatedAt: now,
-          })
-          .onConflictDoNothing()
-          .run();
-      }
-    }
-  } catch (err) {
-    console.error("[db] marketplace/plans seed error:", err);
-  }
-
   return { sqlite, db, dbPath };
+}
+
+export function seedStarterMarketplaceCatalog(
+  _db?: AppDatabase,
+  _sqlite?: Database.Database,
+  publisherId: string = "usr_superadmin",
+): void {
+  void seedStarterMarketplaceCatalogAsync(publisherId).catch((err) => {
+    console.error("[db] seedStarterMarketplaceCatalog error:", err);
+  });
+}
+
+
+export function getActiveDatabaseDialect(): DatabaseDialect {
+  if (globalForDb.__momkenActiveDialect) {
+    return globalForDb.__momkenActiveDialect;
+  }
+  return resolveDatabaseConfig().dialect;
+}
+
+export function getPostgresDatabase(): PgDbInstance | null {
+  return globalForDb.__momkenPostgresDb ?? null;
+}
+
+export async function initDatabase(): Promise<{ dialect: DatabaseDialect }> {
+  const config = resolveDatabaseConfig();
+  if (config.dialect === "postgres") {
+    const isFresh = !globalForDb.__momkenPostgresDb;
+    if (isFresh) {
+      globalForDb.__momkenPostgresDb = await initializePostgresDatabase(config);
+    }
+    globalForDb.__momkenActiveDialect = "postgres";
+    if (isFresh) {
+      await reconcileDatabaseStartupAsync();
+    }
+    return { dialect: "postgres" };
+  }
+  const isFresh = !globalForDb.__momkenSqliteDb;
+  if (isFresh) {
+    globalForDb.__momkenSqliteDb = createSqliteDatabase(config.path);
+  }
+  globalForDb.__momkenActiveDialect = "sqlite";
+  if (isFresh) {
+    await reconcileDatabaseStartupAsync();
+  }
+  return { dialect: "sqlite" };
+}
+
+export async function pingActiveDatabase(): Promise<{
+  engine: DatabaseDialect;
+  status: "connected" | "error";
+  latency_ms: number | null;
+}> {
+  const dialect = getActiveDatabaseDialect();
+  if (dialect === "postgres") {
+    const pg = globalForDb.__momkenPostgresDb;
+    if (!pg) {
+      return { engine: "postgres", status: "error", latency_ms: null };
+    }
+    return measurePostgresHealth(pg.pool);
+  }
+  const { sqlite } = getDatabase();
+  const start = performance.now();
+  try {
+    const row = sqlite.prepare("SELECT 1 AS ok").get() as { ok?: unknown } | undefined;
+    const latencyMs = Math.round(Math.max(0, performance.now() - start) * 100) / 100;
+    if (!row || Number(row.ok) !== 1) {
+      return { engine: "sqlite", status: "error", latency_ms: null };
+    }
+    return { engine: "sqlite", status: "connected", latency_ms: latencyMs };
+  } catch {
+    return { engine: "sqlite", status: "error", latency_ms: null };
+  }
+}
+
+export async function closeDatabase(): Promise<void> {
+  if (globalForDb.__momkenPostgresDb) {
+    const pg = globalForDb.__momkenPostgresDb;
+    globalForDb.__momkenPostgresDb = undefined;
+    await pg.pool.end().catch(() => {});
+  }
+  if (globalForDb.__momkenSqliteDb) {
+    const sq = globalForDb.__momkenSqliteDb;
+    globalForDb.__momkenSqliteDb = undefined;
+    try {
+      sq.sqlite.close();
+    } catch {
+      // Ignore already-closed SQLite handle on shutdown.
+    }
+  }
+  globalForDb.__momkenActiveDialect = undefined;
+  const { closeRedisClient } = await import("../common/redis-client");
+  await closeRedisClient();
 }
 
 export function getDatabase(dbPath?: string): DbInstance {
   if (dbPath) {
     return createSqliteDatabase(dbPath);
   }
+  if (globalForDb.__momkenActiveDialect === "postgres") {
+    throw new Error(
+      "Database is initialized in PostgreSQL mode, but this route still called synchronous SQLite getDatabase(). Refactor route queries to the async PostgreSQL repository before serving full API traffic on PostgreSQL.",
+    );
+  }
   if (!globalForDb.__momkenSqliteDb) {
-    globalForDb.__momkenSqliteDb = createSqliteDatabase();
+    const config = resolveDatabaseConfig();
+    if (config.dialect === "postgres") {
+      throw new Error(
+        "PostgreSQL is configured via env (DATABASE_URL / DB_DIALECT=postgres / PGHOST). Call await initDatabase() at startup; refusing to silently fall back to SQLite.",
+      );
+    }
+    globalForDb.__momkenSqliteDb = createSqliteDatabase(config.path);
+    globalForDb.__momkenActiveDialect = "sqlite";
   }
   return globalForDb.__momkenSqliteDb;
 }

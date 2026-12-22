@@ -5,19 +5,7 @@ import {
   Injectable,
 } from "@nestjs/common";
 import { and, desc, eq, gte, ne } from "drizzle-orm";
-import { getDatabase } from "../db";
-import {
-  appConnections,
-  appMarketplaceInstalls,
-  appMarketplaceItems,
-  hosts,
-  marketplaceOauthProviders,
-  mcpGatewayAuditLogs,
-  mcpGateways,
-  mcpGatewayUpstreams,
-  subscriptionPlans,
-  userSubscriptions,
-} from "../db/schema";
+import { firstRow, getAsyncDb } from "../db";
 
 export type QuotaResource = "devices" | "gateways" | "upstreams" | "calls_per_min";
 
@@ -146,20 +134,24 @@ export function buildDailyUsageSeries(
 
 @Injectable()
 export class QuotaService {
-  getUserPlan(userId: string): PlanQuotaLimits {
-    const { db } = getDatabase();
-    const sub = db
-      .select()
-      .from(userSubscriptions)
-      .where(eq(userSubscriptions.userId, userId))
-      .get();
+  async getUserPlan(userId: string): Promise<PlanQuotaLimits> {
+    const { db, tables } = getAsyncDb();
+    const sub = firstRow(
+      await db
+        .select()
+        .from(tables.userSubscriptions)
+        .where(eq(tables.userSubscriptions.userId, userId))
+        .limit(1),
+    );
 
     if (sub) {
-      const plan = db
-        .select()
-        .from(subscriptionPlans)
-        .where(eq(subscriptionPlans.id, sub.planId))
-        .get();
+      const plan = firstRow(
+        await db
+          .select()
+          .from(tables.subscriptionPlans)
+          .where(eq(tables.subscriptionPlans.id, sub.planId))
+          .limit(1),
+      );
       if (plan) {
         return {
           plan_id: plan.id,
@@ -176,11 +168,13 @@ export class QuotaService {
       }
     }
 
-    const freePlan = db
-      .select()
-      .from(subscriptionPlans)
-      .where(eq(subscriptionPlans.id, "plan_free"))
-      .get();
+    const freePlan = firstRow(
+      await db
+        .select()
+        .from(tables.subscriptionPlans)
+        .where(eq(tables.subscriptionPlans.id, "plan_free"))
+        .limit(1),
+    );
     if (freePlan) {
       return {
         plan_id: freePlan.id,
@@ -199,96 +193,86 @@ export class QuotaService {
     return FALLBACK_FREE_LIMITS;
   }
 
-  getUserUsage(userId: string): QuotaUsageCounts {
-    const { db } = getDatabase();
-    const deviceCount = db
-      .select({ id: hosts.id })
-      .from(hosts)
-      .where(eq(hosts.userId, userId))
-      .all().length;
-
-    const gatewayCount = db
-      .select({ id: mcpGateways.id })
-      .from(mcpGateways)
-      .where(eq(mcpGateways.userId, userId))
-      .all().length;
-
-    // Exclude the built-in Momken upstream from billable external upstream quota
-    const upstreamCount = db
-      .select({ id: mcpGatewayUpstreams.id })
-      .from(mcpGatewayUpstreams)
-      .where(
-        and(
-          eq(mcpGatewayUpstreams.userId, userId),
-          ne(mcpGatewayUpstreams.transport, "builtin"),
-        ),
-      )
-      .all().length;
-
+  async getUserUsage(userId: string): Promise<QuotaUsageCounts> {
+    const { db, tables } = getAsyncDb();
     const lastMinuteIso = new Date(Date.now() - 60_000).toISOString();
     const last24hIso = new Date(Date.now() - 86_400_000).toISOString();
 
-    const callsPerMin = db
-      .select({ id: mcpGatewayAuditLogs.id })
-      .from(mcpGatewayAuditLogs)
-      .where(
-        and(
-          eq(mcpGatewayAuditLogs.userId, userId),
-          gte(mcpGatewayAuditLogs.createdAt, lastMinuteIso),
-        ),
-      )
-      .all().length;
-
-    const calls24h = db
-      .select({ id: mcpGatewayAuditLogs.id })
-      .from(mcpGatewayAuditLogs)
-      .where(
-        and(
-          eq(mcpGatewayAuditLogs.userId, userId),
-          gte(mcpGatewayAuditLogs.createdAt, last24hIso),
-        ),
-      )
-      .all().length;
+    const [deviceRows, gatewayRows, upstreamRows, callsPerMinRows, calls24hRows] =
+      await Promise.all([
+        db
+          .select({ id: tables.hosts.id })
+          .from(tables.hosts)
+          .where(eq(tables.hosts.userId, userId)),
+        db
+          .select({ id: tables.mcpGateways.id })
+          .from(tables.mcpGateways)
+          .where(eq(tables.mcpGateways.userId, userId)),
+        // Exclude the built-in Momken upstream from billable external upstream quota
+        db
+          .select({ id: tables.mcpGatewayUpstreams.id })
+          .from(tables.mcpGatewayUpstreams)
+          .where(
+            and(
+              eq(tables.mcpGatewayUpstreams.userId, userId),
+              ne(tables.mcpGatewayUpstreams.transport, "builtin"),
+            ),
+          ),
+        db
+          .select({ id: tables.mcpGatewayAuditLogs.id })
+          .from(tables.mcpGatewayAuditLogs)
+          .where(
+            and(
+              eq(tables.mcpGatewayAuditLogs.userId, userId),
+              gte(tables.mcpGatewayAuditLogs.createdAt, lastMinuteIso),
+            ),
+          ),
+        db
+          .select({ id: tables.mcpGatewayAuditLogs.id })
+          .from(tables.mcpGatewayAuditLogs)
+          .where(
+            and(
+              eq(tables.mcpGatewayAuditLogs.userId, userId),
+              gte(tables.mcpGatewayAuditLogs.createdAt, last24hIso),
+            ),
+          ),
+      ]);
 
     return {
-      devices: deviceCount,
-      gateways: gatewayCount,
-      upstreams: upstreamCount,
-      calls_per_min: callsPerMin,
-      calls_24h: calls24h,
+      devices: deviceRows.length,
+      gateways: gatewayRows.length,
+      upstreams: upstreamRows.length,
+      calls_per_min: callsPerMinRows.length,
+      calls_24h: calls24hRows.length,
     };
   }
 
-  assertCanAddDevice(userId: string): void {
-    const plan = this.getUserPlan(userId);
-    const usage = this.getUserUsage(userId);
+  async assertCanAddDevice(userId: string): Promise<void> {
+    const [plan, usage] = await Promise.all([this.getUserPlan(userId), this.getUserUsage(userId)]);
     const evalRes = evaluateQuotaLimit("devices", usage.devices, plan.max_devices);
     if (!evalRes.allowed) {
       throw new ForbiddenException(buildQuotaErrorPayload(evalRes, plan.plan_name));
     }
   }
 
-  assertCanAddGateway(userId: string): void {
-    const plan = this.getUserPlan(userId);
-    const usage = this.getUserUsage(userId);
+  async assertCanAddGateway(userId: string): Promise<void> {
+    const [plan, usage] = await Promise.all([this.getUserPlan(userId), this.getUserUsage(userId)]);
     const evalRes = evaluateQuotaLimit("gateways", usage.gateways, plan.max_gateways);
     if (!evalRes.allowed) {
       throw new ForbiddenException(buildQuotaErrorPayload(evalRes, plan.plan_name));
     }
   }
 
-  assertCanAddUpstream(userId: string): void {
-    const plan = this.getUserPlan(userId);
-    const usage = this.getUserUsage(userId);
+  async assertCanAddUpstream(userId: string): Promise<void> {
+    const [plan, usage] = await Promise.all([this.getUserPlan(userId), this.getUserUsage(userId)]);
     const evalRes = evaluateQuotaLimit("upstreams", usage.upstreams, plan.max_upstreams);
     if (!evalRes.allowed) {
       throw new ForbiddenException(buildQuotaErrorPayload(evalRes, plan.plan_name));
     }
   }
 
-  assertCanInvokeMcpCall(userId: string): PlanQuotaLimits {
-    const plan = this.getUserPlan(userId);
-    const usage = this.getUserUsage(userId);
+  async assertCanInvokeMcpCall(userId: string): Promise<PlanQuotaLimits> {
+    const [plan, usage] = await Promise.all([this.getUserPlan(userId), this.getUserUsage(userId)]);
     const evalRes = evaluateQuotaLimit(
       "calls_per_min",
       usage.calls_per_min,
@@ -303,10 +287,25 @@ export class QuotaService {
     return plan;
   }
 
-  getBillingSummary(userId: string) {
-    const { db } = getDatabase();
-    const plan = this.getUserPlan(userId);
-    const usage = this.getUserUsage(userId);
+  async getBillingSummary(userId: string) {
+    const { db, tables } = getAsyncDb();
+    const sevenDaysAgoIso = new Date(Date.now() - 7 * 86_400_000).toISOString();
+    const [plan, usage, recentLogs] = await Promise.all([
+      this.getUserPlan(userId),
+      this.getUserUsage(userId),
+      db
+        .select({
+          createdAt: tables.mcpGatewayAuditLogs.createdAt,
+          verdict: tables.mcpGatewayAuditLogs.verdict,
+        })
+        .from(tables.mcpGatewayAuditLogs)
+        .where(
+          and(
+            eq(tables.mcpGatewayAuditLogs.userId, userId),
+            gte(tables.mcpGatewayAuditLogs.createdAt, sevenDaysAgoIso),
+          ),
+        ),
+    ]);
 
     const quotas = {
       devices: evaluateQuotaLimit("devices", usage.devices, plan.max_devices),
@@ -314,21 +313,6 @@ export class QuotaService {
       upstreams: evaluateQuotaLimit("upstreams", usage.upstreams, plan.max_upstreams),
       calls_per_min: evaluateQuotaLimit("calls_per_min", usage.calls_per_min, plan.max_calls_per_min),
     };
-
-    const sevenDaysAgoIso = new Date(Date.now() - 7 * 86_400_000).toISOString();
-    const recentLogs = db
-      .select({
-        createdAt: mcpGatewayAuditLogs.createdAt,
-        verdict: mcpGatewayAuditLogs.verdict,
-      })
-      .from(mcpGatewayAuditLogs)
-      .where(
-        and(
-          eq(mcpGatewayAuditLogs.userId, userId),
-          gte(mcpGatewayAuditLogs.createdAt, sevenDaysAgoIso),
-        ),
-      )
-      .all();
 
     const usageSeries = buildDailyUsageSeries(
       recentLogs.map((l) => l.createdAt),
@@ -346,13 +330,14 @@ export class QuotaService {
     };
   }
 
-  listAvailablePlans() {
-    const { db } = getDatabase();
-    return db
+  async listAvailablePlans() {
+    const { db, tables } = getAsyncDb();
+    const plans = await db
       .select()
-      .from(subscriptionPlans)
-      .where(eq(subscriptionPlans.isActive, true))
-      .all()
+      .from(tables.subscriptionPlans)
+      .where(eq(tables.subscriptionPlans.isActive, true));
+
+    return plans
       .sort((a, b) => a.monthlyPriceCents - b.monthlyPriceCents)
       .map((p) => ({
         id: p.id,
@@ -367,29 +352,33 @@ export class QuotaService {
       }));
   }
 
-  listConnectedAccounts(userId: string) {
-    const { db } = getDatabase();
-    const conns = db
-      .select()
-      .from(appConnections)
-      .where(eq(appConnections.userId, userId))
-      .orderBy(desc(appConnections.createdAt))
-      .all();
-    const apps = db.select().from(appMarketplaceItems).all();
+  async listConnectedAccounts(userId: string) {
+    const { db, tables } = getAsyncDb();
+    const [conns, apps, providers, installs, gateways] = await Promise.all([
+      db
+        .select()
+        .from(tables.appConnections)
+        .where(eq(tables.appConnections.userId, userId))
+        .orderBy(desc(tables.appConnections.createdAt)),
+      db.select().from(tables.appMarketplaceItems),
+      db.select().from(tables.marketplaceOauthProviders),
+      db
+        .select()
+        .from(tables.appMarketplaceInstalls)
+        .where(eq(tables.appMarketplaceInstalls.userId, userId)),
+      db
+        .select({
+          id: tables.mcpGateways.id,
+          name: tables.mcpGateways.name,
+          slug: tables.mcpGateways.slug,
+        })
+        .from(tables.mcpGateways)
+        .where(eq(tables.mcpGateways.userId, userId)),
+    ]);
+
     const appMap = new Map(apps.map((a) => [a.id, a]));
-    const providers = db.select().from(marketplaceOauthProviders).all();
     const providerMap = new Map(providers.map((p) => [p.appId, p]));
-    const installs = db
-      .select()
-      .from(appMarketplaceInstalls)
-      .where(eq(appMarketplaceInstalls.userId, userId))
-      .all();
     const installByApp = new Map(installs.map((i) => [i.appId, i]));
-    const gateways = db
-      .select({ id: mcpGateways.id, name: mcpGateways.name, slug: mcpGateways.slug })
-      .from(mcpGateways)
-      .where(eq(mcpGateways.userId, userId))
-      .all();
     const gatewayMap = new Map(gateways.map((g) => [g.id, g]));
 
     return conns.map((c) => {

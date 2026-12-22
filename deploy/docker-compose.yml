@@ -9,7 +9,10 @@ services:
       - "4000:4000"
     environment:
       - NODE_ENV=development
-      - DATABASE_URL=sqlite:./data/dev.db
+      - DB_DIALECT=sqlite
+      - SQLITE_DB_PATH=/app/data/dev.sqlite
+      - DATABASE_URL=sqlite:/app/data/dev.sqlite
+      - API_ADDR=0.0.0.0:8081
       - PORT=4000
     volumes:
       - api_data:/app/data

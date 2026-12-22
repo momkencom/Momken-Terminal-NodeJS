@@ -196,11 +196,11 @@ export function AlertThresholdsSettings({
   }
 
   return (
-    <Card dir={ar ? "rtl" : "ltr"} className={isHostMode ? "shadow-none" : undefined}>
+    <Card dir={ar ? "rtl" : "ltr"} className="rounded-2xl border-border bg-card shadow-none">
       <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-3 space-y-0">
         <div className="space-y-1">
           <div className="flex items-center gap-2">
-            <BellRing className="size-4 text-primary" />
+            <BellRing className="size-4 text-muted-foreground" />
             <CardTitle className="text-base">
               {isHostMode
                 ? ar

@@ -1,7 +1,6 @@
 import { BadRequestException } from "@nestjs/common";
 import { and, eq, isNull } from "drizzle-orm";
-import { getDatabase } from "../db";
-import { alertThresholds } from "../db/schema";
+import { firstRow, getAsyncDb } from "../db";
 
 export interface AlertThresholdValues {
   cpu_percent: number;
@@ -83,13 +82,17 @@ export function validateThresholdPatch(body: Record<string, unknown>): {
   return patch;
 }
 
-export function getGlobalThresholdRecord(userId: string): AlertThresholdOverride {
-  const { db } = getDatabase();
-  const row = db
-    .select()
-    .from(alertThresholds)
-    .where(and(eq(alertThresholds.userId, userId), isNull(alertThresholds.hostId)))
-    .get();
+export async function getGlobalThresholdRecord(userId: string): Promise<AlertThresholdOverride> {
+  const { db, tables } = getAsyncDb();
+  const row = firstRow(
+    await db
+      .select()
+      .from(tables.alertThresholds)
+      .where(
+        and(eq(tables.alertThresholds.userId, userId), isNull(tables.alertThresholds.hostId)),
+      )
+      .limit(1),
+  );
   if (!row) {
     return {
       cpu_percent: null,
@@ -108,13 +111,18 @@ export function getGlobalThresholdRecord(userId: string): AlertThresholdOverride
   };
 }
 
-export function getHostThresholdOverride(userId: string, hostId: string): AlertThresholdOverride {
-  const { db } = getDatabase();
-  const row = db
-    .select()
-    .from(alertThresholds)
-    .where(and(eq(alertThresholds.userId, userId), eq(alertThresholds.hostId, hostId)))
-    .get();
+export async function getHostThresholdOverride(
+  userId: string,
+  hostId: string,
+): Promise<AlertThresholdOverride> {
+  const { db, tables } = getAsyncDb();
+  const row = firstRow(
+    await db
+      .select()
+      .from(tables.alertThresholds)
+      .where(and(eq(tables.alertThresholds.userId, userId), eq(tables.alertThresholds.hostId, hostId)))
+      .limit(1),
+  );
   if (!row) {
     return {
       cpu_percent: null,
@@ -133,9 +141,11 @@ export function getHostThresholdOverride(userId: string, hostId: string): AlertT
   };
 }
 
-export function getEffectiveGlobalThresholds(userId: string): AlertThresholdValues {
+export async function getEffectiveGlobalThresholds(
+  userId: string,
+): Promise<AlertThresholdValues> {
   const defaults = getBuiltInDefaultThresholds();
-  const saved = getGlobalThresholdRecord(userId);
+  const saved = await getGlobalThresholdRecord(userId);
   return {
     cpu_percent: saved.cpu_percent ?? defaults.cpu_percent,
     memory_percent: saved.memory_percent ?? defaults.memory_percent,
@@ -144,9 +154,14 @@ export function getEffectiveGlobalThresholds(userId: string): AlertThresholdValu
   };
 }
 
-export function getEffectiveThresholds(userId: string, hostId: string): AlertThresholdValues {
-  const global = getEffectiveGlobalThresholds(userId);
-  const override = getHostThresholdOverride(userId, hostId);
+export async function getEffectiveThresholds(
+  userId: string,
+  hostId: string,
+): Promise<AlertThresholdValues> {
+  const [global, override] = await Promise.all([
+    getEffectiveGlobalThresholds(userId),
+    getHostThresholdOverride(userId, hostId),
+  ]);
   return {
     cpu_percent: override.cpu_percent ?? global.cpu_percent,
     memory_percent: override.memory_percent ?? global.memory_percent,
@@ -155,15 +170,17 @@ export function getEffectiveThresholds(userId: string, hostId: string): AlertThr
   };
 }
 
-export function upsertThresholds(
+export async function upsertThresholds(
   userId: string,
   hostId: string | null,
   patch: ReturnType<typeof validateThresholdPatch>,
-): AlertThresholdOverride {
-  const { db } = getDatabase();
+): Promise<AlertThresholdOverride> {
+  const { db, tables } = getAsyncDb();
   const id = thresholdRowId(userId, hostId);
   const now = new Date().toISOString();
-  const existing = db.select().from(alertThresholds).where(eq(alertThresholds.id, id)).get();
+  const existing = firstRow(
+    await db.select().from(tables.alertThresholds).where(eq(tables.alertThresholds.id, id)).limit(1),
+  );
 
   const next = {
     cpuPercent:
@@ -176,20 +193,18 @@ export function upsertThresholds(
   };
 
   if (existing) {
-    db.update(alertThresholds)
+    await db
+      .update(tables.alertThresholds)
       .set({ ...next, updatedAt: now })
-      .where(eq(alertThresholds.id, id))
-      .run();
+      .where(eq(tables.alertThresholds.id, id));
   } else {
-    db.insert(alertThresholds)
-      .values({
-        id,
-        userId,
-        hostId,
-        ...next,
-        updatedAt: now,
-      })
-      .run();
+    await db.insert(tables.alertThresholds).values({
+      id,
+      userId,
+      hostId,
+      ...next,
+      updatedAt: now,
+    });
   }
 
   return {
@@ -201,15 +216,15 @@ export function upsertThresholds(
   };
 }
 
-export function clearHostThresholdOverride(userId: string, hostId: string): boolean {
-  const { db } = getDatabase();
+export async function clearHostThresholdOverride(
+  userId: string,
+  hostId: string,
+): Promise<boolean> {
+  const { db, tables } = getAsyncDb();
   const id = thresholdRowId(userId, hostId);
-  const existing = db
-    .select({ id: alertThresholds.id })
-    .from(alertThresholds)
-    .where(and(eq(alertThresholds.id, id), eq(alertThresholds.userId, userId)))
-    .get();
-  if (!existing) return false;
-  db.delete(alertThresholds).where(eq(alertThresholds.id, id)).run();
-  return true;
+  const deleted = await db
+    .delete(tables.alertThresholds)
+    .where(and(eq(tables.alertThresholds.id, id), eq(tables.alertThresholds.userId, userId)))
+    .returning({ id: tables.alertThresholds.id });
+  return deleted.length > 0;
 }

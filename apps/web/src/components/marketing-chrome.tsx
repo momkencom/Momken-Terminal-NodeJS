@@ -1,24 +1,31 @@
 import Link from "next/link";
 import { ArrowLeft, ArrowUpRight, Terminal } from "lucide-react";
 import { MarketingLocaleLink } from "@/components/marketing-locale-link";
+import { readServerAppConfig, splitBrandWordmark } from "@/lib/app-config";
 
 export type MarketingLocale = "ar" | "en";
 
 export function MarketingBrand({ locale = "en" }: { locale?: MarketingLocale }) {
+  const appConfig = readServerAppConfig();
+  const wordmark = splitBrandWordmark(appConfig);
   return (
     <Link
       href={`/marketing?lang=${locale}`}
-      aria-label="Momken Terminal"
-      className="flex shrink-0 items-center gap-3"
+      aria-label={appConfig.name}
+      className="flex shrink-0 items-center gap-2.5"
     >
-      <span className="grid size-10 place-items-center rounded-xl bg-[#2563eb] text-white shadow-sm shadow-[#2563eb]/30">
-        <Terminal size={20} strokeWidth={2.25} />
+      <span className="grid size-9 place-items-center rounded-xl bg-white text-[#0d0d0d]">
+        <Terminal size={18} strokeWidth={2.25} />
       </span>
       <span className="leading-tight">
-        <span className="block text-[15px] font-bold tracking-tight text-white">momken</span>
-        <span className="block text-[10px] font-semibold uppercase tracking-[0.2em] text-slate-400">
-          TERMINAL
+        <span className="block text-[15px] font-semibold tracking-tight text-white">
+          {wordmark.primary}
         </span>
+        {wordmark.secondary && (
+          <span className="block text-[10px] font-medium uppercase tracking-[0.18em] text-[#b4b4b4]">
+            {wordmark.secondary}
+          </span>
+        )}
       </span>
     </Link>
   );
@@ -41,7 +48,7 @@ export function MarketingHeader({
   ];
 
   return (
-    <header className="sticky top-0 z-30 border-b border-slate-800/90 bg-[#0a0f1c]/85 backdrop-blur-md">
+    <header className="sticky top-0 z-30 border-b border-white/10 bg-[#0d0d0d]/85 backdrop-blur-md">
       <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-4 px-4 sm:px-8">
         <MarketingBrand locale={locale} />
         <nav
@@ -58,8 +65,8 @@ export function MarketingHeader({
                 className={
                   "text-sm transition-colors " +
                   (active
-                    ? "font-semibold text-sky-400"
-                    : "text-slate-300 hover:text-white")
+                    ? "font-medium text-white"
+                    : "text-[#b4b4b4] hover:text-white")
                 }
               >
                 {item.label}
@@ -72,25 +79,19 @@ export function MarketingHeader({
             href={`${basePath}?lang=${nextLocale}`}
             nextLocale={nextLocale}
             label={ar ? "EN" : "عربي"}
-            className="inline-flex min-h-10 items-center justify-center rounded-lg border border-slate-800 bg-slate-900/70 px-3 text-xs font-semibold text-slate-200 transition-colors hover:border-slate-700 hover:bg-slate-800 hover:text-white sm:min-h-9"
+            className="inline-flex min-h-10 items-center justify-center rounded-xl border border-white/12 bg-white/5 px-3 text-xs font-medium text-[#ececec] transition-colors hover:bg-white/10 hover:text-white sm:min-h-9"
           />
           <Link
             href="/login"
-            className="hidden min-h-9 items-center px-2 text-sm font-medium text-slate-300 transition-colors hover:text-white sm:inline-flex"
+            className="inline-flex min-h-10 items-center gap-2 rounded-full bg-white px-4 text-xs font-semibold text-[#0d0d0d] transition-colors hover:bg-[#ececec] sm:min-h-9"
           >
             {ar ? "تسجيل الدخول" : "Sign in"}
-          </Link>
-          <Link
-            href="/register"
-            className="inline-flex min-h-10 items-center gap-2 rounded-lg bg-[#2563eb] px-4 text-xs font-semibold text-white shadow-sm shadow-[#2563eb]/25 transition-colors hover:bg-[#1d4ed8] sm:min-h-9"
-          >
-            {ar ? "ابدأ الآن" : "Get started"}
             {ar ? <ArrowLeft size={14} /> : <ArrowUpRight size={14} />}
           </Link>
         </div>
       </div>
       <nav
-        className="flex items-center gap-2 overflow-x-auto border-t border-slate-800/80 px-4 py-2 md:hidden"
+        className="flex items-center gap-2 overflow-x-auto border-t border-white/10 px-4 py-2 md:hidden"
         aria-label={ar ? "تنقل الصفحات" : "Page navigation"}
       >
         {navItems.map((item) => {
@@ -101,10 +102,10 @@ export function MarketingHeader({
               href={`${item.href}?lang=${locale}`}
               aria-current={active ? "page" : undefined}
               className={
-                "inline-flex min-h-9 shrink-0 items-center rounded-md px-3 text-xs transition-colors " +
+                "inline-flex min-h-9 shrink-0 items-center rounded-lg px-3 text-xs transition-colors " +
                 (active
-                  ? "bg-slate-800 font-semibold text-sky-400"
-                  : "text-slate-300 hover:bg-slate-900 hover:text-white")
+                  ? "bg-white/12 font-medium text-white"
+                  : "text-[#b4b4b4] hover:bg-white/5 hover:text-white")
               }
             >
               {item.label}
@@ -118,29 +119,27 @@ export function MarketingHeader({
 
 export function MarketingFooter({ locale }: { locale: MarketingLocale }) {
   const ar = locale === "ar";
+  const appConfig = readServerAppConfig();
   return (
-    <footer className="relative z-10 border-t border-slate-800/90 bg-[#0a0f1c]">
+    <footer className="relative z-10 border-t border-white/10 bg-[#0d0d0d]">
       <div className="mx-auto flex max-w-7xl flex-col items-start justify-between gap-6 px-4 py-8 sm:flex-row sm:items-center sm:px-8">
         <MarketingBrand locale={locale} />
-        <p className="text-xs text-slate-400">
+        <p className="text-xs text-[#8e8ea0]">
           {ar ? "مساحة عمل شخصية لإدارة البنية التحتية." : "A personal infrastructure workspace."} · ©{" "}
-          {new Date().getFullYear()} Momken
+          {new Date().getFullYear()} {appConfig.company}
         </p>
-        <div className="flex flex-wrap gap-5 text-xs text-slate-400">
-          <Link href={`/marketing/features?lang=${locale}`} className="hover:text-white">
+        <div className="flex flex-wrap gap-5 text-xs text-[#b4b4b4]">
+          <Link href={`/marketing/features?lang=${locale}`} className="transition-colors hover:text-white">
             {ar ? "الميزات" : "Features"}
           </Link>
-          <Link href={`/marketing/mcp?lang=${locale}`} className="hover:text-white">
+          <Link href={`/marketing/mcp?lang=${locale}`} className="transition-colors hover:text-white">
             MCP
           </Link>
-          <Link href={`/marketing/security?lang=${locale}`} className="hover:text-white">
+          <Link href={`/marketing/security?lang=${locale}`} className="transition-colors hover:text-white">
             {ar ? "الأمان" : "Security"}
           </Link>
-          <Link href="/login" className="hover:text-white">
+          <Link href="/login" className="transition-colors hover:text-white">
             {ar ? "تسجيل الدخول" : "Sign in"}
-          </Link>
-          <Link href="/register" className="hover:text-white">
-            {ar ? "أنشئ حسابك" : "Create account"}
           </Link>
         </div>
       </div>
@@ -152,12 +151,12 @@ export function MarketingBackground() {
   return (
     <div
       aria-hidden="true"
-      className="pointer-events-none fixed inset-0 opacity-30"
+      className="pointer-events-none fixed inset-0 opacity-25"
       style={{
         backgroundImage:
-          "radial-gradient(circle at 20% 0%, rgba(37, 99, 235, 0.16), transparent 45%), linear-gradient(rgba(148, 163, 184, 0.06) 1px, transparent 1px), linear-gradient(90deg, rgba(148, 163, 184, 0.06) 1px, transparent 1px)",
-        backgroundSize: "100% 100%, 48px 48px, 48px 48px",
-        maskImage: "linear-gradient(to bottom, black, transparent 80%)",
+          "radial-gradient(circle at 50% 0%, rgba(255, 255, 255, 0.08), transparent 50%), linear-gradient(rgba(255, 255, 255, 0.04) 1px, transparent 1px), linear-gradient(90deg, rgba(255, 255, 255, 0.04) 1px, transparent 1px)",
+        backgroundSize: "100% 100%, 56px 56px, 56px 56px",
+        maskImage: "linear-gradient(to bottom, black, transparent 78%)",
       }}
     />
   );
@@ -165,11 +164,11 @@ export function MarketingBackground() {
 
 export function MarketingSuspenseFallback() {
   return (
-    <main dir="rtl" lang="ar" className="min-h-screen bg-[#0a0f1c] text-slate-50" aria-busy="true">
+    <main dir="rtl" lang="ar" className="min-h-screen bg-[#0d0d0d] text-[#ececec]" aria-busy="true">
       <div className="mx-auto max-w-7xl px-4 py-24 sm:px-8">
-        <div className="h-8 w-40 rounded-md bg-slate-800/80" />
-        <div className="mt-8 h-16 max-w-xl rounded-md bg-slate-800/80" />
-        <div className="mt-4 h-5 max-w-lg rounded-md bg-slate-900" />
+        <div className="h-8 w-40 rounded-lg bg-[#2f2f2f]" />
+        <div className="mt-8 h-16 max-w-xl rounded-lg bg-[#2f2f2f]" />
+        <div className="mt-4 h-5 max-w-lg rounded-lg bg-[#171717]" />
       </div>
     </main>
   );

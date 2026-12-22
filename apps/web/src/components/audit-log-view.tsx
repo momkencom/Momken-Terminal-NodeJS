@@ -1,9 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
-import { Download, RefreshCw, Search, ShieldAlert } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { BellRing, Download, RefreshCw, Search, ShieldAlert, X } from "lucide-react";
 import { toast } from "sonner";
-import { Badge } from "@/components/ui/badge";
+import {
+  createReconnectingSseClient,
+  type ReconnectingSseClient,
+  type SseConnectionState,
+} from "@/lib/sse-reconnect";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -54,6 +58,25 @@ type AuditResponse = {
   categories: string[];
 };
 
+type AuditLiveEventNotification = {
+  source: "audit" | "webhook";
+  category: string;
+  action: string;
+  status: "ok" | "warning" | "error";
+  actor: string;
+  resourceType: string;
+  resourceId?: string | null;
+  createdAt: string;
+};
+
+const INITIAL_SSE_STATE: SseConnectionState = {
+  status: "connecting",
+  attempt: 0,
+  backoffMs: null,
+  nextRetryAt: null,
+  lastErrorAt: null,
+};
+
 function escapeCsvCell(raw: string): string {
   const neutralized = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
   return `"${neutralized.replace(/"/g, '""')}"`;
@@ -76,48 +99,184 @@ export function AuditLogView() {
   });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [sseState, setSseState] = useState<SseConnectionState>(INITIAL_SSE_STATE);
+  const [latestLiveEvent, setLatestLiveEvent] = useState<AuditLiveEventNotification | null>(null);
+  const [liveEventCount, setLiveEventCount] = useState(0);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError("");
-    try {
-      const params = new URLSearchParams();
-      if (query.trim()) params.set("q", query.trim());
-      if (category !== "all") params.set("category", category);
-      if (hostFilter !== "all") params.set("host_id", hostFilter);
-      if (statusFilter !== "all") params.set("status", statusFilter);
-      params.set("limit", "250");
+  const loadRef = useRef<(silent?: boolean) => Promise<void>>(async () => {});
+  const sseClientRef = useRef<ReconnectingSseClient | null>(null);
+  const sseRefreshTimerRef = useRef<number | null>(null);
+  const lastToastAtRef = useRef(0);
+  const arRef = useRef(ar);
+  useEffect(() => {
+    arRef.current = ar;
+  }, [ar]);
 
-      const response = await fetch(`/api/v1/audit?${params.toString()}`, {
-        cache: "no-store",
-      });
-      const body = (await response.json().catch(() => ({}))) as AuditResponse & {
-        error?: string;
-        message?: string;
-      };
-      if (!response.ok) {
-        throw new Error(body.error || body.message || `HTTP ${response.status}`);
+  const load = useCallback(
+    async (silent = false) => {
+      if (!silent) {
+        setLoading(true);
+        setError("");
       }
-      setData(body);
-    } catch (reason) {
-      setError(
-        reason instanceof Error
-          ? reason.message
-          : ar
-            ? "تعذر تحميل سجل التدقيق"
-            : "Could not load audit log",
-      );
-    } finally {
-      setLoading(false);
-    }
-  }, [query, category, hostFilter, statusFilter, ar]);
+      try {
+        const params = new URLSearchParams();
+        if (query.trim()) params.set("q", query.trim());
+        if (category !== "all") params.set("category", category);
+        if (hostFilter !== "all") params.set("host_id", hostFilter);
+        if (statusFilter !== "all") params.set("status", statusFilter);
+        params.set("limit", "250");
+
+        const response = await fetch(`/api/v1/audit?${params.toString()}`, {
+          cache: "no-store",
+        });
+        const body = (await response.json().catch(() => ({}))) as AuditResponse & {
+          error?: string;
+          message?: string;
+        };
+        if (!response.ok) {
+          throw new Error(body.error || body.message || `HTTP ${response.status}`);
+        }
+        setData(body);
+        if (silent) setError("");
+      } catch (reason) {
+        if (!silent) {
+          setError(
+            reason instanceof Error
+              ? reason.message
+              : ar
+                ? "تعذر تحميل سجل التدقيق"
+                : "Could not load audit log",
+          );
+        }
+      } finally {
+        if (!silent) setLoading(false);
+      }
+    },
+    [query, category, hostFilter, statusFilter, ar],
+  );
+
+  useEffect(() => {
+    loadRef.current = load;
+  }, [load]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
-      void load();
+      void load(false);
     }, 180);
     return () => window.clearTimeout(timer);
   }, [load]);
+
+  useEffect(() => {
+    if (typeof EventSource === "undefined") {
+      return;
+    }
+
+    const scheduleSilentRefresh = () => {
+      if (sseRefreshTimerRef.current !== null) return;
+      sseRefreshTimerRef.current = window.setTimeout(() => {
+        sseRefreshTimerRef.current = null;
+        void loadRef.current(true);
+      }, 250);
+    };
+
+    const client = createReconnectingSseClient({
+      url: "/api/v1/events/stream",
+      withCredentials: true,
+      baseDelayMs: 1_000,
+      maxDelayMs: 30_000,
+      jitterRatio: 0.25,
+      onStateChange: (next) => {
+        setSseState(next);
+      },
+      events: {
+        connected: () => {
+          // Connection verified
+        },
+        "audit.logged": (event) => {
+          try {
+            const payload = JSON.parse(event.data) as AuditLiveEventNotification;
+            if (!payload || typeof payload.action !== "string") return;
+            setLatestLiveEvent(payload);
+            setLiveEventCount((c) => c + 1);
+            scheduleSilentRefresh();
+
+            const now = Date.now();
+            if (now - lastToastAtRef.current >= 4_000) {
+              lastToastAtRef.current = now;
+              const label = arRef.current
+                ? `حدث تدقيق مباشر: ${payload.action}`
+                : `Live audit event: ${payload.action}`;
+              if (payload.status === "error") {
+                toast.error(label);
+              } else if (payload.status === "warning") {
+                toast.warning(label);
+              } else if (payload.category === "security") {
+                toast.info(label);
+              }
+            }
+          } catch {
+            // ignore malformed frame
+          }
+        },
+        "alert.updated": () => {
+          scheduleSilentRefresh();
+        },
+      },
+    });
+
+    sseClientRef.current = client;
+
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      client.pause();
+    } else {
+      client.connect();
+    }
+
+    const handleOnline = () => {
+      client.reconnectNow();
+      void loadRef.current(true);
+    };
+    const handleOffline = () => {
+      client.pause();
+    };
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible") {
+        if (
+          client.getState().status === "reconnecting" &&
+          (typeof navigator === "undefined" || navigator.onLine !== false)
+        ) {
+          client.reconnectNow();
+        }
+        void loadRef.current(true);
+      }
+    };
+
+    window.addEventListener("online", handleOnline);
+    window.addEventListener("offline", handleOffline);
+    document.addEventListener("visibilitychange", handleVisibility);
+
+    return () => {
+      window.removeEventListener("online", handleOnline);
+      window.removeEventListener("offline", handleOffline);
+      document.removeEventListener("visibilitychange", handleVisibility);
+      if (sseRefreshTimerRef.current !== null) {
+        window.clearTimeout(sseRefreshTimerRef.current);
+        sseRefreshTimerRef.current = null;
+      }
+      client.close();
+      sseClientRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (sseState.status === "connected") return;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        void loadRef.current(true);
+      }
+    }, 30_000);
+    return () => window.clearInterval(timer);
+  }, [sseState.status]);
 
   function exportCsv() {
     if (data.items.length === 0) {
@@ -165,30 +324,83 @@ export function AuditLogView() {
     toast.success(ar ? "تم تصدير ملف CSV" : "Exported CSV");
   }
 
-  function statusVariant(status: AuditItem["status"]) {
-    if (status === "error" || status === "active") return "destructive" as const;
-    if (status === "warning") return "secondary" as const;
-    return "outline" as const;
+  function statusDotClass(status: AuditItem["status"]) {
+    if (status === "error" || status === "active") return "bg-destructive";
+    if (status === "warning") return "bg-amber-500";
+    return "bg-[#10a37f]";
+  }
+
+  function categoryLabel(cat: string) {
+    if (cat === "operations") return ar ? "العمليات" : "Operations";
+    if (cat === "proxy_hub") return ar ? "البوابة" : "Gateway";
+    if (cat === "alerts") return ar ? "التنبيهات" : "Alerts";
+    if (cat === "webhooks") return "Webhooks";
+    if (cat === "security") return ar ? "الأمان" : "Security";
+    if (cat === "mcp") return "MCP / AI";
+    return ar ? "الإعدادات" : "Settings";
   }
 
   return (
     <div className="space-y-4" dir={ar ? "rtl" : "ltr"}>
-      <Card className="shadow-none">
+      <Card className="rounded-2xl border-border bg-card shadow-none">
         <CardHeader className="gap-4 border-b border-border pb-4">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="space-y-1">
               <CardTitle className="flex items-center gap-2 text-base">
-                <ShieldAlert className="size-4 text-primary" />
+                <ShieldAlert className="size-4 text-muted-foreground" />
                 {ar ? "سجل التدقيق والنشاط الموحّد" : "Unified audit & activity log"}
               </CardTitle>
               <CardDescription>
                 {ar
-                  ? "يجمع العمليات الإدارية وتنبيهات الموارد وتسليمات Webhook ونشر Proxy Hub بدون عرض أي أسرار."
-                  : "Aggregates host operations, resource alerts, webhook deliveries, and Proxy Hub deploys with secrets redacted."}
+                  ? "يجمع العمليات الإدارية وتنبيهات الموارد وتسليمات Webhook وأحداث بوابة MCP بدون عرض أي أسرار."
+                  : "Aggregates host operations, resource alerts, webhook deliveries, and MCP Gateway events with secrets redacted."}
               </CardDescription>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              <Button size="sm" variant="outline" onClick={() => void load()} className="gap-1.5">
+              <div
+                className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-border bg-muted/40 px-2.5 text-xs font-medium text-foreground"
+                role="status"
+                aria-live="polite"
+              >
+                <span
+                  className={`size-2 shrink-0 rounded-full ${
+                    sseState.status === "connected"
+                      ? "bg-[#10a37f] animate-pulse"
+                      : sseState.status === "reconnecting"
+                        ? "bg-amber-500"
+                        : "bg-muted-foreground/45"
+                  }`}
+                  aria-hidden="true"
+                />
+                <span className="tabular-nums">
+                  {sseState.status === "connected"
+                    ? ar
+                      ? "بث مباشر"
+                      : "Live"
+                    : sseState.status === "reconnecting"
+                      ? ar
+                        ? `إعادة #${sseState.attempt}`
+                        : `Retry #${sseState.attempt}`
+                      : sseState.status === "paused"
+                        ? ar
+                          ? "غير متصل"
+                          : "Offline"
+                        : ar
+                          ? "اتصال…"
+                          : "Connecting…"}
+                </span>
+              </div>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  if (sseClientRef.current && sseClientRef.current.getState().status !== "connected") {
+                    sseClientRef.current.reconnectNow();
+                  }
+                  void load(false);
+                }}
+                className="min-h-9 gap-1.5"
+              >
                 <RefreshCw className={`size-3.5 ${loading ? "animate-spin" : ""}`} />
                 {ar ? "تحديث" : "Refresh"}
               </Button>
@@ -197,13 +409,52 @@ export function AuditLogView() {
                 variant="outline"
                 disabled={data.items.length === 0}
                 onClick={exportCsv}
-                className="gap-1.5"
+                className="min-h-9 gap-1.5"
               >
                 <Download className="size-3.5" />
                 {ar ? "تصدير CSV" : "Export CSV"}
               </Button>
             </div>
           </div>
+
+          {latestLiveEvent && (
+            <div
+              className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-muted/35 px-3 py-2 text-xs"
+              role="status"
+              aria-live="polite"
+            >
+              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+                <BellRing className="size-3.5 shrink-0 text-[#10a37f]" aria-hidden="true" />
+                <span className="font-medium text-foreground">
+                  {ar ? "أحدث إشعار مباشر:" : "Latest live event:"}
+                </span>
+                <span className="truncate font-mono text-foreground" dir="ltr">
+                  {latestLiveEvent.action}
+                </span>
+                <span className="text-muted-foreground">
+                  ({categoryLabel(latestLiveEvent.category)} · {latestLiveEvent.status})
+                </span>
+                {liveEventCount > 1 && (
+                  <span className="rounded-md bg-background px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground tabular-nums">
+                    +{liveEventCount}
+                  </span>
+                )}
+              </div>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="size-7 shrink-0 rounded-md text-muted-foreground hover:text-foreground"
+                onClick={() => {
+                  setLatestLiveEvent(null);
+                  setLiveEventCount(0);
+                }}
+                aria-label={ar ? "إخفاء الإشعار" : "Dismiss live notification"}
+              >
+                <X className="size-3.5" />
+              </Button>
+            </div>
+          )}
 
           <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-[minmax(0,1fr)_160px_180px_150px]">
             <div className="relative">
@@ -227,33 +478,13 @@ export function AuditLogView() {
                     ? ar
                       ? "كل الفئات"
                       : "All categories"
-                    : category === "operations"
-                      ? ar
-                        ? "العمليات"
-                        : "Operations"
-                      : category === "proxy_hub"
-                        ? "Proxy Hub"
-                        : category === "alerts"
-                          ? ar
-                            ? "التنبيهات"
-                            : "Alerts"
-                          : category === "webhooks"
-                            ? "Webhooks"
-                            : category === "security"
-                              ? ar
-                                ? "الأمان"
-                                : "Security"
-                              : category === "mcp"
-                                ? "MCP / AI"
-                                : ar
-                                  ? "الإعدادات"
-                                  : "Settings"}
+                    : categoryLabel(category)}
                 </SelectValue>
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">{ar ? "كل الفئات" : "All categories"}</SelectItem>
                 <SelectItem value="operations">{ar ? "العمليات" : "Operations"}</SelectItem>
-                <SelectItem value="proxy_hub">Proxy Hub</SelectItem>
+                <SelectItem value="proxy_hub">{ar ? "البوابة" : "Gateway"}</SelectItem>
                 <SelectItem value="alerts">{ar ? "التنبيهات" : "Alerts"}</SelectItem>
                 <SelectItem value="webhooks">Webhooks</SelectItem>
                 <SelectItem value="security">{ar ? "الأمان" : "Security"}</SelectItem>
@@ -348,13 +579,12 @@ export function AuditLogView() {
                           {item.host_name ? ` · ${item.host_name}` : ""}
                         </p>
                       </div>
-                      <div className="flex shrink-0 items-center gap-1.5">
-                        <Badge variant="outline" className="text-[11px] font-normal">
-                          {item.category}
-                        </Badge>
-                        <Badge variant={statusVariant(item.status)} className="text-[11px]">
+                      <div className="flex shrink-0 items-center gap-2 text-xs text-muted-foreground">
+                        <span>{categoryLabel(item.category)}</span>
+                        <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
+                          <span className={`size-1.5 rounded-full ${statusDotClass(item.status)}`} />
                           {item.status}
-                        </Badge>
+                        </span>
                       </div>
                     </div>
                     <p className="text-xs leading-5 text-muted-foreground">{item.summary}</p>
@@ -380,15 +610,14 @@ export function AuditLogView() {
                         <TableCell className="whitespace-nowrap ps-4 text-xs text-muted-foreground tabular-nums">
                           {new Date(item.created_at).toLocaleString(ar ? "ar-EG" : "en-US")}
                         </TableCell>
-                        <TableCell>
-                          <Badge variant="outline" className="text-[11px] font-normal">
-                            {item.category}
-                          </Badge>
+                        <TableCell className="text-xs text-muted-foreground">
+                          {categoryLabel(item.category)}
                         </TableCell>
                         <TableCell>
-                          <Badge variant={statusVariant(item.status)} className="text-[11px]">
+                          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-foreground">
+                            <span className={`size-1.5 rounded-full ${statusDotClass(item.status)}`} />
                             {item.status}
-                          </Badge>
+                          </span>
                         </TableCell>
                         <TableCell className="max-w-40 truncate text-xs">
                           {item.host_name ?? item.host_id ?? "—"}

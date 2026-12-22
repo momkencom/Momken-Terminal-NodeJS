@@ -8,8 +8,7 @@ import {
 } from "@nestjs/common";
 import { eq } from "drizzle-orm";
 import { CurrentUser, SessionAuthGuard, type AuthenticatedUser } from "../common/auth.guard";
-import { getDatabase } from "../db";
-import { userPreferences } from "../db/schema";
+import { firstRow, getAsyncDb } from "../db";
 import { recordAuditEvent } from "../terminal-engine/host-loader";
 
 export type UserLocale = "ar" | "en";
@@ -27,13 +26,15 @@ const VALID_LOCALES = new Set<UserLocale>(["ar", "en"]);
 const VALID_THEMES = new Set<UserTheme>(["light", "dark", "system"]);
 const VALID_DENSITIES = new Set<UserDensity>(["comfortable", "compact"]);
 
-export function readUserPreferences(userId: string): UserPreferencesPayload {
-  const { db } = getDatabase();
-  const row = db
-    .select()
-    .from(userPreferences)
-    .where(eq(userPreferences.userId, userId))
-    .get();
+export async function readUserPreferences(userId: string): Promise<UserPreferencesPayload> {
+  const { db, tables } = getAsyncDb();
+  const row = firstRow(
+    await db
+      .select()
+      .from(tables.userPreferences)
+      .where(eq(tables.userPreferences.userId, userId))
+      .limit(1),
+  );
   if (!row) {
     return {
       locale: "ar",
@@ -56,16 +57,16 @@ export function readUserPreferences(userId: string): UserPreferencesPayload {
 @UseGuards(SessionAuthGuard)
 export class PreferencesController {
   @Get()
-  getPreferences(@CurrentUser() user: AuthenticatedUser): UserPreferencesPayload {
+  async getPreferences(@CurrentUser() user: AuthenticatedUser): Promise<UserPreferencesPayload> {
     return readUserPreferences(user.id);
   }
 
   @Put()
-  updatePreferences(
+  async updatePreferences(
     @Body() body: Record<string, unknown>,
     @CurrentUser() user: AuthenticatedUser,
-  ): UserPreferencesPayload {
-    const existing = readUserPreferences(user.id);
+  ): Promise<UserPreferencesPayload> {
+    const existing = await readUserPreferences(user.id);
 
     let nextLocale: UserLocale = existing.locale;
     if (body?.locale !== undefined) {
@@ -95,8 +96,9 @@ export class PreferencesController {
     }
 
     const now = new Date().toISOString();
-    const { db } = getDatabase();
-    db.insert(userPreferences)
+    const { db, tables } = getAsyncDb();
+    await db
+      .insert(tables.userPreferences)
       .values({
         userId: user.id,
         locale: nextLocale,
@@ -105,17 +107,16 @@ export class PreferencesController {
         updatedAt: now,
       })
       .onConflictDoUpdate({
-        target: userPreferences.userId,
+        target: tables.userPreferences.userId,
         set: {
           locale: nextLocale,
           theme: nextTheme,
           density: nextDensity,
           updatedAt: now,
         },
-      })
-      .run();
+      });
 
-    recordAuditEvent({
+    await recordAuditEvent({
       userId: user.id,
       action: "settings.preferences.updated",
       resourceType: "settings",

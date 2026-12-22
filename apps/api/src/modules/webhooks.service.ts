@@ -4,8 +4,9 @@ import net from "node:net";
 import { Injectable, BadRequestException, NotFoundException } from "@nestjs/common";
 import { and, desc, eq } from "drizzle-orm";
 import { decryptSecret, encryptSecret, getEncryptionKey } from "../common/secretbox";
-import { getDatabase } from "../db";
-import { hosts, webhookDeliveries, webhookEndpoints } from "../db/schema";
+import { firstRow, getAsyncDb } from "../db";
+import type { webhookEndpoints as webhookEndpointsTable } from "../db/schema";
+import { emitAuditLoggedEvent } from "./live-events.service";
 
 export interface CreateWebhookDto {
   url: string;
@@ -52,13 +53,13 @@ function isBlockedIpv4(ip: string): boolean {
   }
   const [a, b] = parts;
   if (a === 0 || a === 10 || a === 127) return true;
-  if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
-  if (a === 169 && b === 254) return true; // link-local / cloud metadata
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  if (a === 169 && b === 254) return true;
   if (a === 172 && b >= 16 && b <= 31) return true;
   if (a === 192 && b === 168) return true;
-  if (a === 192 && b === 0 && parts[2] === 2) return true; // TEST-NET-1
-  if (a === 198 && (b === 18 || b === 19)) return true; // benchmark
-  if (a >= 224) return true; // multicast & reserved
+  if (a === 192 && b === 0 && parts[2] === 2) return true;
+  if (a === 198 && (b === 18 || b === 19)) return true;
+  if (a >= 224) return true;
   return false;
 }
 
@@ -68,16 +69,15 @@ function isBlockedIpv6(rawIp: string): boolean {
   if (ip === "::" || ip === "::1" || ip === "0:0:0:0:0:0:0:1" || ip === "0:0:0:0:0:0:0:0") {
     return true;
   }
-  // IPv4-mapped IPv6 addresses (e.g. ::ffff:127.0.0.1)
   const v4Mapped = ip.match(/::ffff:(\d+\.\d+\.\d+\.\d+)$/);
   if (v4Mapped?.[1]) {
     return isBlockedIpv4(v4Mapped[1]);
   }
   const firstHex = Number.parseInt(ip.split(":")[0] || "0", 16);
   if (Number.isNaN(firstHex)) return true;
-  if ((firstHex & 0xfe00) === 0xfc00) return true; // fc00::/7 ULA
-  if ((firstHex & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
-  if ((firstHex & 0xff00) === 0xff00) return true; // ff00::/8 multicast
+  if ((firstHex & 0xfe00) === 0xfc00) return true;
+  if ((firstHex & 0xffc0) === 0xfe80) return true;
+  if ((firstHex & 0xff00) === 0xff00) return true;
   return false;
 }
 
@@ -122,7 +122,9 @@ export function validateWebhookUrl(urlStr: string): string {
     throw new BadRequestException("Private, loopback, or internal webhook hosts are not allowed");
   }
   if (net.isIP(hostname) && isPrivateOrReservedIp(hostname)) {
-    throw new BadRequestException("Private, loopback, or reserved IP addresses are not allowed for webhooks");
+    throw new BadRequestException(
+      "Private, loopback, or reserved IP addresses are not allowed for webhooks",
+    );
   }
   return trimmed;
 }
@@ -142,7 +144,9 @@ async function assertPublicWebhookTarget(urlStr: string): Promise<void> {
   }
   for (const record of records) {
     if (isPrivateOrReservedIp(record.address)) {
-      throw new BadRequestException("Webhook hostname resolves to a blocked private or internal IP");
+      throw new BadRequestException(
+        "Webhook hostname resolves to a blocked private or internal IP",
+      );
     }
   }
 }
@@ -155,7 +159,6 @@ function readSecret(storedSecret: string): string {
   if (storedSecret.startsWith("enc:")) {
     return decryptSecret(getEncryptionKey(), storedSecret.slice(4));
   }
-  // Backward compatibility for legacy unencrypted rows written before hardening
   return storedSecret;
 }
 
@@ -170,7 +173,7 @@ function maskSecretPreview(storedSecret: string): string {
   }
 }
 
-function toPublicView(row: typeof webhookEndpoints.$inferSelect): WebhookEndpointView {
+function toPublicView(row: typeof webhookEndpointsTable.$inferSelect): WebhookEndpointView {
   return {
     id: row.id,
     userId: row.userId,
@@ -187,72 +190,82 @@ function toPublicView(row: typeof webhookEndpoints.$inferSelect): WebhookEndpoin
 
 @Injectable()
 export class WebhooksService {
-  listWebhooks(userId: string): WebhookEndpointView[] {
-    const { db } = getDatabase();
-    return db
+  async listWebhooks(userId: string): Promise<WebhookEndpointView[]> {
+    const { db, tables } = getAsyncDb();
+    const rows = await db
       .select()
-      .from(webhookEndpoints)
-      .where(eq(webhookEndpoints.userId, userId))
-      .orderBy(desc(webhookEndpoints.createdAt))
-      .all()
-      .map(toPublicView);
+      .from(tables.webhookEndpoints)
+      .where(eq(tables.webhookEndpoints.userId, userId))
+      .orderBy(desc(tables.webhookEndpoints.createdAt));
+    return rows.map(toPublicView);
   }
 
-  private getWebhookRow(userId: string, id: string) {
-    const { db } = getDatabase();
-    const row = db
-      .select()
-      .from(webhookEndpoints)
-      .where(and(eq(webhookEndpoints.id, id), eq(webhookEndpoints.userId, userId)))
-      .get();
+  private async getWebhookRow(userId: string, id: string) {
+    const { db, tables } = getAsyncDb();
+    const row = firstRow(
+      await db
+        .select()
+        .from(tables.webhookEndpoints)
+        .where(
+          and(eq(tables.webhookEndpoints.id, id), eq(tables.webhookEndpoints.userId, userId)),
+        )
+        .limit(1),
+    );
     if (!row) throw new NotFoundException("Webhook endpoint not found");
     return row;
   }
 
-  getWebhook(userId: string, id: string): WebhookEndpointView {
-    return toPublicView(this.getWebhookRow(userId, id));
+  async getWebhook(userId: string, id: string): Promise<WebhookEndpointView> {
+    return toPublicView(await this.getWebhookRow(userId, id));
   }
 
-  createWebhook(userId: string, dto: CreateWebhookDto): WebhookEndpointView & { secret: string } {
+  async createWebhook(
+    userId: string,
+    dto: CreateWebhookDto,
+  ): Promise<WebhookEndpointView & { secret: string }> {
     const cleanUrl = validateWebhookUrl(dto.url);
     const plainSecret =
       dto.secret && dto.secret.trim()
         ? dto.secret.trim()
         : `whsec_${crypto.randomBytes(24).toString("hex")}`;
     if (plainSecret.length < 16 || plainSecret.length > 256) {
-      throw new BadRequestException("Webhook signing secret must be between 16 and 256 characters");
+      throw new BadRequestException(
+        "Webhook signing secret must be between 16 and 256 characters",
+      );
     }
     const description = String(dto.description ?? "").trim().slice(0, 255);
-    const events = Array.isArray(dto.events) && dto.events.length > 0
-      ? dto.events.map((e) => String(e).trim()).filter(Boolean)
-      : ["alert.cpu", "alert.memory", "alert.disk", "alert.load", "alert.agent_offline"];
+    const events =
+      Array.isArray(dto.events) && dto.events.length > 0
+        ? dto.events.map((e) => String(e).trim()).filter(Boolean)
+        : ["alert.cpu", "alert.memory", "alert.disk", "alert.load", "alert.agent_offline"];
     const enabled = dto.enabled !== undefined ? Boolean(dto.enabled) : true;
 
     const id = crypto.randomUUID();
     const now = new Date().toISOString();
 
-    const { db } = getDatabase();
-    db.insert(webhookEndpoints)
-      .values({
-        id,
-        userId,
-        url: cleanUrl,
-        secret: storeSecret(plainSecret),
-        description,
-        events,
-        enabled,
-        createdAt: now,
-        updatedAt: now,
-      })
-      .run();
+    const { db, tables } = getAsyncDb();
+    await db.insert(tables.webhookEndpoints).values({
+      id,
+      userId,
+      url: cleanUrl,
+      secret: storeSecret(plainSecret),
+      description,
+      events,
+      enabled,
+      createdAt: now,
+      updatedAt: now,
+    });
 
-    // Return the plaintext signing secret ONCE on creation so the user can configure verification.
-    return { ...this.getWebhook(userId, id), secret: plainSecret };
+    return { ...(await this.getWebhook(userId, id)), secret: plainSecret };
   }
 
-  updateWebhook(userId: string, id: string, dto: UpdateWebhookDto): WebhookEndpointView {
-    const existing = this.getWebhookRow(userId, id);
-    const updates: Partial<typeof webhookEndpoints.$inferInsert> = {
+  async updateWebhook(
+    userId: string,
+    id: string,
+    dto: UpdateWebhookDto,
+  ): Promise<WebhookEndpointView> {
+    const existing = await this.getWebhookRow(userId, id);
+    const updates: Partial<typeof webhookEndpointsTable.$inferInsert> = {
       updatedAt: new Date().toISOString(),
     };
 
@@ -262,7 +275,9 @@ export class WebhooksService {
     if (dto.secret !== undefined && dto.secret.trim()) {
       const nextSecret = dto.secret.trim();
       if (nextSecret.length < 16 || nextSecret.length > 256) {
-        throw new BadRequestException("Webhook signing secret must be between 16 and 256 characters");
+        throw new BadRequestException(
+          "Webhook signing secret must be between 16 and 256 characters",
+        );
       }
       updates.secret = storeSecret(nextSecret);
     }
@@ -278,43 +293,46 @@ export class WebhooksService {
       updates.enabled = Boolean(dto.enabled);
     }
 
-    const { db } = getDatabase();
-    db.update(webhookEndpoints)
+    const { db, tables } = getAsyncDb();
+    await db
+      .update(tables.webhookEndpoints)
       .set(updates)
-      .where(and(eq(webhookEndpoints.id, id), eq(webhookEndpoints.userId, userId)))
-      .run();
+      .where(
+        and(eq(tables.webhookEndpoints.id, id), eq(tables.webhookEndpoints.userId, userId)),
+      );
 
     return this.getWebhook(userId, id);
   }
 
-  deleteWebhook(userId: string, id: string) {
-    this.getWebhookRow(userId, id);
-    const { db } = getDatabase();
-    db.delete(webhookEndpoints)
-      .where(and(eq(webhookEndpoints.id, id), eq(webhookEndpoints.userId, userId)))
-      .run();
+  async deleteWebhook(userId: string, id: string) {
+    await this.getWebhookRow(userId, id);
+    const { db, tables } = getAsyncDb();
+    await db
+      .delete(tables.webhookEndpoints)
+      .where(
+        and(eq(tables.webhookEndpoints.id, id), eq(tables.webhookEndpoints.userId, userId)),
+      );
     return { status: "deleted", id };
   }
 
-  listDeliveries(userId: string, webhookId: string) {
-    this.getWebhookRow(userId, webhookId);
-    const { db } = getDatabase();
+  async listDeliveries(userId: string, webhookId: string) {
+    await this.getWebhookRow(userId, webhookId);
+    const { db, tables } = getAsyncDb();
     return db
       .select()
-      .from(webhookDeliveries)
+      .from(tables.webhookDeliveries)
       .where(
         and(
-          eq(webhookDeliveries.webhookId, webhookId),
-          eq(webhookDeliveries.userId, userId),
+          eq(tables.webhookDeliveries.webhookId, webhookId),
+          eq(tables.webhookDeliveries.userId, userId),
         ),
       )
-      .orderBy(desc(webhookDeliveries.deliveredAt))
-      .limit(30)
-      .all();
+      .orderBy(desc(tables.webhookDeliveries.deliveredAt))
+      .limit(30);
   }
 
   async sendTestWebhook(userId: string, id: string) {
-    const webhook = this.getWebhookRow(userId, id);
+    const webhook = await this.getWebhookRow(userId, id);
     const syntheticAlert: AlertDispatchPayload = {
       metric: "cpu",
       value: 88.5,
@@ -323,33 +341,30 @@ export class WebhooksService {
       severity: "warning",
       status: "active",
     };
-    return await this.dispatchToEndpoint(webhook, "test-probe-01", "Test Device", syntheticAlert, true);
+    return this.dispatchToEndpoint(webhook, "test-probe-01", "Test Device", syntheticAlert, true);
   }
 
-  async dispatchAlert(
-    userId: string,
-    hostId: string,
-    alert: AlertDispatchPayload,
-  ) {
-    const { db } = getDatabase();
-    const endpoints = db
+  async dispatchAlert(userId: string, hostId: string, alert: AlertDispatchPayload) {
+    const { db, tables } = getAsyncDb();
+    const endpoints = await db
       .select()
-      .from(webhookEndpoints)
+      .from(tables.webhookEndpoints)
       .where(
         and(
-          eq(webhookEndpoints.userId, userId),
-          eq(webhookEndpoints.enabled, true),
+          eq(tables.webhookEndpoints.userId, userId),
+          eq(tables.webhookEndpoints.enabled, true),
         ),
-      )
-      .all();
+      );
 
     if (endpoints.length === 0) return [];
 
-    const hostRow = db
-      .select({ name: hosts.name })
-      .from(hosts)
-      .where(and(eq(hosts.id, hostId), eq(hosts.userId, userId)))
-      .get();
+    const hostRow = firstRow(
+      await db
+        .select({ name: tables.hosts.name })
+        .from(tables.hosts)
+        .where(and(eq(tables.hosts.id, hostId), eq(tables.hosts.userId, userId)))
+        .limit(1),
+    );
     const hostName = hostRow?.name ?? hostId;
 
     const eventName = `alert.${alert.metric}`;
@@ -363,15 +378,13 @@ export class WebhooksService {
       );
     });
 
-    const results = await Promise.allSettled(
+    return Promise.allSettled(
       matched.map((ep) => this.dispatchToEndpoint(ep, hostId, hostName, alert, false)),
     );
-
-    return results;
   }
 
   private async dispatchToEndpoint(
-    webhook: typeof webhookEndpoints.$inferSelect,
+    webhook: typeof webhookEndpointsTable.$inferSelect,
     hostId: string,
     hostName: string,
     alert: AlertDispatchPayload,
@@ -449,22 +462,31 @@ export class WebhooksService {
 
     const durationMs = Date.now() - startTime;
 
-    const { db } = getDatabase();
-    db.insert(webhookDeliveries)
-      .values({
-        id: deliveryId,
-        webhookId: webhook.id,
-        userId: webhook.userId,
-        event,
-        payload: payloadJson,
-        statusCode,
-        responseBody,
-        durationMs,
-        error: errorMsg,
-        deliveredAt: now,
-        status,
-      })
-      .run();
+    const { db, tables } = getAsyncDb();
+    await db.insert(tables.webhookDeliveries).values({
+      id: deliveryId,
+      webhookId: webhook.id,
+      userId: webhook.userId,
+      event,
+      payload: payloadJson,
+      statusCode,
+      responseBody,
+      durationMs,
+      error: errorMsg,
+      deliveredAt: now,
+      status,
+    });
+
+    emitAuditLoggedEvent(webhook.userId, {
+      source: "webhook",
+      category: "webhooks",
+      action: `webhook.${event}`.slice(0, 120),
+      status: status === "success" ? "ok" : "error",
+      actor: "webhook",
+      resourceType: "webhook",
+      resourceId: webhook.id,
+      createdAt: now,
+    });
 
     return {
       delivery_id: deliveryId,

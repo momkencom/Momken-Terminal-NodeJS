@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { readAppConfig } from "../common/app-config";
 import { decryptSecret, getEncryptionKey } from "../common/secretbox";
 
 export const MARKETPLACE_OAUTH_NONCE_COOKIE = "mkt_oauth_nonce";
@@ -30,8 +31,7 @@ function sha256Hex(value: string): string {
 }
 
 export function getAppBaseUrl(): string {
-  const raw = (process.env.APP_URL || "http://localhost:3000").trim();
-  return raw.replace(/\/+$/, "");
+  return readAppConfig().appUrl;
 }
 
 export function getExpectedAppOrigin(): string {

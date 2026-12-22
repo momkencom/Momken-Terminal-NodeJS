@@ -8,9 +8,9 @@ import {
   type ExecutionContext,
 } from "@nestjs/common";
 import { and, eq, gt } from "drizzle-orm";
-import { getDatabase } from "../db";
-import { users, webSessions } from "../db/schema";
+import { firstRow, getAsyncDb } from "../db";
 import { sha256Hex } from "./crypto";
+import { getRedisClient } from "./redis-client";
 
 export interface AuthenticatedUser {
   id: string;
@@ -23,6 +23,19 @@ export interface AuthenticatedUser {
 export type AuthedRequest = Request & { user?: AuthenticatedUser };
 
 export const SESSION_COOKIE_NAME = "momken_session";
+const SESSION_CACHE_PREFIX = "momken:sess:";
+const SESSION_CACHE_MAX_TTL_SEC = 60;
+const LAST_SEEN_THROTTLE_MS = 60_000;
+
+interface CachedSessionRecord {
+  id: string;
+  email: string;
+  name: string;
+  role: string;
+  sessionHash: string;
+  expiresAt: string;
+  lastSeenAtMs: number;
+}
 
 export function parseCookieHeader(header: string | undefined, name: string): string | undefined {
   if (!header) return undefined;
@@ -68,25 +81,21 @@ export function isTrustedOrigin(originOrReferer: string, req: Request): boolean 
     const parsed = new URL(originOrReferer);
     const parsedHost = parsed.host.toLowerCase();
 
-    // 1. Check against requestOrigin (x-forwarded-host or host)
     let reqOrigHost = "";
     try {
       reqOrigHost = new URL(requestOrigin(req)).host.toLowerCase();
     } catch {}
     if (reqOrigHost && parsedHost === reqOrigHost) return true;
 
-    // 2. Check against host header
     const hostHeader = String(req.headers.host || "").toLowerCase();
     if (hostHeader && parsedHost === hostHeader) return true;
 
-    // 3. Check against x-forwarded-host
     const xForwardedHost = (req.headers["x-forwarded-host"] as string | undefined)
       ?.split(",")[0]
       ?.trim()
       ?.toLowerCase();
     if (xForwardedHost && parsedHost === xForwardedHost) return true;
 
-    // 4. Localhost / loopback check
     const isLoopbackCandidate =
       parsedHost.startsWith("localhost") ||
       parsedHost.startsWith("127.0.0.1") ||
@@ -100,12 +109,10 @@ export function isTrustedOrigin(originOrReferer: string, req: Request): boolean 
       return true;
     }
 
-    // 5. Cloud Run / Google preview environments (*.run.app / *.google.com)
     if (parsedHost.endsWith(".run.app") || parsedHost.endsWith(".google.com")) {
       return true;
     }
 
-    // 6. If origin and referer hosts match each other
     const referer = req.headers.referer;
     if (referer) {
       try {
@@ -164,31 +171,109 @@ export function clearSessionCookie(res: Response, req: Request): void {
   res.clearCookie(SESSION_COOKIE_NAME, cookieOptions);
 }
 
-export function resolveSessionUser(req: Request): AuthenticatedUser | null {
+export async function invalidateSessionCache(sessionHash: string): Promise<void> {
+  if (!sessionHash) return;
+  const redis = getRedisClient();
+  if (!redis) return;
+  await redis.del(`${SESSION_CACHE_PREFIX}${sessionHash}`);
+}
+
+export async function invalidateUserSessionsCache(userId: string): Promise<void> {
+  const redis = getRedisClient();
+  if (!redis) return;
+  try {
+    const { db, tables } = getAsyncDb();
+    const sessions = await db
+      .select({ idHash: tables.webSessions.idHash })
+      .from(tables.webSessions)
+      .where(eq(tables.webSessions.userId, userId));
+    if (sessions.length > 0) {
+      await redis.del(...sessions.map((s) => `${SESSION_CACHE_PREFIX}${s.idHash}`));
+    }
+  } catch {
+    // Non-fatal cache invalidation failure.
+  }
+}
+
+export async function resolveSessionUser(req: Request): Promise<AuthenticatedUser | null> {
   const rawToken = parseCookieHeader(req.headers.cookie, SESSION_COOKIE_NAME);
   if (!rawToken) return null;
   const idHash = sha256Hex(rawToken);
-  const { db } = getDatabase();
-  const now = new Date().toISOString();
-  const row = db
-    .select({
-      id: users.id,
-      email: users.email,
-      name: users.name,
-      role: users.role,
-      isActive: users.isActive,
-      sessionHash: webSessions.idHash,
-    })
-    .from(webSessions)
-    .innerJoin(users, eq(users.id, webSessions.userId))
-    .where(and(eq(webSessions.idHash, idHash), gt(webSessions.expiresAt, now)))
-    .get();
+  const nowMs = Date.now();
+  const now = new Date(nowMs).toISOString();
+  const redis = getRedisClient();
+  const cacheKey = `${SESSION_CACHE_PREFIX}${idHash}`;
+
+  if (redis) {
+    const cachedRaw = await redis.get(cacheKey);
+    if (cachedRaw) {
+      try {
+        const cached = JSON.parse(cachedRaw) as CachedSessionRecord;
+        const expiresAtMs = Date.parse(cached.expiresAt);
+        if (cached.id && cached.sessionHash === idHash && Number.isFinite(expiresAtMs) && expiresAtMs > nowMs) {
+          if (nowMs - (cached.lastSeenAtMs ?? 0) >= LAST_SEEN_THROTTLE_MS) {
+            const { db, tables } = getAsyncDb();
+            void db
+              .update(tables.webSessions)
+              .set({ lastSeenAt: now })
+              .where(eq(tables.webSessions.idHash, idHash))
+              .catch(() => {});
+          }
+          return {
+            id: cached.id,
+            email: cached.email,
+            name: cached.name,
+            role: cached.role,
+            sessionHash: cached.sessionHash,
+          };
+        }
+      } catch {
+        // Fall through to authoritative database lookup on corrupt cache payload.
+      }
+    }
+  }
+
+  const { db, tables } = getAsyncDb();
+  const row = firstRow(
+    await db
+      .select({
+        id: tables.users.id,
+        email: tables.users.email,
+        name: tables.users.name,
+        role: tables.users.role,
+        isActive: tables.users.isActive,
+        sessionHash: tables.webSessions.idHash,
+        expiresAt: tables.webSessions.expiresAt,
+      })
+      .from(tables.webSessions)
+      .innerJoin(tables.users, eq(tables.users.id, tables.webSessions.userId))
+      .where(and(eq(tables.webSessions.idHash, idHash), gt(tables.webSessions.expiresAt, now)))
+      .limit(1),
+  );
 
   if (!row || !row.isActive) return null;
-  db.update(webSessions)
+
+  await db
+    .update(tables.webSessions)
     .set({ lastSeenAt: now })
-    .where(eq(webSessions.idHash, idHash))
-    .run();
+    .where(eq(tables.webSessions.idHash, idHash));
+
+  if (redis) {
+    const remainingSec = Math.floor((Date.parse(row.expiresAt) - nowMs) / 1000);
+    const ttlSec = Math.min(SESSION_CACHE_MAX_TTL_SEC, Math.max(1, remainingSec));
+    if (remainingSec > 0) {
+      const payload: CachedSessionRecord = {
+        id: row.id,
+        email: row.email,
+        name: row.name,
+        role: row.role,
+        sessionHash: row.sessionHash,
+        expiresAt: row.expiresAt,
+        lastSeenAtMs: nowMs,
+      };
+      await redis.setEx(cacheKey, ttlSec, JSON.stringify(payload));
+    }
+  }
 
   return {
     id: row.id,
@@ -201,9 +286,9 @@ export function resolveSessionUser(req: Request): AuthenticatedUser | null {
 
 @Injectable()
 export class SessionAuthGuard implements CanActivate {
-  canActivate(context: ExecutionContext): boolean {
+  async canActivate(context: ExecutionContext): Promise<boolean> {
     const req = context.switchToHttp().getRequest<AuthedRequest>();
-    const user = resolveSessionUser(req);
+    const user = await resolveSessionUser(req);
     if (!user) {
       throw new UnauthorizedException("Authentication required");
     }
@@ -219,9 +304,9 @@ export function isAdminRole(role: string | undefined | null): boolean {
 
 @Injectable()
 export class AdminGuard implements CanActivate {
-  canActivate(context: ExecutionContext): boolean {
+  async canActivate(context: ExecutionContext): Promise<boolean> {
     const req = context.switchToHttp().getRequest<AuthedRequest>();
-    const user = req.user ?? resolveSessionUser(req);
+    const user = req.user ?? (await resolveSessionUser(req));
     if (!user) {
       throw new UnauthorizedException("Authentication required");
     }
@@ -242,4 +327,3 @@ export const CurrentUser = createParamDecorator(
     return req.user;
   },
 );
-

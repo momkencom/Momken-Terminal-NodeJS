@@ -1,5 +1,5 @@
 import { Suspense } from "react";
-import { redirect } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { getWorkspaceSectionFromURL } from "@/lib/workspace-navigation";
 
 async function WorkspaceRedirect({
@@ -8,6 +8,9 @@ async function WorkspaceRedirect({
   params: Promise<{ workspace: string[] }>;
 }) {
   const { workspace } = await params;
+  if (workspace[0] === "api" || workspace[0] === "_next") {
+    notFound();
+  }
   const pathname = `/${workspace.join("/")}`;
   const section = getWorkspaceSectionFromURL(pathname, "");
   redirect(section ? `/?section=${section}` : "/");

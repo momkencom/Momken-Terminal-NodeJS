@@ -21,15 +21,15 @@ export function WorkspacePageHeader({
   actions,
 }: WorkspacePageHeaderProps) {
   return (
-    <section className="flex flex-col justify-between gap-3 border-b border-border/80 pb-4 lg:flex-row lg:items-end">
-      <div className="min-w-0 space-y-1.5">
+    <section className="flex flex-col justify-between gap-4 border-b border-border/70 pb-5 lg:flex-row lg:items-end">
+      <div className="min-w-0 space-y-2">
         <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-          <span className="font-semibold text-primary">{eyebrow}</span>
+          <span className="font-medium text-muted-foreground">{eyebrow}</span>
           <span aria-hidden="true">·</span>
           <span
             className={`inline-flex items-center gap-1.5 font-medium ${
               status === "online"
-                ? "text-emerald-700 dark:text-emerald-400"
+                ? "text-[#10a37f]"
                 : "text-amber-700 dark:text-amber-400"
             }`}
           >
@@ -41,10 +41,10 @@ export function WorkspacePageHeader({
             {statusLabel}
           </span>
         </div>
-        <h1 className="text-xl font-semibold tracking-tight text-foreground sm:text-2xl">
+        <h1 className="text-2xl font-semibold tracking-tight text-foreground sm:text-[1.75rem]">
           {title}
         </h1>
-        <p className="max-w-3xl text-sm leading-6 text-muted-foreground">
+        <p className="max-w-2xl text-sm leading-6 text-muted-foreground">
           {description}
         </p>
       </div>
@@ -73,16 +73,16 @@ export function WorkspaceStatCard({
   loading = false,
 }: WorkspaceStatCardProps) {
   return (
-    <Card className="gap-2 rounded-xl border-border/90 bg-card py-4 transition-colors hover:border-primary/25">
-      <CardHeader className="flex-row items-center justify-between gap-2 px-4">
+    <Card className="gap-2.5 rounded-2xl border-border bg-card py-5 transition-colors hover:border-foreground/20">
+      <CardHeader className="flex-row items-center justify-between gap-2 px-5">
         <CardDescription className="text-xs font-medium text-muted-foreground">
           {label}
         </CardDescription>
-        <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-primary/10 text-primary">
+        <span className="grid size-8 shrink-0 place-items-center rounded-xl bg-muted text-foreground/80">
           <Icon aria-hidden="true" className="size-4" />
         </span>
       </CardHeader>
-      <CardContent className="px-4">
+      <CardContent className="px-5">
         <div className="min-h-8 text-2xl font-semibold tracking-tight tabular-nums text-foreground">
           {loading ? <Skeleton className="h-7 w-14" /> : value}
         </div>

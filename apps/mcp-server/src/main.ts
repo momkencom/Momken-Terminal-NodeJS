@@ -46,7 +46,13 @@ async function readJsonBody(req: http.IncomingMessage): Promise<JsonRpcRequest> 
 }
 
 export function createMcpHttpServer(options: McpHttpServerOptions): http.Server {
-  const router = new MomkenMcpRpcRouter({ dataSource: options.dataSource });
+  const appName = process.env.APP_NAME?.trim();
+  const appSlug = process.env.APP_SLUG?.trim();
+  const router = new MomkenMcpRpcRouter({
+    dataSource: options.dataSource,
+    serverName: appSlug ? `${appSlug.toLowerCase()}-mcp-server` : undefined,
+    serverTitle: appName ? `${appName} MCP Server` : undefined,
+  });
 
   return http.createServer(async (req, res) => {
     const pathname = normalizePathname(req.url);
@@ -58,7 +64,7 @@ export function createMcpHttpServer(options: McpHttpServerOptions): http.Server 
       res.end(
         JSON.stringify({
           status: "ok",
-          service: "momken-mcp-server",
+          service: `${(process.env.APP_SLUG?.trim() || "momken").toLowerCase()}-mcp-server`,
           mcp_endpoint: "/mcp",
           tools_count: router.getToolsCatalog().length,
         }),
@@ -103,7 +109,7 @@ export function createMcpHttpServer(options: McpHttpServerOptions): http.Server 
     }
 
     const token = extractBearerToken(req.headers.authorization);
-    const caller = options.dataSource.authenticateBearerToken?.(token) ?? null;
+    const caller = (await options.dataSource.authenticateBearerToken?.(token)) ?? null;
     if (!caller) {
       res.writeHead(401, {
         "Content-Type": "application/json",
@@ -171,10 +177,11 @@ function startStandalone() {
   const dataSource = new SqliteMcpPlatformDataSource(dbPath);
   const server = createMcpHttpServer({
     dataSource,
-    publicOrigin: process.env.MCP_PUBLIC_ORIGIN?.trim(),
+    publicOrigin: process.env.MCP_PUBLIC_ORIGIN?.trim() || process.env.APP_URL?.trim(),
   });
+  const appName = process.env.APP_NAME?.trim() || "Momken Terminal";
   server.listen(port, host, () => {
-    console.log(`Momken MCP Server listening on http://${host}:${port}/mcp`);
+    console.log(`${appName} MCP Server listening on http://${host}:${port}/mcp`);
   });
 }
 

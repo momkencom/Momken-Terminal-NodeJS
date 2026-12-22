@@ -18,6 +18,7 @@ import {
 } from "@/components/operations/operation-device-bar";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useWorkspace } from "@/components/workspace-context";
@@ -234,7 +235,7 @@ export function DeviceControlView() {
       ) : (
         <div className="space-y-4">
           <div className="grid gap-4 lg:grid-cols-2">
-            <Card className="shadow-none">
+            <Card className="rounded-2xl border-border bg-card shadow-none">
               <CardHeader>
                 <CardTitle className="flex items-center gap-2 text-base">
                   <Pencil className="size-4 text-muted-foreground" />
@@ -346,7 +347,7 @@ export function DeviceControlView() {
               </CardContent>
             </Card>
 
-            <Card className="shadow-none">
+            <Card className="rounded-2xl border-border bg-card shadow-none">
               <CardHeader>
                 <CardTitle className="flex items-center gap-2 text-base">
                   <ShieldCheck className="size-4 text-muted-foreground" />
@@ -381,7 +382,7 @@ export function DeviceControlView() {
                     </div>
 
                     <div className="space-y-2.5 text-sm">
-                      <label className="flex items-center justify-between gap-3 rounded-lg border border-border p-3">
+                      <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-border p-3">
                         <span>
                           <span className="block font-medium">
                             {ar ? "تفعيل القناة المميّزة" : "Enable privileged channel"}
@@ -392,21 +393,19 @@ export function DeviceControlView() {
                               : "Allows signed execution envelopes scoped to this host"}
                           </span>
                         </span>
-                        <input
-                          type="checkbox"
-                          className="size-4"
+                        <Checkbox
                           checked={policy.enabled}
                           disabled={policySaving}
-                          onChange={(event) =>
+                          onCheckedChange={(checked) =>
                             void savePolicy({
                               ...policy,
-                              enabled: event.target.checked,
+                              enabled: Boolean(checked),
                             })
                           }
                         />
                       </label>
 
-                      <label className="flex items-center justify-between gap-3 rounded-lg border border-border p-3">
+                      <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-border p-3">
                         <span>
                           <span className="block font-medium">
                             {ar ? "تمكين القياسات للقراءة فقط" : "Allow read-only telemetry"}
@@ -417,21 +416,19 @@ export function DeviceControlView() {
                               : "Permits status inspection without state mutations"}
                           </span>
                         </span>
-                        <input
-                          type="checkbox"
-                          className="size-4"
+                        <Checkbox
                           checked={policy.read_only_enabled}
                           disabled={!policy.enabled || policySaving}
-                          onChange={(event) =>
+                          onCheckedChange={(checked) =>
                             void savePolicy({
                               ...policy,
-                              read_only_enabled: event.target.checked,
+                              read_only_enabled: Boolean(checked),
                             })
                           }
                         />
                       </label>
 
-                      <div className="space-y-1.5 rounded-lg border border-border p-3">
+                      <div className="space-y-1.5 rounded-xl border border-border p-3">
                         <p className="text-xs font-medium text-muted-foreground">
                           {ar ? "العمليات المسموح بها بموافقة مسبقة" : "Approval-gated operations"}
                         </p>
@@ -441,14 +438,13 @@ export function DeviceControlView() {
                             return (
                               <label
                                 key={op}
-                                className="flex items-center gap-2 rounded-md border border-border px-2.5 py-2 font-mono text-xs"
+                                className="flex cursor-pointer items-center gap-2 rounded-lg border border-border px-2.5 py-2 font-mono text-xs"
                               >
-                                <input
-                                  type="checkbox"
+                                <Checkbox
                                   checked={checked}
                                   disabled={!policy.enabled || policySaving}
-                                  onChange={(event) => {
-                                    const nextOps = event.target.checked
+                                  onCheckedChange={(next) => {
+                                    const nextOps = next
                                       ? [...policy.allowed_operations, op]
                                       : policy.allowed_operations.filter((item) => item !== op);
                                     void savePolicy({

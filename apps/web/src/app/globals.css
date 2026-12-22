@@ -2,80 +2,79 @@
 @custom-variant dark (&:where(.dark, .dark *));
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
-@import "@xterm/xterm/css/xterm.css";
 
-/* Momken Terminal — Cloud Modern Design System */
+/* Momken Terminal — OpenAI / ChatGPT Design System */
 :root {
   color-scheme: light;
-  --background: #f6f8fc;
-  --foreground: #0f172a;
+  --background: #ffffff;
+  --foreground: #0d0d0d;
   --card: #ffffff;
-  --card-foreground: #0f172a;
+  --card-foreground: #0d0d0d;
   --popover: #ffffff;
-  --popover-foreground: #0f172a;
-  --primary: #1d4ed8;
+  --popover-foreground: #0d0d0d;
+  --primary: #0d0d0d;
   --primary-foreground: #ffffff;
-  --secondary: #eef2f8;
-  --secondary-foreground: #1e293b;
-  --muted: #f1f5f9;
-  --muted-foreground: #475569;
-  --accent: #eff6ff;
-  --accent-foreground: #1e3a8a;
-  --destructive: #dc2626;
-  --border: #e2e8f0;
-  --input: #cbd5e1;
-  --ring: #2563eb;
-  --chart-1: #1d4ed8;
-  --chart-2: #0d9488;
-  --chart-3: #d97706;
-  --chart-4: #6366f1;
-  --chart-5: #dc2626;
-  --radius: 0.625rem;
-  --sidebar: #f8fafd;
-  --sidebar-foreground: #0f172a;
-  --sidebar-primary: #1d4ed8;
+  --secondary: #f4f4f4;
+  --secondary-foreground: #0d0d0d;
+  --muted: #f4f4f4;
+  --muted-foreground: #5d5d5d;
+  --accent: #ececec;
+  --accent-foreground: #0d0d0d;
+  --destructive: #e02e2a;
+  --border: rgb(13 13 13 / 10%);
+  --input: rgb(13 13 13 / 14%);
+  --ring: rgb(13 13 13 / 35%);
+  --chart-1: #0d0d0d;
+  --chart-2: #10a37f;
+  --chart-3: #6e6e80;
+  --chart-4: #b4b4b4;
+  --chart-5: #e02e2a;
+  --radius: 0.75rem;
+  --sidebar: #f9f9f9;
+  --sidebar-foreground: #0d0d0d;
+  --sidebar-primary: #0d0d0d;
   --sidebar-primary-foreground: #ffffff;
-  --sidebar-accent: #e8eef7;
-  --sidebar-accent-foreground: #0f172a;
-  --sidebar-border: #e2e8f0;
-  --sidebar-ring: #2563eb;
+  --sidebar-accent: #ececec;
+  --sidebar-accent-foreground: #0d0d0d;
+  --sidebar-border: rgb(13 13 13 / 8%);
+  --sidebar-ring: rgb(13 13 13 / 35%);
   --font-sans: var(--font-plus-jakarta), var(--font-ibm-plex-arabic), ui-sans-serif, system-ui, sans-serif;
   --font-mono: var(--font-jetbrains-mono), "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
 .dark {
   color-scheme: dark;
-  --background: #0a0f1c;
-  --foreground: #f1f5f9;
-  --card: #111827;
-  --card-foreground: #f1f5f9;
-  --popover: #162033;
-  --popover-foreground: #f1f5f9;
-  --primary: #3b82f6;
-  --primary-foreground: #ffffff;
-  --secondary: #1e293b;
-  --secondary-foreground: #e2e8f0;
-  --muted: #162032;
-  --muted-foreground: #94a3b8;
-  --accent: #1e293b;
-  --accent-foreground: #93c5fd;
-  --destructive: #ef4444;
-  --border: rgb(148 163 184 / 15%);
-  --input: rgb(148 163 184 / 24%);
-  --ring: #3b82f6;
-  --chart-1: #3b82f6;
-  --chart-2: #14b8a6;
-  --chart-3: #f59e0b;
-  --chart-4: #818cf8;
-  --chart-5: #f87171;
-  --sidebar: #080d18;
-  --sidebar-foreground: #e2e8f0;
-  --sidebar-primary: #3b82f6;
-  --sidebar-primary-foreground: #ffffff;
-  --sidebar-accent: #172136;
-  --sidebar-accent-foreground: #f8fafc;
-  --sidebar-border: rgb(148 163 184 / 13%);
-  --sidebar-ring: #3b82f6;
+  --background: #212121;
+  --foreground: #ececec;
+  --card: #272727;
+  --card-foreground: #ececec;
+  --popover: #2f2f2f;
+  --popover-foreground: #ececec;
+  --primary: #ffffff;
+  --primary-foreground: #0d0d0d;
+  --secondary: #2f2f2f;
+  --secondary-foreground: #ececec;
+  --muted: #2f2f2f;
+  --muted-foreground: #b4b4b4;
+  --accent: #383838;
+  --accent-foreground: #ececec;
+  --destructive: #f93a37;
+  --border: rgb(255 255 255 / 10%);
+  --input: rgb(255 255 255 / 14%);
+  --ring: rgb(255 255 255 / 35%);
+  --chart-1: #ececec;
+  --chart-2: #10a37f;
+  --chart-3: #8e8ea0;
+  --chart-4: #565869;
+  --chart-5: #f93a37;
+  --sidebar: #171717;
+  --sidebar-foreground: #ececec;
+  --sidebar-primary: #ffffff;
+  --sidebar-primary-foreground: #0d0d0d;
+  --sidebar-accent: #2f2f2f;
+  --sidebar-accent-foreground: #ffffff;
+  --sidebar-border: rgb(255 255 255 / 8%);
+  --sidebar-ring: rgb(255 255 255 / 35%);
 }
 
 html[lang="ar"] {
@@ -83,7 +82,7 @@ html[lang="ar"] {
 }
 
 html[data-density="compact"] [data-slot="card"] {
-  --card-spacing: 0.75rem;
+  --card-spacing: 0.875rem;
 }
 
 html[data-density="compact"] table td,
@@ -127,17 +126,17 @@ html[data-density="compact"] table th {
   --color-card: var(--card);
   --color-foreground: var(--foreground);
   --color-background: var(--background);
-  --radius-sm: 4px;
-  --radius-md: 6px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
   --radius-lg: 10px;
-  --radius-xl: 12px;
-  --radius-2xl: 14px;
-  --radius-3xl: 18px;
+  --radius-xl: 14px;
+  --radius-2xl: 18px;
+  --radius-3xl: 24px;
   --radius-4xl: 9999px;
 }
 
 @layer base {
-  * { @apply border-border outline-ring/50; }
+  * { @apply border-border outline-ring/40; }
   html {
     @apply font-sans;
     -webkit-tap-highlight-color: transparent;
@@ -153,26 +152,50 @@ html[data-density="compact"] table th {
 @layer components {
   [data-slot="sidebar-menu-button"] {
     min-height: 2.375rem;
-    border-radius: 0.5rem;
+    border-radius: 0.625rem;
     font-weight: 500;
+    color: var(--sidebar-foreground);
+    transition: background-color 150ms cubic-bezier(0.16, 1, 0.3, 1), color 150ms cubic-bezier(0.16, 1, 0.3, 1);
   }
   [data-slot="sidebar-menu-button"][data-active="true"],
   [data-slot="sidebar-menu-button"][data-active] {
-    background: color-mix(in srgb, var(--sidebar-primary) 12%, transparent);
-    color: var(--sidebar-primary);
+    background: var(--sidebar-accent);
+    color: var(--sidebar-accent-foreground);
     font-weight: 600;
   }
-  .dark [data-slot="sidebar-menu-button"][data-active="true"],
-  .dark [data-slot="sidebar-menu-button"][data-active] {
-    background: color-mix(in srgb, var(--sidebar-primary) 22%, transparent);
-    color: #93c5fd;
-  }
   [data-slot="card"] {
-    box-shadow: 0 1px 2px rgb(15 23 42 / 3%);
+    box-shadow: none;
   }
   .dark [data-slot="card"] {
     box-shadow: none;
   }
+}
+
+html[dir="rtl"] {
+  letter-spacing: 0em;
+}
+
+html[dir="rtl"] .tracking-tight,
+html[dir="rtl"] .tracking-tighter {
+  letter-spacing: 0em;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--muted-foreground);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -184,4 +207,8 @@ html[data-density="compact"] table th {
   }
 }
 
-::selection { background: color-mix(in srgb, var(--primary) 22%, transparent); }
+::selection {
+  background: color-mix(in srgb, #10a37f 25%, transparent);
+  color: inherit;
+}
+

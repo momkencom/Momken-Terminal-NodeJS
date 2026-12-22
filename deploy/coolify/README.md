@@ -52,8 +52,9 @@ Required runtime values:
 - `CREDENTIAL_ENCRYPTION_KEY`: 64 hexadecimal characters. Back it up securely; rotating it can make previously encrypted credentials unreadable.
 - `MCP_ADMIN_KEY`: 64 hexadecimal characters.
 - `MCP_PUBLIC_ORIGIN=https://termi.dev.momken.com`
-- `LOCAL_USER_EMAIL` and `LOCAL_ADMIN_PASSWORD`
 - `REGISTRATION_MODE=closed`
+
+On first launch without an existing administrator, the application automatically redirects to `/setup` to create the initial admin account.
 
 Optional SMTP and monitoring values are supported by the API Compose service.
 

@@ -1,4 +1,4 @@
-name: momken-terminal-coolify
+name: ${COMPOSE_PROJECT_NAME:-momken-terminal-coolify}
 
 services:
   api:
@@ -8,13 +8,28 @@ services:
     environment:
       NODE_ENV: production
       API_ADDR: 0.0.0.0:8081
-      SQLITE_DB_PATH: /var/lib/momken-terminal/data.sqlite
+      APP_NAME: ${APP_NAME:-Momken Terminal}
+      APP_SHORT_NAME: ${APP_SHORT_NAME:-}
+      APP_SLUG: ${APP_SLUG:-}
+      APP_TAGLINE: ${APP_TAGLINE:-}
+      APP_TAGLINE_AR: ${APP_TAGLINE_AR:-}
+      APP_COMPANY: ${APP_COMPANY:-}
+      APP_SUPPORT_EMAIL: ${APP_SUPPORT_EMAIL:-}
+      APP_URL: ${APP_URL:-${MCP_PUBLIC_ORIGIN:-}}
+      MCP_PUBLIC_ORIGIN: ${MCP_PUBLIC_ORIGIN:?Set MCP_PUBLIC_ORIGIN in Coolify}
+      AGENT_SERVER_URL: ${AGENT_SERVER_URL:-}
+      AGENT_BINARY_NAME: ${AGENT_BINARY_NAME:-}
+      DB_DIALECT: ${DB_DIALECT:-}
+      SQLITE_DB_PATH: ${SQLITE_DB_PATH:-/var/lib/momken-terminal/data.sqlite}
+      DATABASE_URL: ${DATABASE_URL:-}
+      PG_SSL: ${PG_SSL:-false}
+      PG_POOL_MAX: ${PG_POOL_MAX:-10}
+      REDIS_URL: ${REDIS_URL:-}
       CREDENTIAL_ENCRYPTION_KEY: ${CREDENTIAL_ENCRYPTION_KEY:?Set CREDENTIAL_ENCRYPTION_KEY in Coolify}
       MCP_ADMIN_KEY: ${MCP_ADMIN_KEY:-}
-      MCP_PUBLIC_ORIGIN: ${MCP_PUBLIC_ORIGIN:?Set MCP_PUBLIC_ORIGIN in Coolify}
+      PRIVILEGED_SIGNING_KEY_ID: ${PRIVILEGED_SIGNING_KEY_ID:-}
+      PRIVILEGED_SIGNING_PRIVATE_KEY_FILE: ${PRIVILEGED_SIGNING_PRIVATE_KEY_FILE:-}
       SSH_KNOWN_HOSTS: /home/app/.ssh/known_hosts.coolify
-      LOCAL_USER_EMAIL: ${LOCAL_USER_EMAIL:-admin@momken.com}
-      LOCAL_ADMIN_PASSWORD: ${LOCAL_ADMIN_PASSWORD:-}
       REGISTRATION_MODE: ${REGISTRATION_MODE:-closed}
       REGISTRATION_INVITE_CODE: ${REGISTRATION_INVITE_CODE:-}
       EPHEMERAL_DOWNLOAD_DIR: /var/lib/momken-terminal/ephemeral-downloads
@@ -39,6 +54,22 @@ services:
       retries: 12
       start_period: 20s
 
+  postgres:
+    image: postgres:16-alpine
+    profiles: ["postgres"]
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-momken}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me}
+      POSTGRES_DB: ${POSTGRES_DB:-momken_terminal}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-momken} -d ${POSTGRES_DB:-momken_terminal}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
   web:
     image: ${WEB_IMAGE:?Set WEB_IMAGE to the published GHCR web image}
     pull_policy: always
@@ -46,6 +77,18 @@ services:
     environment:
       NODE_ENV: production
       API_INTERNAL_URL: http://api:8081
+      APP_NAME: ${APP_NAME:-Momken Terminal}
+      APP_SHORT_NAME: ${APP_SHORT_NAME:-}
+      APP_SLUG: ${APP_SLUG:-}
+      APP_TAGLINE: ${APP_TAGLINE:-}
+      APP_TAGLINE_AR: ${APP_TAGLINE_AR:-}
+      APP_COMPANY: ${APP_COMPANY:-}
+      APP_SUPPORT_EMAIL: ${APP_SUPPORT_EMAIL:-}
+      APP_URL: ${APP_URL:-${MCP_PUBLIC_ORIGIN:-}}
+      MCP_PUBLIC_ORIGIN: ${MCP_PUBLIC_ORIGIN:-}
+      AGENT_SERVER_URL: ${AGENT_SERVER_URL:-}
+      AGENT_BINARY_NAME: ${AGENT_BINARY_NAME:-}
+      ALLOWED_DEV_ORIGINS: ${ALLOWED_DEV_ORIGINS:-}
       HOSTNAME: 0.0.0.0
       PORT: "3000"
     depends_on:
@@ -54,7 +97,7 @@ services:
     expose:
       - "3000"
     healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 10s
       timeout: 5s
       retries: 12
@@ -62,8 +105,10 @@ services:
 
 volumes:
   sqlite_data:
-    name: momken-terminal-production-sqlite
+    name: ${VOLUME_PREFIX:-momken-terminal-production}-sqlite
+  postgres_data:
+    name: ${VOLUME_PREFIX:-momken-terminal-production}-postgres
   preview_artifacts:
-    name: momken-terminal-production-preview-artifacts
+    name: ${VOLUME_PREFIX:-momken-terminal-production}-preview-artifacts
   ephemeral_downloads:
-    name: momken-terminal-production-ephemeral-downloads
+    name: ${VOLUME_PREFIX:-momken-terminal-production}-ephemeral-downloads

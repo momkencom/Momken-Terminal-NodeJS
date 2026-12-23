@@ -4,6 +4,7 @@ import { AgentsService } from "./modules/agents.service";
 import { AuditController } from "./modules/audit.controller";
 import { AuthController } from "./modules/auth.controller";
 import { HealthController } from "./modules/health.controller";
+import { HostFilesController } from "./modules/host-files.controller";
 import { HostsController } from "./modules/hosts.controller";
 import { LocalMcpController } from "./modules/local-mcp.controller";
 import { McpController } from "./modules/mcp.controller";
@@ -35,6 +36,7 @@ import { QuotaService } from "./modules/quota.service";
     SettingsController,
     PreferencesController,
     HostsController,
+    HostFilesController,
     SecretsController,
     AgentsController,
     MonitoringController,

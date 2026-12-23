@@ -7,10 +7,11 @@
     "services/*"
   ],
   "scripts": {
-    "build": "npm run build --workspace=apps/mcp-server && npm run build --workspace=apps/api && npm run build --workspace=apps/web",
+    "build": "npm run build --workspace=apps/mcp-server && npm run build --workspace=apps/api && npm run build --workspace=apps/web && npm run build --workspace=apps/admin",
     "dev": "node scripts/dev-web.mjs",
-    "lint": "npm run lint --workspace=apps/mcp-server && npm run lint --workspace=apps/api && npm run lint --workspace=apps/web",
-    "test": "npm run test --workspace=apps/mcp-server && npm run test --workspace=apps/api",
+    "dev:admin": "npm run dev --workspace=apps/admin",
+    "lint": "npm run lint --workspace=apps/mcp-server && npm run lint --workspace=apps/api && npm run lint --workspace=apps/web && npm run lint --workspace=apps/admin",
+    "test": "npm run test --workspace=apps/mcp-server && npm run test --workspace=apps/api && npm run test --workspace=apps/admin",
     "start": "node apps/web/server.js"
   },
   "devDependencies": {

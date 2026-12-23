@@ -53,6 +53,8 @@ export class AdminController {
     let closed = false;
     let inFlightStatus = false;
     let inFlightOperational = false;
+    let inFlightAudit = false;
+    let lastAuditId: number | null = null;
     let operationalDebounce: ReturnType<typeof setTimeout> | null = null;
     let tick = 0;
 
@@ -91,11 +93,35 @@ export class AdminController {
       }
     };
 
+    const pushAuditDelta = async () => {
+      if (closed || inFlightAudit || res.writableEnded) return;
+      inFlightAudit = true;
+      try {
+        const rows = await this.adminService.listAuditEvents(lastAuditId ?? undefined);
+        if (rows.length > 0) {
+          const maxId = Math.max(...rows.map((r) => r.id));
+          if (lastAuditId === null) {
+            lastAuditId = maxId;
+          } else if (maxId > lastAuditId) {
+            lastAuditId = maxId;
+            safeWrite(`event: audit\ndata: ${JSON.stringify(rows)}\n\n`);
+          }
+        } else if (lastAuditId === null) {
+          lastAuditId = 0;
+        }
+      } catch {
+        // Skip failed tick
+      } finally {
+        inFlightAudit = false;
+      }
+    };
+
     const scheduleOperationalPush = () => {
       if (closed || operationalDebounce) return;
       operationalDebounce = setTimeout(() => {
         operationalDebounce = null;
         void pushOperational();
+        void pushAuditDelta();
       }, 250);
       operationalDebounce.unref?.();
     };
@@ -109,6 +135,7 @@ export class AdminController {
       void pushStatus();
       if (tick % 2 === 0) {
         void pushOperational();
+        void pushAuditDelta();
       }
     }, STATUS_STREAM_INTERVAL_MS);
     pollTimer.unref?.();
@@ -142,6 +169,7 @@ export class AdminController {
 
     void pushStatus();
     void pushOperational();
+    void pushAuditDelta();
   }
 
   @Get("users")
@@ -226,9 +254,49 @@ export class AdminController {
     return this.adminService.deleteMarketplaceApp(user.id, id);
   }
 
+  @Post("users/:id/revoke-sessions")
+  revokeUserSessions(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param("id") id: string,
+  ) {
+    return this.adminService.revokeUserSessions(user.id, id);
+  }
+
+  @Get("sessions")
+  listSessions(@CurrentUser() user: AuthenticatedUser) {
+    return this.adminService.listSessions(user.sessionHash);
+  }
+
+  @Delete("sessions/:prefix")
+  revokeSession(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param("prefix") prefix: string,
+  ) {
+    return this.adminService.revokeSessionByPrefix(user.id, user.sessionHash, prefix);
+  }
+
+  @Get("hosts")
+  listHosts() {
+    return this.adminService.listHosts();
+  }
+
+  @Get("operations")
+  getOperations() {
+    return this.adminService.getOperationsOverview();
+  }
+
   @Get("gateways")
   listGateways() {
     return this.adminService.listGateways();
+  }
+
+  @Put("gateways/:id")
+  updateGateway(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param("id") id: string,
+    @Body() body: Record<string, unknown>,
+  ) {
+    return this.adminService.updateGateway(user.id, id, body ?? {});
   }
 
   @Get("audit")

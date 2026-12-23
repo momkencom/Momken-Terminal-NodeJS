@@ -55,8 +55,8 @@ export function OperationDeviceBar({
   const { setPreferredDeviceHost } = useWorkspace();
 
   return (
-    <div className="space-y-3">
-      <div className="flex flex-col gap-4 rounded-2xl border border-border bg-card p-4 lg:flex-row lg:items-center lg:justify-between">
+    <div className="min-w-0 space-y-3">
+      <div className="flex min-w-0 flex-col gap-4 rounded-2xl border border-border bg-card p-4 lg:flex-row lg:items-center lg:justify-between">
         <div className="flex min-w-0 items-start gap-3">
           <Button
             size="icon"
@@ -97,10 +97,14 @@ export function OperationDeviceBar({
             }}
           >
             <SelectTrigger
-              className="min-h-10 min-w-0 flex-1 sm:min-h-9 sm:w-64 sm:flex-none"
+              className="min-h-10 w-full min-w-0 sm:min-h-9 sm:w-64"
               aria-label={ar ? "الجهاز المحدد" : "Selected device"}
             >
-              <SelectValue placeholder={ar ? "اختر الجهاز" : "Select device"} />
+              <SelectValue placeholder={ar ? "اختر الجهاز" : "Select device"}>
+                {selectedHost
+                  ? `${selectedHost.name} · ${getDeviceConnectionLabel(selectedHost)}`
+                  : undefined}
+              </SelectValue>
             </SelectTrigger>
             <SelectContent>
               {hosts.map((host) => (

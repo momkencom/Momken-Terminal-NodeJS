@@ -4,7 +4,15 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { createReconnectingSseClient } from "@/lib/sse-reconnect";
+import {
+  createReconnectingSseClient,
+  type ReconnectingSseClient,
+} from "@/lib/sse-reconnect";
+import {
+  LiveEventsDrawer,
+  type LiveFeedEvent,
+  type LiveStreamStatus,
+} from "@/components/live-events-drawer";
 import {
   BellRing,
   ChevronDown,
@@ -291,13 +299,18 @@ const navGroups: {
   },
 ];
 
-function NavMenuContent() {
+function NavMenuContent({
+  unreadAuditCount,
+  onClearUnreadAudit,
+}: {
+  unreadAuditCount: number;
+  onClearUnreadAudit: () => void;
+}) {
   const pathname = usePathname();
   const { locale } = useLocale();
   const { hosts, profile } = useWorkspace();
   const isAdminUser = profile.role === "admin" || profile.role === "super_admin";
   const { isMobile, setOpenMobile } = useSidebar();
-  const [unreadAuditCount, setUnreadAuditCount] = useState(0);
 
   const activeSection: WorkspaceSection =
     getWorkspaceSectionFromURL(pathname, "") ?? "fleet";
@@ -357,10 +370,10 @@ function NavMenuContent() {
                           render={
                             <Link
                               href={href}
-                              onClick={() => {
-                                if (item.id === "audit") setUnreadAuditCount(0);
-                                if (isMobile) setOpenMobile(false);
-                              }}
+                                onClick={() => {
+                                  if (item.id === "audit") onClearUnreadAudit();
+                                  if (isMobile) setOpenMobile(false);
+                                }}
                             />
                           }
                         >
@@ -434,18 +447,32 @@ export function WorkspaceShell({
   const watchSecurityAuditStream =
     activeSection === "secrets" || activeSection === "environment";
   const [unreadAuditCount, setUnreadAuditCount] = useState(0);
+  const [liveEvents, setLiveEvents] = useState<LiveFeedEvent[]>([]);
+  const [unreadLiveCount, setUnreadLiveCount] = useState(0);
+  const [streamStatus, setStreamStatus] = useState<LiveStreamStatus>("connecting");
+  const drawerOpenRef = useRef(false);
+  const sseClientRef = useRef<ReconnectingSseClient | null>(null);
   const lastAuditToastAtRef = useRef(0);
   const isRtlRef = useRef(isRTL);
   const routerRef = useRef(router);
+  const watchSecurityAuditRef = useRef(watchSecurityAuditStream);
   useEffect(() => {
     isRtlRef.current = isRTL;
     routerRef.current = router;
-  }, [isRTL, router]);
+    watchSecurityAuditRef.current = watchSecurityAuditStream;
+  }, [isRTL, router, watchSecurityAuditStream]);
 
   useEffect(() => {
-    if (!watchSecurityAuditStream || typeof EventSource === "undefined") {
+    if (typeof EventSource === "undefined") {
       return;
     }
+
+    const pushLiveEvent = (event: LiveFeedEvent) => {
+      setLiveEvents((prev) => [event, ...prev].slice(0, 80));
+      if (!drawerOpenRef.current) {
+        setUnreadLiveCount((count) => Math.min(count + 1, 99));
+      }
+    };
 
     const client = createReconnectingSseClient({
       url: "/api/v1/events/stream",
@@ -453,22 +480,110 @@ export function WorkspaceShell({
       baseDelayMs: 1_000,
       maxDelayMs: 30_000,
       jitterRatio: 0.25,
+      onStateChange: (state) => {
+        if (state.status === "connected") setStreamStatus("connected");
+        else if (state.status === "connecting") setStreamStatus("connecting");
+        else if (state.status === "reconnecting") setStreamStatus("reconnecting");
+        else if (state.status === "paused") setStreamStatus("paused");
+        else setStreamStatus("offline");
+      },
       events: {
+        "job.updated": (event) => {
+          try {
+            const payload = JSON.parse(event.data) as {
+              jobId?: string;
+              source?: string;
+              hostId?: string;
+              status?: string;
+              updatedAt?: string;
+            };
+            if (!payload || typeof payload.status !== "string") return;
+            const ar = isRtlRef.current;
+            const statusText = payload.status;
+            pushLiveEvent({
+              id: `job-${payload.jobId ?? "evt"}-${payload.updatedAt ?? Date.now()}`,
+              kind: "job",
+              title: ar ? `تحديث مهمة: ${statusText}` : `Job ${statusText}`,
+              detail: `${payload.source ?? "remote_job"} · ${payload.jobId ? payload.jobId.slice(0, 8) : "—"}`,
+              severity:
+                statusText === "failed"
+                  ? "error"
+                  : statusText === "finished" || statusText === "completed"
+                    ? "ok"
+                    : "info",
+              timestamp: payload.updatedAt || new Date().toISOString(),
+              href: workspaceRouteBySection.jobs,
+            });
+          } catch {
+            // ignore malformed frame
+          }
+        },
+        "alert.updated": (event) => {
+          try {
+            const payload = JSON.parse(event.data) as {
+              hostId?: string;
+              alertId?: number;
+              status?: "active" | "acknowledged" | "resolved";
+              severity?: string;
+              metric?: string;
+              updatedAt?: string;
+            };
+            if (!payload || typeof payload.status !== "string") return;
+            const ar = isRtlRef.current;
+            pushLiveEvent({
+              id: `alert-${payload.alertId ?? "evt"}-${payload.updatedAt ?? Date.now()}`,
+              kind: "alert",
+              title: ar
+                ? `تنبيه ${payload.metric ?? "موارد"}: ${payload.status}`
+                : `${payload.metric ?? "Resource"} alert ${payload.status}`,
+              detail: `${payload.severity ?? "warning"} · ${payload.hostId ? payload.hostId.slice(0, 8) : "fleet"}`,
+              severity:
+                payload.status === "resolved"
+                  ? "ok"
+                  : payload.severity === "critical"
+                    ? "error"
+                    : "warning",
+              timestamp: payload.updatedAt || new Date().toISOString(),
+              href: workspaceRouteBySection.alerts,
+            });
+          } catch {
+            // ignore malformed frame
+          }
+        },
         "audit.logged": (event) => {
           try {
             const payload = JSON.parse(event.data) as {
               action?: string;
               status?: "ok" | "warning" | "error";
               category?: string;
+              actor?: string;
+              resourceType?: string;
+              createdAt?: string;
             };
             if (!payload || typeof payload.action !== "string") return;
+            const ar = isRtlRef.current;
+            pushLiveEvent({
+              id: `audit-${payload.action}-${payload.createdAt ?? Date.now()}`,
+              kind: "audit",
+              title: payload.action,
+              detail: `${payload.category ?? "audit"} · ${payload.resourceType ?? "workspace"}`,
+              severity:
+                payload.status === "error"
+                  ? "error"
+                  : payload.status === "warning"
+                    ? "warning"
+                    : "ok",
+              timestamp: payload.createdAt || new Date().toISOString(),
+              href: workspaceRouteBySection.audit,
+            });
+
             setUnreadAuditCount((count) => count + 1);
 
+            if (!watchSecurityAuditRef.current) return;
             const now = Date.now();
             if (now - lastAuditToastAtRef.current < 3_000) return;
             lastAuditToastAtRef.current = now;
 
-            const ar = isRtlRef.current;
             const title = ar
               ? `حدث تدقيق جديد: ${payload.action}`
               : `New audit event: ${payload.action}`;
@@ -493,6 +608,7 @@ export function WorkspaceShell({
         },
       },
     });
+    sseClientRef.current = client;
 
     if (typeof navigator !== "undefined" && navigator.onLine === false) {
       client.pause();
@@ -509,9 +625,9 @@ export function WorkspaceShell({
       window.removeEventListener("online", handleOnline);
       window.removeEventListener("offline", handleOffline);
       client.close();
-      setUnreadAuditCount(0);
+      sseClientRef.current = null;
     };
-  }, [watchSecurityAuditStream]);
+  }, []);
 
   const t = shellCopy[locale];
   const currentTitle = t.titles[activeSection];
@@ -529,7 +645,10 @@ export function WorkspaceShell({
           collapsible="icon"
           dir={isRTL ? "rtl" : "ltr"}
         >
-          <NavMenuContent />
+          <NavMenuContent
+            unreadAuditCount={unreadAuditCount}
+            onClearUnreadAudit={() => setUnreadAuditCount(0)}
+          />
         </Sidebar>
 
         <SidebarInset className="min-h-svh min-w-0 bg-background">
@@ -540,24 +659,24 @@ export function WorkspaceShell({
                 orientation="vertical"
                 className="hidden h-4 sm:block"
               />
-              <div className="min-w-0 sm:hidden">
+              <div className="min-w-0 lg:hidden">
                 <p className="truncate text-sm font-semibold text-foreground">
                   {currentTitle}
                 </p>
               </div>
-              <Breadcrumb className="hidden sm:flex">
-                <BreadcrumbList className="text-xs">
-                  <BreadcrumbItem>
+              <Breadcrumb className="hidden min-w-0 lg:flex">
+                <BreadcrumbList className="min-w-0 flex-nowrap text-xs">
+                  <BreadcrumbItem className="shrink-0">
                     <Link
                       href={workspaceRouteBySection.fleet}
-                      className="text-muted-foreground transition-colors hover:text-foreground"
+                      className="whitespace-nowrap text-muted-foreground transition-colors hover:text-foreground"
                     >
                       {appConfig.name}
                     </Link>
                   </BreadcrumbItem>
-                  <BreadcrumbSeparator />
-                  <BreadcrumbItem>
-                    <BreadcrumbPage className="font-medium text-foreground">
+                  <BreadcrumbSeparator className="shrink-0" />
+                  <BreadcrumbItem className="min-w-0">
+                    <BreadcrumbPage className="truncate font-medium text-foreground">
                       {currentTitle}
                     </BreadcrumbPage>
                   </BreadcrumbItem>
@@ -566,6 +685,17 @@ export function WorkspaceShell({
             </div>
 
             <div className="flex shrink-0 items-center gap-1.5">
+              <LiveEventsDrawer
+                events={liveEvents}
+                unreadCount={unreadLiveCount}
+                status={streamStatus}
+                onOpenChange={(open) => {
+                  drawerOpenRef.current = open;
+                  if (open) setUnreadLiveCount(0);
+                }}
+                onClear={() => setLiveEvents([])}
+                onReconnect={() => sseClientRef.current?.reconnectNow()}
+              />
               <WorkspaceCommandPalette />
               <Tooltip>
                 <TooltipTrigger
@@ -610,10 +740,19 @@ export function WorkspaceShell({
                 variant="outline"
                 size="sm"
                 onClick={toggleLocale}
-                className="hidden h-9 gap-1.5 whitespace-nowrap rounded-lg px-3 text-xs font-medium sm:inline-flex"
+                className="hidden h-9 gap-1.5 whitespace-nowrap rounded-lg px-3 text-xs font-medium lg:inline-flex"
               >
                 <Globe2 className="size-3.5" />
                 <span>{t.language}</span>
+              </Button>
+              <Button
+                variant="ghost"
+                size="icon"
+                onClick={toggleLocale}
+                aria-label={t.language}
+                className="hidden size-9 rounded-lg sm:inline-flex lg:hidden"
+              >
+                <Globe2 className="size-4" />
               </Button>
 
               <DropdownMenu>
@@ -632,10 +771,10 @@ export function WorkspaceShell({
                       {getProfileInitials(profile.name, profile.email)}
                     </AvatarFallback>
                   </Avatar>
-                  <span className="hidden whitespace-nowrap text-xs font-medium sm:inline">
+                  <span className="hidden whitespace-nowrap text-xs font-medium lg:inline">
                     {getProfileDisplayName(profile)}
                   </span>
-                  <ChevronDown className="hidden size-3.5 text-muted-foreground sm:block" />
+                  <ChevronDown className="hidden size-3.5 text-muted-foreground lg:block" />
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" className="min-w-52">
                   <DropdownMenuLabel>
@@ -671,7 +810,7 @@ export function WorkspaceShell({
             </div>
           </header>
 
-          <main className="mx-auto flex w-full max-w-[1200px] flex-1 flex-col gap-6 px-4 py-6 pb-24 sm:gap-7 sm:px-8 md:pb-10 lg:px-10">
+          <main className="mx-auto flex w-full max-w-[1440px] flex-1 flex-col gap-6 px-4 py-6 pb-24 sm:gap-7 sm:px-6 md:pb-10 lg:px-8">
             <WorkspacePageHeader
               eyebrow={t.workspace}
               title={currentTitle}

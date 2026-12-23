@@ -2,8 +2,11 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  ArrowDown,
+  ArrowUp,
   BellRing,
   Bookmark,
+  FolderOpen,
   KeyRound,
   Pencil,
   Play,
@@ -13,6 +16,7 @@ import {
   Square,
   Terminal,
   Trash2,
+  X,
 } from "lucide-react";
 import { toast } from "sonner";
 import { JobSchedulesSection } from "@/components/operations/job-schedules-section";
@@ -20,6 +24,14 @@ import {
   OperationDeviceBar,
   OperationNoHostState,
 } from "@/components/operations/operation-device-bar";
+import { RemoteFileExplorer } from "@/components/operations/remote-file-explorer";
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+} from "@/components/ui/sheet";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -117,6 +129,37 @@ export function JobsView() {
   const [jobBusy, setJobBusy] = useState(false);
   const [expandedJobId, setExpandedJobId] = useState<string>("");
   const [historyScope, setHistoryScope] = useState<"host" | "all">("host");
+
+  // Multi-tab console & file explorer state
+  type ConsoleTab = {
+    id: string;
+    label: string;
+    command: string;
+    environment: "development" | "staging" | "production";
+    timeoutSec: string;
+    selectedSecrets: Record<string, string>;
+    history: string[];
+    historyIndex: number;
+    activeJobId: string;
+  };
+  const [consoleTabs, setConsoleTabs] = useState<ConsoleTab[]>([
+    {
+      id: "tab-1",
+      label: "1",
+      command: "",
+      environment: "development",
+      timeoutSec: "60",
+      selectedSecrets: {},
+      history: [],
+      historyIndex: -1,
+      activeJobId: "",
+    },
+  ]);
+  const [activeTabId, setActiveTabId] = useState("tab-1");
+  const nextTabNumberRef = useRef(2);
+  const commandInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const [desktopFilesOpen, setDesktopFilesOpen] = useState(true);
+  const [mobileFilesOpen, setMobileFilesOpen] = useState(false);
 
   // Multi-host target selection
   const [multiMode, setMultiMode] = useState(false);
@@ -394,6 +437,19 @@ export function JobsView() {
         );
         setHistoryScope("all");
         if (body.jobs?.[0]?.id) setExpandedJobId(body.jobs[0].id);
+        setConsoleTabs((prev) =>
+          prev.map((tab) =>
+            tab.id === activeTabId
+              ? {
+                  ...tab,
+                  command: "",
+                  history: [command, ...tab.history.filter((c) => c !== command)].slice(0, 30),
+                  historyIndex: -1,
+                  activeJobId: body.jobs?.[0]?.id ?? "",
+                }
+              : tab,
+          ),
+        );
         setCommand("");
         await refresh();
       } catch (reason) {
@@ -422,6 +478,20 @@ export function JobsView() {
       const body = (await response.json().catch(() => ({}))) as { id?: string; error?: string };
       if (!response.ok) throw new Error(body.error || `HTTP ${response.status}`);
       toast.success(ar ? "تم تشغيل المهمة عن بُعد" : "Remote job started");
+      setConsoleTabs((prev) =>
+        prev.map((tab) =>
+          tab.id === activeTabId
+            ? {
+                ...tab,
+                command: "",
+                selectedSecrets: {},
+                history: [command, ...tab.history.filter((c) => c !== command)].slice(0, 30),
+                historyIndex: -1,
+                activeJobId: body.id ?? "",
+              }
+            : tab,
+        ),
+      );
       setCommand("");
       setSelectedSecrets({});
       if (body.id) setExpandedJobId(body.id);
@@ -447,6 +517,125 @@ export function JobsView() {
     }
   }
 
+  const activeTab = useMemo(
+    () => consoleTabs.find((tab) => tab.id === activeTabId) ?? consoleTabs[0],
+    [consoleTabs, activeTabId],
+  );
+
+  function saveActiveTabSnapshot(patch?: Partial<ConsoleTab>) {
+    setConsoleTabs((prev) =>
+      prev.map((tab) =>
+        tab.id === activeTabId
+          ? {
+              ...tab,
+              command,
+              environment,
+              timeoutSec,
+              selectedSecrets,
+              ...patch,
+            }
+          : tab,
+      ),
+    );
+  }
+
+  function switchConsoleTab(nextId: string) {
+    if (nextId === activeTabId) return;
+    const target = consoleTabs.find((tab) => tab.id === nextId);
+    if (!target) return;
+    saveActiveTabSnapshot();
+    setActiveTabId(target.id);
+    setCommand(target.command);
+    setEnvironment(target.environment);
+    setTimeoutSec(target.timeoutSec);
+    setSelectedSecrets(target.selectedSecrets);
+    if (target.activeJobId) setExpandedJobId(target.activeJobId);
+  }
+
+  function addConsoleTab() {
+    const num = nextTabNumberRef.current++;
+    const newId = `tab-${num}`;
+    saveActiveTabSnapshot();
+    const newTab: ConsoleTab = {
+      id: newId,
+      label: String(num),
+      command: "",
+      environment,
+      timeoutSec: "60",
+      selectedSecrets: {},
+      history: activeTab?.history ?? [],
+      historyIndex: -1,
+      activeJobId: "",
+    };
+    setConsoleTabs((prev) => [...prev, newTab]);
+    setActiveTabId(newId);
+    setCommand("");
+    setSelectedSecrets({});
+  }
+
+  function closeConsoleTab(tabId: string) {
+    if (consoleTabs.length <= 1) return;
+    const idx = consoleTabs.findIndex((tab) => tab.id === tabId);
+    const remaining = consoleTabs.filter((tab) => tab.id !== tabId);
+    setConsoleTabs(remaining);
+    if (tabId === activeTabId) {
+      const next = remaining[Math.max(0, idx - 1)];
+      if (next) {
+        setActiveTabId(next.id);
+        setCommand(next.command);
+        setEnvironment(next.environment);
+        setTimeoutSec(next.timeoutSec);
+        setSelectedSecrets(next.selectedSecrets);
+      }
+    }
+  }
+
+  function insertIntoCommand(snippet: string) {
+    const el = commandInputRef.current;
+    if (!el) {
+      setCommand((prev) => (prev ? `${prev} ${snippet}` : snippet));
+      return;
+    }
+    const start = el.selectionStart ?? command.length;
+    const end = el.selectionEnd ?? command.length;
+    const before = command.slice(0, start);
+    const after = command.slice(end);
+    const needsLeadingSpace =
+      before.length > 0 && !/\s$/.test(before) && !snippet.startsWith(" ");
+    const insertion = needsLeadingSpace ? ` ${snippet}` : snippet;
+    const nextValue = `${before}${insertion}${after}`;
+    setCommand(nextValue);
+    window.requestAnimationFrame(() => {
+      el.focus();
+      const cursor = before.length + insertion.length;
+      el.setSelectionRange(cursor, cursor);
+    });
+  }
+
+  function recallHistory(direction: "up" | "down") {
+    const tab = consoleTabs.find((item) => item.id === activeTabId);
+    if (!tab || tab.history.length === 0) return;
+    const nextIdx =
+      direction === "up"
+        ? Math.min(tab.historyIndex + 1, tab.history.length - 1)
+        : Math.max(tab.historyIndex - 1, -1);
+    const nextCmd = nextIdx === -1 ? "" : tab.history[nextIdx] ?? "";
+    setCommand(nextCmd);
+    setConsoleTabs((prev) =>
+      prev.map((item) => (item.id === activeTabId ? { ...item, historyIndex: nextIdx } : item)),
+    );
+  }
+
+  const activeRunningJob = useMemo(
+    () =>
+      jobs.find(
+        (job) =>
+          (job.id === activeTab?.activeJobId || job.host_id === hostID) &&
+          (job.status === "running" || job.status === "stopping"),
+      ) ?? null,
+    [jobs, activeTab?.activeJobId, hostID],
+  );
+
   const displayedJobs = useMemo(
     () => (historyScope === "all" || !hostID ? jobs : jobs.filter((j) => j.host_id === hostID)),
     [jobs, hostID, historyScope],
@@ -463,8 +652,8 @@ export function JobsView() {
         title={ar ? "المهام والتنبيهات" : "Background jobs & alerts"}
         description={
           ar
-            ? "تشغيل أوامر محفوظة على جهاز واحد أو عدة أجهزة مع حقن آمن للأسرار ومراجعة التنبيهات"
-            : "Run saved command templates on one or many hosts with Vault secret injection and alert review"
+            ? "تشغيل أوامر محفوظة على جهاز واحد أو عدة أجهزة مع مستعرض ملفات بعيد وحقن آمن للأسرار"
+            : "Run multi-tab remote command jobs with a live file explorer, Vault secret injection, and alert review"
         }
         hosts={hosts}
         hostID={hostID}
@@ -476,19 +665,58 @@ export function JobsView() {
           setSelectedHostID(next);
         }}
         onRefresh={() => void refresh()}
+        actions={
+          hostID ? (
+            <>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="min-h-10 shrink-0 gap-1.5 whitespace-nowrap xl:hidden"
+                onClick={() => setMobileFilesOpen(true)}
+              >
+                <FolderOpen className="size-3.5" />
+                <span>{ar ? "الملفات" : "Files"}</span>
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={desktopFilesOpen ? "secondary" : "outline"}
+                className="hidden min-h-9 shrink-0 gap-1.5 whitespace-nowrap xl:inline-flex"
+                onClick={() => setDesktopFilesOpen((prev) => !prev)}
+              >
+                <FolderOpen className="size-3.5" />
+                <span>{ar ? "مستعرض الملفات" : "File explorer"}</span>
+              </Button>
+            </>
+          ) : undefined
+        }
       />
 
       {!hostID ? (
         <OperationNoHostState locale={locale} />
       ) : (
-        <div className="grid gap-4 lg:grid-cols-12">
-          <div className="space-y-4 lg:col-span-7">
-            <Card className="rounded-2xl border-border bg-card shadow-none">
-              <CardHeader className="gap-2 sm:flex-row sm:items-start sm:justify-between">
-                <div className="space-y-1">
+        <div
+          className={
+            desktopFilesOpen
+              ? "grid min-w-0 items-start gap-4 xl:grid-cols-[minmax(0,1fr)_340px]"
+              : "grid min-w-0 items-start gap-4"
+          }
+        >
+        <div
+          className={
+            desktopFilesOpen
+              ? "grid min-w-0 gap-4 lg:grid-cols-12 xl:grid-cols-1"
+              : "grid min-w-0 gap-4 lg:grid-cols-12"
+          }
+        >
+          <div className={desktopFilesOpen ? "min-w-0 space-y-4 lg:col-span-7 xl:col-span-1" : "min-w-0 space-y-4 lg:col-span-7"}>
+            <Card className="min-w-0 overflow-hidden rounded-2xl border-border bg-card shadow-none">
+              <CardHeader className="gap-2 sm:flex-row sm:items-center sm:justify-between">
+                <div className="min-w-0 space-y-1">
                   <CardTitle className="flex items-center gap-2 text-base">
-                    <Terminal className="size-4 text-muted-foreground" />
-                    {ar ? "تشغيل مهمة عن بُعد" : "Run remote command job"}
+                    <Terminal className="size-4 shrink-0 text-muted-foreground" />
+                    <span className="truncate">{ar ? "تشغيل مهمة عن بُعد" : "Run remote command job"}</span>
                   </CardTitle>
                   <CardDescription>
                     {ar
@@ -496,11 +724,11 @@ export function JobsView() {
                       : "Executes remotely with secret redaction enforced on stored output"}
                   </CardDescription>
                 </div>
-                <div className="flex items-center gap-1 rounded-lg bg-muted/50 p-1">
+                <div className="flex w-fit shrink-0 items-center gap-1 rounded-lg bg-muted/50 p-1">
                   <button
                     type="button"
                     onClick={() => setMultiMode(false)}
-                    className={`min-h-9 rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors sm:min-h-7 ${
+                    className={`min-h-10 shrink-0 rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors sm:min-h-7 ${
                       !multiMode
                         ? "bg-background text-foreground shadow-xs"
                         : "text-muted-foreground hover:text-foreground"
@@ -516,7 +744,7 @@ export function JobsView() {
                         setTargetHostIds([hostID]);
                       }
                     }}
-                    className={`min-h-9 rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors sm:min-h-7 ${
+                    className={`min-h-10 shrink-0 rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors sm:min-h-7 ${
                       multiMode
                         ? "bg-background text-foreground shadow-xs"
                         : "text-muted-foreground hover:text-foreground"
@@ -526,8 +754,8 @@ export function JobsView() {
                   </button>
                 </div>
               </CardHeader>
-              <CardContent>
-                <form onSubmit={(e) => void startJob(e)} className="space-y-3">
+              <CardContent className="min-w-0">
+                <form onSubmit={(e) => void startJob(e)} className="min-w-0 space-y-3">
                   {multiMode && (
                     <div className="space-y-2.5 rounded-lg border border-border bg-muted/20 p-3">
                       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -653,6 +881,62 @@ export function JobsView() {
                     </div>
                   )}
 
+                  <div className="flex items-center gap-1 overflow-x-auto border-b border-border pb-2">
+                    <div
+                      role="tablist"
+                      aria-label={ar ? "تبويبات جلسات الأوامر" : "Command session tabs"}
+                      className="flex min-w-0 items-center gap-1"
+                    >
+                      {consoleTabs.map((tab) => {
+                        const selected = tab.id === activeTabId;
+                        return (
+                          <div
+                            key={tab.id}
+                            className={`flex shrink-0 items-center rounded-lg border text-xs transition-colors ${
+                              selected
+                                ? "border-border bg-background font-medium text-foreground shadow-xs"
+                                : "border-transparent bg-muted/40 text-muted-foreground hover:text-foreground"
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              role="tab"
+                              aria-selected={selected}
+                              onClick={() => switchConsoleTab(tab.id)}
+                              className="inline-flex min-h-10 items-center gap-1.5 whitespace-nowrap px-2.5 sm:min-h-8"
+                            >
+                              <Terminal className="size-3 shrink-0" />
+                              <span className="tabular-nums">
+                                {ar ? `جلسة ${tab.label}` : `Session ${tab.label}`}
+                              </span>
+                            </button>
+                            {consoleTabs.length > 1 && (
+                              <button
+                                type="button"
+                                aria-label={ar ? `إغلاق جلسة ${tab.label}` : `Close session ${tab.label}`}
+                                onClick={() => closeConsoleTab(tab.id)}
+                                className="inline-flex min-h-10 min-w-8 items-center justify-center rounded-e-lg text-muted-foreground hover:text-foreground sm:min-h-8 sm:min-w-7"
+                              >
+                                <X className="size-3" />
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      className="size-10 shrink-0 rounded-lg sm:size-8"
+                      aria-label={ar ? "فتح جلسة جديدة" : "New session tab"}
+                      onClick={addConsoleTab}
+                      disabled={consoleTabs.length >= 6}
+                    >
+                      <Plus className="size-3.5" />
+                    </Button>
+                  </div>
+
                   <div className="space-y-1.5">
                     <div className="flex items-center justify-between gap-2">
                       <Label htmlFor="job-command">{ar ? "الأمر" : "Command"}</Label>
@@ -661,7 +945,7 @@ export function JobsView() {
                           type="button"
                           variant="ghost"
                           size="sm"
-                          className="h-7 text-xs"
+                          className="min-h-9 text-xs sm:min-h-7"
                           onClick={() => openNewTemplateDialog(command)}
                         >
                           <Bookmark className="size-3" data-icon="inline-start" />
@@ -670,14 +954,83 @@ export function JobsView() {
                       )}
                     </div>
                     <Textarea
+                      ref={commandInputRef}
                       id="job-command"
                       dir="ltr"
                       rows={3}
                       value={command}
                       onChange={(e) => setCommand(e.target.value)}
+                      onKeyDown={(e) => {
+                        if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                          e.preventDefault();
+                          void startJob(e as unknown as React.FormEvent);
+                        } else if (e.key === "ArrowUp" && e.currentTarget.selectionStart === 0 && e.currentTarget.selectionEnd === 0) {
+                          e.preventDefault();
+                          recallHistory("up");
+                        } else if (e.key === "ArrowDown" && e.currentTarget.selectionStart === command.length) {
+                          e.preventDefault();
+                          recallHistory("down");
+                        }
+                      }}
                       placeholder="uptime && df -h"
                       className="font-mono text-xs"
                     />
+                    <div
+                      aria-label={ar ? "شريط اختصارات ومفاتيح الأمر" : "Quick command modifier bar"}
+                      className="flex min-w-0 max-w-full flex-nowrap items-center gap-1.5 overflow-x-auto pb-1 sm:flex-wrap sm:overflow-x-visible"
+                    >
+                      <button
+                        type="button"
+                        disabled={!activeRunningJob}
+                        onClick={() => {
+                          if (activeRunningJob) void stopJob(activeRunningJob.id);
+                        }}
+                        className="inline-flex min-h-11 shrink-0 items-center whitespace-nowrap rounded-lg border border-border bg-muted/40 px-2.5 font-mono text-xs font-medium text-foreground transition-colors hover:bg-muted disabled:opacity-45 sm:min-h-8"
+                      >
+                        Ctrl+C
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => recallHistory("up")}
+                        aria-label={ar ? "الأمر السابق" : "Previous command"}
+                        className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg border border-border bg-muted/40 text-foreground transition-colors hover:bg-muted sm:min-h-8 sm:min-w-8"
+                      >
+                        <ArrowUp className="size-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => recallHistory("down")}
+                        aria-label={ar ? "الأمر التالي" : "Next command"}
+                        className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg border border-border bg-muted/40 text-foreground transition-colors hover:bg-muted sm:min-h-8 sm:min-w-8"
+                      >
+                        <ArrowDown className="size-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => commandInputRef.current?.blur()}
+                        className="inline-flex min-h-11 shrink-0 items-center whitespace-nowrap rounded-lg border border-border bg-muted/40 px-2.5 font-mono text-xs text-foreground transition-colors hover:bg-muted sm:min-h-8"
+                      >
+                        Esc
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => insertIntoCommand("  ")}
+                        className="inline-flex min-h-11 shrink-0 items-center whitespace-nowrap rounded-lg border border-border bg-muted/40 px-2.5 font-mono text-xs text-foreground transition-colors hover:bg-muted sm:min-h-8"
+                      >
+                        Tab
+                      </button>
+                      {["&&", "|", ">", "sudo", "ls -la", "tail -n 50"].map((token) => (
+                        <button
+                          key={token}
+                          type="button"
+                          dir="ltr"
+                          onClick={() => insertIntoCommand(token)}
+                          className="inline-flex min-h-11 shrink-0 items-center whitespace-nowrap rounded-lg border border-border bg-background px-2.5 font-mono text-xs text-foreground transition-colors hover:bg-muted sm:min-h-8"
+                        >
+                          {token}
+                        </button>
+                      ))}
+                    </div>
                   </div>
 
                   <div className="grid gap-3 sm:grid-cols-2">
@@ -775,7 +1128,7 @@ export function JobsView() {
               </CardContent>
             </Card>
 
-            <Card className="rounded-2xl border-border bg-card shadow-none">
+            <Card className="min-w-0 overflow-hidden rounded-2xl border-border bg-card shadow-none">
               <CardHeader className="gap-2 border-b border-border pb-3 sm:flex-row sm:items-center sm:justify-between">
                 <div>
                   <CardTitle className="text-base">
@@ -887,8 +1240,8 @@ export function JobsView() {
             </Card>
           </div>
 
-          <div className="space-y-4 lg:col-span-5">
-            <Card className="rounded-2xl border-border bg-card shadow-none">
+          <div className={desktopFilesOpen ? "grid min-w-0 gap-4 lg:col-span-5 xl:col-span-1 xl:grid-cols-2" : "min-w-0 space-y-4 lg:col-span-5"}>
+            <Card className="min-w-0 overflow-hidden rounded-2xl border-border bg-card shadow-none">
               <CardHeader className="gap-2 border-b border-border pb-3">
                 <div className="flex items-center justify-between gap-2">
                   <div>
@@ -1035,7 +1388,7 @@ export function JobsView() {
               </CardContent>
             </Card>
 
-            <Card className="rounded-2xl border-border bg-card shadow-none">
+            <Card className="min-w-0 overflow-hidden rounded-2xl border-border bg-card shadow-none">
               <CardHeader className="border-b border-border pb-3">
                 <CardTitle className="flex items-center gap-2 text-base">
                   <BellRing className="size-4 text-muted-foreground" />
@@ -1084,7 +1437,49 @@ export function JobsView() {
             </Card>
           </div>
         </div>
+        {desktopFilesOpen && (
+          <aside className="hidden xl:sticky xl:top-20 xl:block">
+            <RemoteFileExplorer
+              key={hostID}
+              hostID={hostID}
+              hostName={selectedHost?.name}
+              agentOnline={Boolean(selectedHost?.agent_online)}
+              locale={locale}
+              onInsertPath={(quotedPath) => insertIntoCommand(quotedPath)}
+              onClose={() => setDesktopFilesOpen(false)}
+            />
+          </aside>
+        )}
+        </div>
       )}
+
+      <Sheet open={mobileFilesOpen} onOpenChange={setMobileFilesOpen}>
+        <SheetContent
+          side={ar ? "left" : "right"}
+          dir={ar ? "rtl" : "ltr"}
+          showCloseButton={false}
+          className="flex w-[min(100vw,26rem)] max-w-[100vw] flex-col gap-0 p-3 xl:hidden"
+        >
+          <SheetHeader className="sr-only">
+            <SheetTitle>{ar ? "مستعرض الملفات البعيدة" : "Remote file explorer"}</SheetTitle>
+            <SheetDescription>
+              {ar ? "تصفح ملفات الجهاز وإدراج مسارها في الأمر" : "Browse remote files and insert quoted paths"}
+            </SheetDescription>
+          </SheetHeader>
+          <RemoteFileExplorer
+            key={hostID}
+            hostID={hostID}
+            hostName={selectedHost?.name}
+            agentOnline={Boolean(selectedHost?.agent_online)}
+            locale={locale}
+            onInsertPath={(quotedPath) => {
+              insertIntoCommand(quotedPath);
+              setMobileFilesOpen(false);
+            }}
+            onClose={() => setMobileFilesOpen(false)}
+          />
+        </SheetContent>
+      </Sheet>
 
       <JobSchedulesSection
         locale={locale}

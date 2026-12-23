@@ -14,6 +14,7 @@ const PROTECTED_PREFIXES = [
   "/operations",
   "/security",
   "/settings",
+  "/admin",
 ];
 
 function isProtectedPath(pathname: string): boolean {

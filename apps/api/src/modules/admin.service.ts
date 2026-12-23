@@ -1,8 +1,8 @@
 import crypto from "node:crypto";
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from "@nestjs/common";
-import { desc, eq, gte, inArray } from "drizzle-orm";
+import { desc, eq, gt, gte, inArray } from "drizzle-orm";
 import { firstRow, getAsyncDb, pingActiveDatabase } from "../db";
-import { invalidateUserSessionsCache } from "../common/auth.guard";
+import { invalidateSessionCache, invalidateUserSessionsCache } from "../common/auth.guard";
 import { hashPassword } from "../common/crypto";
 import { encryptSecret, getEncryptionKey } from "../common/secretbox";
 import { isAgentOnline, recordAuditEvent } from "../terminal-engine/host-loader";
@@ -294,13 +294,22 @@ export class AdminService {
       nextRole = candidate;
     }
     const nextActive = body.is_active !== undefined ? Boolean(body.is_active) : target.isActive;
+    const nextName =
+      body.name !== undefined ? String(body.name).trim().slice(0, 80) || target.name : target.name;
     if (targetUserId === adminUserId && !nextActive) {
       throw new BadRequestException("Cannot suspend your own administrator account");
+    }
+    if (
+      targetUserId === adminUserId &&
+      nextRole !== "admin" &&
+      nextRole !== "super_admin"
+    ) {
+      throw new BadRequestException("Cannot remove administrator privileges from your own account");
     }
 
     await db
       .update(tables.users)
-      .set({ role: nextRole, isActive: nextActive, updatedAt: now })
+      .set({ name: nextName, role: nextRole, isActive: nextActive, updatedAt: now })
       .where(eq(tables.users.id, targetUserId));
 
     if (body.plan_id !== undefined && body.plan_id !== null && String(body.plan_id).trim()) {
@@ -659,7 +668,7 @@ export class AdminService {
 
   async listGateways() {
     const { db, tables } = getAsyncDb();
-    const [gwRows, ownerRows] = await Promise.all([
+    const [gwRows, ownerRows, bindingRows] = await Promise.all([
       db.select().from(tables.mcpGateways).orderBy(desc(tables.mcpGateways.createdAt)),
       db
         .select({
@@ -668,8 +677,15 @@ export class AdminService {
           name: tables.users.name,
         })
         .from(tables.users),
+      db
+        .select({ gatewayId: tables.mcpGatewayBindings.gatewayId })
+        .from(tables.mcpGatewayBindings),
     ]);
     const ownerMap = new Map(ownerRows.map((o) => [o.id, o]));
+    const upstreamCountMap = new Map<string, number>();
+    for (const b of bindingRows) {
+      upstreamCountMap.set(b.gatewayId, (upstreamCountMap.get(b.gatewayId) ?? 0) + 1);
+    }
     return gwRows.map((g) => ({
       id: g.id,
       name: g.name,
@@ -679,14 +695,361 @@ export class AdminService {
       rate_limit_per_min: g.rateLimitPerMin,
       enabled: g.enabled,
       firewall_enabled: g.firewallConfig?.enabled !== false,
+      upstreams_count: upstreamCountMap.get(g.id) ?? 0,
       created_at: g.createdAt,
+      updated_at: g.updatedAt,
     }));
   }
 
-  async listAuditEvents() {
+  async updateGateway(adminUserId: string, gatewayId: string, body: Record<string, unknown>) {
     const { db, tables } = getAsyncDb();
+    const existing = firstRow(
+      await db
+        .select()
+        .from(tables.mcpGateways)
+        .where(eq(tables.mcpGateways.id, gatewayId))
+        .limit(1),
+    );
+    if (!existing) throw new NotFoundException("Gateway not found");
+
+    const allowedPolicies = new Set(["allow", "deny", "require_approval"]);
+    const nextPolicy =
+      body.default_policy !== undefined
+        ? String(body.default_policy).trim().toLowerCase()
+        : existing.defaultPolicy;
+    if (!allowedPolicies.has(nextPolicy)) {
+      throw new BadRequestException("default_policy must be allow, deny, or require_approval");
+    }
+
+    const nextRateLimit =
+      body.rate_limit_per_min !== undefined
+        ? Math.min(10_000, Math.max(1, Math.round(Number(body.rate_limit_per_min) || existing.rateLimitPerMin)))
+        : existing.rateLimitPerMin;
+    const nextEnabled = body.enabled !== undefined ? Boolean(body.enabled) : existing.enabled;
+    const prevFirewall = existing.firewallConfig ?? {
+      enabled: true,
+      blockCredentialPatterns: true,
+      blockPrivateNetworkArgs: true,
+      redactSecretsInResponses: true,
+      redactSecretsInAudit: true,
+      blockedKeywords: [],
+    };
+    const nextFirewall = {
+      ...prevFirewall,
+      enabled:
+        body.firewall_enabled !== undefined
+          ? Boolean(body.firewall_enabled)
+          : prevFirewall.enabled !== false,
+    };
+    const now = new Date().toISOString();
+
+    await db
+      .update(tables.mcpGateways)
+      .set({
+        defaultPolicy: nextPolicy,
+        rateLimitPerMin: nextRateLimit,
+        enabled: nextEnabled,
+        firewallConfig: nextFirewall,
+        updatedAt: now,
+      })
+      .where(eq(tables.mcpGateways.id, gatewayId));
+
+    await recordAuditEvent({
+      userId: adminUserId,
+      actorType: "user",
+      action: "admin.gateway_updated",
+      resourceType: "mcp_gateway",
+      resourceId: gatewayId,
+      metadata: {
+        enabled: nextEnabled,
+        firewall_enabled: nextFirewall.enabled,
+        default_policy: nextPolicy,
+        rate_limit_per_min: nextRateLimit,
+      },
+    });
+
+    const list = await this.listGateways();
+    return list.find((g) => g.id === gatewayId);
+  }
+
+  async listSessions(currentSessionHash: string) {
+    const { db, tables } = getAsyncDb();
+    const nowIso = new Date().toISOString();
+    const [sessionRows, userRows] = await Promise.all([
+      db
+        .select({
+          idHash: tables.webSessions.idHash,
+          userId: tables.webSessions.userId,
+          createdAt: tables.webSessions.createdAt,
+          expiresAt: tables.webSessions.expiresAt,
+          lastSeenAt: tables.webSessions.lastSeenAt,
+          userAgent: tables.webSessions.userAgent,
+          ipAddress: tables.webSessions.ipAddress,
+        })
+        .from(tables.webSessions)
+        .where(gt(tables.webSessions.expiresAt, nowIso))
+        .orderBy(desc(tables.webSessions.lastSeenAt))
+        .limit(200),
+      db
+        .select({
+          id: tables.users.id,
+          email: tables.users.email,
+          name: tables.users.name,
+          role: tables.users.role,
+        })
+        .from(tables.users),
+    ]);
+    const userMap = new Map(userRows.map((u) => [u.id, u]));
+    return sessionRows.map((s) => {
+      const user = userMap.get(s.userId);
+      return {
+        id_prefix: s.idHash.slice(0, 16),
+        user_id: s.userId,
+        user_email: user?.email ?? s.userId,
+        user_name: user?.name ?? "",
+        user_role: user?.role ?? "user",
+        user_agent: s.userAgent || "",
+        ip_address: s.ipAddress || "",
+        created_at: s.createdAt,
+        last_seen_at: s.lastSeenAt,
+        expires_at: s.expiresAt,
+        is_current: s.idHash === currentSessionHash,
+      };
+    });
+  }
+
+  async revokeSessionByPrefix(
+    adminUserId: string,
+    currentSessionHash: string,
+    prefixRaw: string,
+  ) {
+    const prefix = prefixRaw.trim().toLowerCase();
+    if (!/^[a-f0-9]{12,64}$/.test(prefix)) {
+      throw new BadRequestException("Invalid session identifier");
+    }
+    const { db, tables } = getAsyncDb();
+    const nowIso = new Date().toISOString();
+    const candidates = await db
+      .select({
+        idHash: tables.webSessions.idHash,
+        userId: tables.webSessions.userId,
+      })
+      .from(tables.webSessions)
+      .where(gt(tables.webSessions.expiresAt, nowIso));
+
+    const matched = candidates.filter((c) => c.idHash.startsWith(prefix));
+    if (matched.length === 0) {
+      throw new NotFoundException("Session not found");
+    }
+    if (matched.length > 1) {
+      throw new ConflictException("Ambiguous session identifier");
+    }
+    const target = matched[0];
+    if (target.idHash === currentSessionHash) {
+      throw new BadRequestException("Cannot revoke your current active session");
+    }
+    await db.delete(tables.webSessions).where(eq(tables.webSessions.idHash, target.idHash));
+    await invalidateSessionCache(target.idHash);
+    await recordAuditEvent({
+      userId: adminUserId,
+      actorType: "user",
+      action: "admin.session_revoked",
+      resourceType: "web_session",
+      resourceId: target.idHash.slice(0, 12),
+      metadata: { target_user_id: target.userId },
+    });
+    return { revoked: true, id_prefix: target.idHash.slice(0, 16) };
+  }
+
+  async revokeUserSessions(adminUserId: string, targetUserId: string) {
+    if (targetUserId === adminUserId) {
+      throw new BadRequestException("Cannot revoke all sessions for your own account");
+    }
+    const { db, tables } = getAsyncDb();
+    const target = firstRow(
+      await db
+        .select({ id: tables.users.id, email: tables.users.email })
+        .from(tables.users)
+        .where(eq(tables.users.id, targetUserId))
+        .limit(1),
+    );
+    if (!target) throw new NotFoundException("User not found");
+
+    const existingSessions = await db
+      .select({ idHash: tables.webSessions.idHash })
+      .from(tables.webSessions)
+      .where(eq(tables.webSessions.userId, targetUserId));
+
+    await invalidateUserSessionsCache(targetUserId);
+    await db.delete(tables.webSessions).where(eq(tables.webSessions.userId, targetUserId));
+
+    await recordAuditEvent({
+      userId: adminUserId,
+      actorType: "user",
+      action: "admin.user_sessions_revoked",
+      resourceType: "user",
+      resourceId: targetUserId,
+      metadata: { target_email: target.email, revoked_count: existingSessions.length },
+    });
+    return { revoked_count: existingSessions.length, user_id: targetUserId };
+  }
+
+  async listHosts() {
+    const { db, tables } = getAsyncDb();
+    const [hostRows, userRows] = await Promise.all([
+      db
+        .select({
+          id: tables.hosts.id,
+          userId: tables.hosts.userId,
+          name: tables.hosts.name,
+          hostname: tables.hosts.hostname,
+          port: tables.hosts.port,
+          connectionType: tables.hosts.connectionType,
+          agentLastSeenAt: tables.hosts.agentLastSeenAt,
+          agentVersion: tables.hosts.agentVersion,
+          trustedHostKeyFingerprint: tables.hosts.trustedHostKeyFingerprint,
+          createdAt: tables.hosts.createdAt,
+          updatedAt: tables.hosts.updatedAt,
+        })
+        .from(tables.hosts)
+        .orderBy(desc(tables.hosts.updatedAt))
+        .limit(200),
+      db
+        .select({
+          id: tables.users.id,
+          email: tables.users.email,
+          name: tables.users.name,
+        })
+        .from(tables.users),
+    ]);
+    const userMap = new Map(userRows.map((u) => [u.id, u]));
+    return hostRows.map((h) => ({
+      id: h.id,
+      name: h.name,
+      hostname: h.hostname,
+      port: h.port,
+      connection_type: h.connectionType,
+      owner_email: userMap.get(h.userId)?.email ?? h.userId,
+      owner_name: userMap.get(h.userId)?.name ?? "",
+      agent_online: isAgentOnline(h),
+      agent_version: h.agentVersion || null,
+      agent_last_seen_at: h.agentLastSeenAt || null,
+      host_key_trusted: Boolean(h.trustedHostKeyFingerprint),
+      created_at: h.createdAt,
+    }));
+  }
+
+  async getOperationsOverview() {
+    const { db, tables } = getAsyncDb();
+    const [alertRows, jobRows, approvalRows, hostRows, userRows] = await Promise.all([
+      db
+        .select({
+          id: tables.resourceAlertEvents.id,
+          userId: tables.resourceAlertEvents.userId,
+          hostId: tables.resourceAlertEvents.hostId,
+          metric: tables.resourceAlertEvents.metric,
+          severity: tables.resourceAlertEvents.severity,
+          value: tables.resourceAlertEvents.value,
+          threshold: tables.resourceAlertEvents.threshold,
+          message: tables.resourceAlertEvents.message,
+          status: tables.resourceAlertEvents.status,
+          lastSeenAt: tables.resourceAlertEvents.lastSeenAt,
+        })
+        .from(tables.resourceAlertEvents)
+        .orderBy(desc(tables.resourceAlertEvents.lastSeenAt))
+        .limit(50),
+      db
+        .select({
+          id: tables.remoteJobs.id,
+          userId: tables.remoteJobs.userId,
+          hostId: tables.remoteJobs.hostId,
+          status: tables.remoteJobs.status,
+          exitCode: tables.remoteJobs.exitCode,
+          startedAt: tables.remoteJobs.startedAt,
+          finishedAt: tables.remoteJobs.finishedAt,
+        })
+        .from(tables.remoteJobs)
+        .orderBy(desc(tables.remoteJobs.startedAt))
+        .limit(50),
+      db
+        .select({
+          id: tables.mcpGatewayApprovals.id,
+          userId: tables.mcpGatewayApprovals.userId,
+          namespacedTool: tables.mcpGatewayApprovals.namespacedTool,
+          status: tables.mcpGatewayApprovals.status,
+          requestedAt: tables.mcpGatewayApprovals.requestedAt,
+          expiresAt: tables.mcpGatewayApprovals.expiresAt,
+        })
+        .from(tables.mcpGatewayApprovals)
+        .orderBy(desc(tables.mcpGatewayApprovals.requestedAt))
+        .limit(50),
+      db.select({ id: tables.hosts.id, name: tables.hosts.name }).from(tables.hosts),
+      db.select({ id: tables.users.id, email: tables.users.email }).from(tables.users),
+    ]);
+
+    const hostMap = new Map(hostRows.map((h) => [h.id, h.name]));
+    const userMap = new Map(userRows.map((u) => [u.id, u.email]));
+
+    return {
+      alerts: alertRows.map((a) => ({
+        id: a.id,
+        host_name: hostMap.get(a.hostId) ?? a.hostId,
+        owner_email: userMap.get(a.userId) ?? a.userId,
+        metric: a.metric,
+        severity: a.severity,
+        value: a.value,
+        threshold: a.threshold,
+        message: a.message,
+        status: a.status,
+        last_seen_at: a.lastSeenAt,
+      })),
+      jobs: jobRows.map((j) => ({
+        id: j.id,
+        host_name: hostMap.get(j.hostId) ?? j.hostId,
+        owner_email: userMap.get(j.userId) ?? j.userId,
+        status: j.status,
+        exit_code: j.exitCode,
+        started_at: j.startedAt,
+        finished_at: j.finishedAt,
+      })),
+      approvals: approvalRows.map((ap) => ({
+        id: ap.id,
+        owner_email: userMap.get(ap.userId) ?? ap.userId,
+        namespaced_tool: ap.namespacedTool,
+        status: ap.status,
+        requested_at: ap.requestedAt,
+        expires_at: ap.expiresAt,
+      })),
+    };
+  }
+
+  private sanitizeAuditMeta(input: unknown): Record<string, unknown> {
+    if (!input || typeof input !== "object" || Array.isArray(input)) return {};
+    const blocked = /secret|password|token|private|authorization|cookie|key_material|payload|ciphertext/i;
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(input as Record<string, unknown>)) {
+      if (blocked.test(k)) continue;
+      if (v === null || typeof v === "string" || typeof v === "number" || typeof v === "boolean") {
+        out[k] = typeof v === "string" ? v.slice(0, 160) : v;
+      }
+    }
+    return out;
+  }
+
+  async listAuditEvents(sinceId?: number) {
+    const { db, tables } = getAsyncDb();
+    const auditQuery =
+      typeof sinceId === "number" && Number.isFinite(sinceId) && sinceId > 0
+        ? db
+            .select()
+            .from(tables.auditEvents)
+            .where(gt(tables.auditEvents.id, Math.floor(sinceId)))
+            .orderBy(desc(tables.auditEvents.id))
+            .limit(40)
+        : db.select().from(tables.auditEvents).orderBy(desc(tables.auditEvents.id)).limit(120);
+
     const [events, userRows] = await Promise.all([
-      db.select().from(tables.auditEvents).orderBy(desc(tables.auditEvents.id)).limit(80),
+      auditQuery,
       db.select({ id: tables.users.id, email: tables.users.email }).from(tables.users),
     ]);
     const userMap = new Map(userRows.map((u) => [u.id, u.email]));
@@ -697,7 +1060,7 @@ export class AdminService {
       action: ev.action,
       resource_type: ev.resourceType,
       resource_id: ev.resourceId,
-      metadata: ev.metadata,
+      metadata: this.sanitizeAuditMeta(ev.metadata),
       created_at: ev.createdAt,
     }));
   }

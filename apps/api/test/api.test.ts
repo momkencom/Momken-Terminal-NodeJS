@@ -516,6 +516,23 @@ test("standalone Connector Agent enrollment adds a new device without SSH", asyn
   assert.equal(created.hostname, "node-01.internal");
   assert.equal(created.connection_type, "agent");
   assert.equal(created.auth_type, "agent");
+
+  // Enrollment codes are one-time credentials: replay and unknown codes are rejected.
+  const replay = await apiFetch("/agent/v1/enroll", {
+    method: "POST",
+    cookie: "",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ code }),
+  });
+  assert.equal(replay.status, 401);
+
+  const unknown = await apiFetch("/agent/v1/enroll", {
+    method: "POST",
+    cookie: "",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ code: "mtenroll_not-a-real-code" }),
+  });
+  assert.equal(unknown.status, 401);
 });
 
 test("MCP tokens, /mcp JSON-RPC 2.0 scope checks, approvals, privileged envelopes, OAuth PKCE, and local MCP", async () => {

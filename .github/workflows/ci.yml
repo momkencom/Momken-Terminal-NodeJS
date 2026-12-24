@@ -107,7 +107,9 @@ jobs:
             import assert from "node:assert/strict";
             import crypto from "node:crypto";
             import { eq } from "drizzle-orm";
-            import { initializeActiveDatabase, getAsyncDb, pingActiveDatabase, closeDatabase } from "./apps/api/dist/db/index.js";
+            import { createRequire } from "node:module";
+            const require = createRequire(import.meta.url);
+            const { initializeActiveDatabase, getAsyncDb, pingActiveDatabase, closeDatabase } = require("./apps/api/dist/db/index.js");
 
             await initializeActiveDatabase();
             const health = await pingActiveDatabase();

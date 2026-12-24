@@ -335,10 +335,12 @@ export class AgentsController {
 
     const { db, tables } = getAsyncDb();
     const now = new Date().toISOString();
+    // Claim the enrollment in one conditional write. A separate SELECT followed by
+    // UPDATE lets concurrent requests both observe an unused code and enroll twice.
     const enrollment = firstRow(
       await db
-        .select()
-        .from(tables.agentEnrollments)
+        .update(tables.agentEnrollments)
+        .set({ usedAt: now })
         .where(
           and(
             eq(tables.agentEnrollments.codeHash, sha256Hex(code)),
@@ -346,7 +348,7 @@ export class AgentsController {
             gt(tables.agentEnrollments.expiresAt, now),
           ),
         )
-        .limit(1),
+        .returning(),
     );
     if (!enrollment) {
       throw new UnauthorizedException("Invalid or expired enrollment code");
@@ -354,10 +356,6 @@ export class AgentsController {
 
     const agentToken = randomToken("mtagent_", 32);
     const agentTokenHash = sha256Hex(agentToken);
-    await db
-      .update(tables.agentEnrollments)
-      .set({ usedAt: now })
-      .where(eq(tables.agentEnrollments.id, enrollment.id));
 
     const enrollmentTags = Array.isArray(enrollment.tags) ? enrollment.tags : [];
     let hostId = enrollment.hostId;

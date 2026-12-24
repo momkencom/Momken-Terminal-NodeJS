@@ -5,11 +5,15 @@ SCRIPT="$ROOT/apps/web/public/install.sh"
 run_plan() { bash "$SCRIPT" --token mtenroll_test --dry-run "$@"; }
 
 dev="$(run_plan --server https://dev.terminal.momken.com)"
+termi_dev="$(run_plan --server https://termi.dev.momken.com)"
+grep -Fq 'Instance: Development' <<<"$termi_dev"
+grep -Fq 'Server: https://termi.dev.momken.com' <<<"$termi_dev"
+grep -Fq 'Service: momken-terminal-nodejs-development.service' <<<"$termi_dev"
 grep -Fq 'Instance: Development' <<<"$dev"
 grep -Fq 'Server: https://dev.terminal.momken.com' <<<"$dev"
 grep -Fq 'Binary: /usr/local/bin/momken-terminal-agent-dev' <<<"$dev"
 grep -Fq 'Config: /etc/momken-terminal/development/agent.json' <<<"$dev"
-grep -Fq 'Service: momken-terminal-agent-development.service' <<<"$dev"
+grep -Fq 'Service: momken-terminal-nodejs-development.service' <<<"$dev"
 
 prod="$(run_plan --server https://terminal.momken.com)"
 grep -Fq 'Instance: Production' <<<"$prod"
@@ -24,6 +28,9 @@ loopback="$(run_plan --server http://127.0.0.1:3000)"
 grep -Fq 'Instance: Development' <<<"$loopback"
 grep -Fq 'Server: http://127.0.0.1:3000' <<<"$loopback"
 
+if run_plan --server https://termi.dev.momken.com --instance production >/dev/null 2>&1; then
+  echo "development alias accepted production instance" >&2; exit 1
+fi
 if run_plan --server https://dev.terminal.momken.com --instance production >/dev/null 2>&1; then
   echo "development host accepted production instance" >&2; exit 1
 fi

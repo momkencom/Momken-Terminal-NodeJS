@@ -94,7 +94,7 @@ jobs:
         run: bun install --frozen-lockfile
 
       - name: Build API
-        run: bun run --filter=./apps/api build
+        run: bun run --filter=./apps/mcp-server build && bun run --filter=./apps/api build
 
       - name: Run PostgreSQL migration and Drizzle round-trip check
         env:

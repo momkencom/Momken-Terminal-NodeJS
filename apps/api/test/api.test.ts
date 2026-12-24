@@ -535,6 +535,36 @@ test("standalone Connector Agent enrollment adds a new device without SSH", asyn
   assert.equal(unknown.status, 401);
 });
 
+test("agent enrollment code can only be claimed by one concurrent request", async () => {
+  const create = await apiFetch("/api/v1/agents/enrollments", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name: "connector-concurrency-01" }),
+  });
+  assert.equal(create.status, 201);
+  const { code } = (await create.json()) as { code: string };
+
+  const attempts = await Promise.all(
+    Array.from({ length: 2 }, () =>
+      apiFetch("/agent/v1/enroll", {
+        method: "POST",
+        cookie: "",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          code,
+          hostname: "concurrency-01.internal",
+          version: "0.3.1",
+        }),
+      }),
+    ),
+  );
+
+  assert.deepEqual(
+    attempts.map((response) => response.status).sort((a, b) => a - b),
+    [200, 401],
+  );
+});
+
 test("MCP tokens, /mcp JSON-RPC 2.0 scope checks, approvals, privileged envelopes, OAuth PKCE, and local MCP", async () => {
   const listHosts = await apiFetch("/api/v1/hosts");
   const hostsArr = (await listHosts.json()) as Array<{ id: string }>;

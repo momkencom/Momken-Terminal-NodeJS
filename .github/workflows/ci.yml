@@ -109,9 +109,9 @@ jobs:
             import { eq } from "drizzle-orm";
             import { createRequire } from "node:module";
             const require = createRequire(import.meta.url);
-            const { initializeActiveDatabase, getAsyncDb, pingActiveDatabase, closeDatabase } = require("./apps/api/dist/db/index.js");
+            const { initDatabase, getAsyncDb, pingActiveDatabase, closeDatabase } = require("./apps/api/dist/db/index.js");
 
-            await initializeActiveDatabase();
+            await initDatabase();
             const health = await pingActiveDatabase();
             assert.equal(health.engine, "postgres");
             assert.equal(health.orm, "drizzle");

@@ -187,7 +187,7 @@ export function AgentManager({ locale }: Props) {
   function buildInstallCommand(item: Enrollment | null): string {
     if (!item) return "";
     const serverURL = item.server_url.replace(/\/+$/, "");
-    return `curl -fsSL ${serverURL}/install.sh | sudo bash -s -- --token ${item.code}`;
+    return `curl -fsSL ${serverURL}/install.sh | sudo bash -s -- --server "${serverURL}" --token "${item.code}"`;
   }
 
   const command = buildInstallCommand(enrollment);

@@ -6,6 +6,8 @@ export type OverallSystemStatus = "healthy" | "degraded" | "error";
 
 export interface DatabaseStatusReport {
   engine: "sqlite" | "postgres";
+  orm?: "drizzle";
+  target?: string;
   status: "connected" | "error";
   latency_ms: number | null;
 }

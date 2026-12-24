@@ -31,9 +31,16 @@ const nextConfig: NextConfig = {
   experimental: {
     reactDebugChannel: false,
   },
+  outputFileTracingIncludes: {
+    "/api/**": [
+      "../mcp-server/dist/**/*",
+      "../api/migrations/**/*",
+    ],
+  },
   serverExternalPackages: [
     "@momken/api",
     "better-sqlite3",
+    "pg",
     "ssh2",
     "nodemailer",
     "@nestjs/core",

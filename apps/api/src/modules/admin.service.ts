@@ -772,6 +772,140 @@ export class AdminService {
     return list.find((g) => g.id === gatewayId);
   }
 
+  async listGatewayUpstreams(circuitState?: string) {
+    const { db, tables } = getAsyncDb();
+    const [upstreamRows, bindingRows, gatewayRows, ownerRows] = await Promise.all([
+      db.select({
+        id: tables.mcpGatewayUpstreams.id,
+        userId: tables.mcpGatewayUpstreams.userId,
+        name: tables.mcpGatewayUpstreams.name,
+        slug: tables.mcpGatewayUpstreams.slug,
+        transport: tables.mcpGatewayUpstreams.transport,
+        enabled: tables.mcpGatewayUpstreams.enabled,
+        healthStatus: tables.mcpGatewayUpstreams.healthStatus,
+        lastError: tables.mcpGatewayUpstreams.lastError,
+        lastSyncedAt: tables.mcpGatewayUpstreams.lastSyncedAt,
+        rateLimitPerMin: tables.mcpGatewayUpstreams.rateLimitPerMin,
+        circuitBreakerThreshold: tables.mcpGatewayUpstreams.circuitBreakerThreshold,
+        consecutiveFailures: tables.mcpGatewayUpstreams.consecutiveFailures,
+        circuitState: tables.mcpGatewayUpstreams.circuitState,
+        circuitOpenedAt: tables.mcpGatewayUpstreams.circuitOpenedAt,
+        updatedAt: tables.mcpGatewayUpstreams.updatedAt,
+      }).from(tables.mcpGatewayUpstreams),
+      db.select({
+        gatewayId: tables.mcpGatewayBindings.gatewayId,
+        upstreamId: tables.mcpGatewayBindings.upstreamId,
+      }).from(tables.mcpGatewayBindings),
+      db.select({
+        id: tables.mcpGateways.id,
+        name: tables.mcpGateways.name,
+        slug: tables.mcpGateways.slug,
+      }).from(tables.mcpGateways),
+      db.select({
+        id: tables.users.id,
+        email: tables.users.email,
+      }).from(tables.users),
+    ]);
+
+    const ownerMap = new Map(ownerRows.map((o) => [o.id, o.email]));
+    const gatewayMap = new Map(gatewayRows.map((g) => [g.id, g]));
+    const bindingsByUpstream = new Map<string, Array<{ id: string; name: string; slug: string }>>();
+    for (const b of bindingRows) {
+      const gw = gatewayMap.get(b.gatewayId);
+      if (!gw) continue;
+      const list = bindingsByUpstream.get(b.upstreamId) ?? [];
+      list.push(gw);
+      bindingsByUpstream.set(b.upstreamId, list);
+    }
+
+    const filterState = (circuitState ?? "").trim().toLowerCase();
+    const mapped = upstreamRows
+      .map((u) => ({
+        id: u.id,
+        name: u.name,
+        slug: u.slug,
+        transport: u.transport,
+        enabled: u.enabled,
+        health_status: u.healthStatus,
+        circuit_state: u.circuitState,
+        consecutive_failures: u.consecutiveFailures,
+        circuit_breaker_threshold: u.circuitBreakerThreshold,
+        circuit_opened_at: u.circuitOpenedAt,
+        last_error: u.lastError || "",
+        last_synced_at: u.lastSyncedAt,
+        rate_limit_per_min: u.rateLimitPerMin,
+        owner_email: ownerMap.get(u.userId) ?? u.userId,
+        gateways: bindingsByUpstream.get(u.id) ?? [],
+        updated_at: u.updatedAt,
+      }))
+      .filter((u) => {
+        if (!filterState || filterState === "all") return true;
+        return u.circuit_state.toLowerCase() === filterState;
+      });
+
+    mapped.sort((a, b) => {
+      const aOpen = a.circuit_state === "open" ? 0 : 1;
+      const bOpen = b.circuit_state === "open" ? 0 : 1;
+      if (aOpen !== bOpen) return aOpen - bOpen;
+      if (b.consecutive_failures !== a.consecutive_failures) {
+        return b.consecutive_failures - a.consecutive_failures;
+      }
+      return b.updated_at.localeCompare(a.updated_at);
+    });
+
+    return mapped;
+  }
+
+  async resetUpstreamCircuit(adminUserId: string, upstreamId: string) {
+    const { db, tables } = getAsyncDb();
+    const existing = firstRow(
+      await db
+        .select({
+          id: tables.mcpGatewayUpstreams.id,
+          userId: tables.mcpGatewayUpstreams.userId,
+          slug: tables.mcpGatewayUpstreams.slug,
+          name: tables.mcpGatewayUpstreams.name,
+          circuitState: tables.mcpGatewayUpstreams.circuitState,
+          consecutiveFailures: tables.mcpGatewayUpstreams.consecutiveFailures,
+        })
+        .from(tables.mcpGatewayUpstreams)
+        .where(eq(tables.mcpGatewayUpstreams.id, upstreamId))
+        .limit(1),
+    );
+    if (!existing) throw new NotFoundException("Upstream server not found");
+
+    const now = new Date().toISOString();
+    await db
+      .update(tables.mcpGatewayUpstreams)
+      .set({
+        circuitState: "closed",
+        consecutiveFailures: 0,
+        circuitOpenedAt: null,
+        healthStatus: "healthy",
+        lastError: "",
+        updatedAt: now,
+      })
+      .where(eq(tables.mcpGatewayUpstreams.id, upstreamId));
+
+    await recordAuditEvent({
+      userId: adminUserId,
+      actorType: "user",
+      action: "admin.upstream_circuit_reset",
+      resourceType: "mcp_gateway_upstream",
+      resourceId: upstreamId,
+      metadata: {
+        upstream_slug: existing.slug,
+        upstream_name: existing.name,
+        owner_user_id: existing.userId,
+        previous_state: existing.circuitState,
+        previous_failures: existing.consecutiveFailures,
+      },
+    });
+
+    const list = await this.listGatewayUpstreams();
+    return list.find((u) => u.id === upstreamId);
+  }
+
   async listSessions(currentSessionHash: string) {
     const { db, tables } = getAsyncDb();
     const nowIso = new Date().toISOString();

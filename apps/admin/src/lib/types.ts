@@ -58,6 +58,8 @@ export interface SystemStatusPayload {
   started_at: string;
   database: {
     engine: "sqlite" | "postgres";
+    orm?: "drizzle";
+    target?: string;
     status: "connected" | "error";
     latency_ms: number | null;
   };
@@ -232,6 +234,25 @@ export interface AdminGatewayRow {
   firewall_enabled: boolean;
   upstreams_count: number;
   created_at: string;
+}
+
+export interface AdminGatewayUpstreamRow {
+  id: string;
+  name: string;
+  slug: string;
+  transport: string;
+  enabled: boolean;
+  health_status: string;
+  circuit_state: "open" | "closed" | string;
+  consecutive_failures: number;
+  circuit_breaker_threshold: number;
+  circuit_opened_at: string | null;
+  last_error: string;
+  last_synced_at: string | null;
+  rate_limit_per_min: number;
+  owner_email: string;
+  gateways: Array<{ id: string; name: string; slug: string }>;
+  updated_at: string;
 }
 
 export interface AdminAuditRow {

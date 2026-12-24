@@ -11,6 +11,7 @@ import {
   Link2,
   Plus,
   RefreshCw,
+  RotateCcw,
   Search,
   ShieldAlert,
   Store,
@@ -30,6 +31,7 @@ import {
   YAxis,
 } from "recharts";
 import { toast } from "sonner";
+import { ConfirmActionDialog } from "@/components/confirm-action-dialog";
 import { useWorkspace } from "@/components/workspace-context";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -178,6 +180,18 @@ interface AdminGatewayRow {
   firewall_enabled: boolean;
 }
 
+interface AdminGatewayUpstreamRow {
+  id: string;
+  name: string;
+  slug: string;
+  transport: string;
+  circuit_state: string;
+  consecutive_failures: number;
+  circuit_breaker_threshold: number;
+  last_error: string;
+  owner_email: string;
+}
+
 interface AdminAuditRow {
   id: number;
   user_email: string;
@@ -207,6 +221,10 @@ export function EmbeddedAdminConsole() {
   const [oauthProviders, setOauthProviders] = useState<AdminOAuthProviderRow[]>([]);
   const [connections, setConnections] = useState<AdminOAuthConnectionRow[]>([]);
   const [gateways, setGateways] = useState<AdminGatewayRow[]>([]);
+  const [gatewayUpstreams, setGatewayUpstreams] = useState<AdminGatewayUpstreamRow[]>([]);
+  const [circuitFilter, setCircuitFilter] = useState<"open" | "all">("all");
+  const [pendingResetUpstream, setPendingResetUpstream] = useState<AdminGatewayUpstreamRow | null>(null);
+  const [resettingCircuit, setResettingCircuit] = useState(false);
   const [audit, setAudit] = useState<AdminAuditRow[]>([]);
   const [copiedCallback, setCopiedCallback] = useState(false);
 
@@ -259,7 +277,7 @@ export function EmbeddedAdminConsole() {
     setLoading(true);
     setError(null);
     try {
-      const [ovRes, uRes, pRes, mRes, oRes, cRes, gRes, aRes] = await Promise.all([
+      const [ovRes, uRes, pRes, mRes, oRes, cRes, gRes, upRes, aRes] = await Promise.all([
         fetch("/api/v1/admin/overview", { cache: "no-store" }),
         fetch("/api/v1/admin/users", { cache: "no-store" }),
         fetch("/api/v1/admin/plans", { cache: "no-store" }),
@@ -267,6 +285,7 @@ export function EmbeddedAdminConsole() {
         fetch("/api/v1/admin/oauth-providers", { cache: "no-store" }),
         fetch("/api/v1/admin/oauth-connections", { cache: "no-store" }),
         fetch("/api/v1/admin/gateways", { cache: "no-store" }),
+        fetch("/api/v1/admin/gateways/upstreams", { cache: "no-store" }),
         fetch("/api/v1/admin/audit", { cache: "no-store" }),
       ]);
       if (ovRes.status === 403) {
@@ -281,6 +300,15 @@ export function EmbeddedAdminConsole() {
       setOauthProviders(oRes.ok ? await oRes.json() : []);
       setConnections(cRes.ok ? await cRes.json() : []);
       setGateways(gRes.ok ? await gRes.json() : []);
+      if (upRes.ok) {
+        const upRows = (await upRes.json()) as AdminGatewayUpstreamRow[];
+        setGatewayUpstreams(upRows);
+        setCircuitFilter((prev) =>
+          prev === "open" && !upRows.some((r) => r.circuit_state === "open") ? "all" : prev,
+        );
+      } else {
+        setGatewayUpstreams([]);
+      }
       setAudit(aRes.ok ? await aRes.json() : []);
     } catch (err) {
       setError(err instanceof Error ? err.message : ar ? "تعذر تحميل بيانات الإدارة" : "Failed to load admin data");
@@ -294,7 +322,7 @@ export function EmbeddedAdminConsole() {
     let cancelled = false;
     (async () => {
       try {
-        const [ovRes, uRes, pRes, mRes, oRes, cRes, gRes, aRes] = await Promise.all([
+        const [ovRes, uRes, pRes, mRes, oRes, cRes, gRes, upRes, aRes] = await Promise.all([
           fetch("/api/v1/admin/overview", { cache: "no-store" }),
           fetch("/api/v1/admin/users", { cache: "no-store" }),
           fetch("/api/v1/admin/plans", { cache: "no-store" }),
@@ -302,6 +330,7 @@ export function EmbeddedAdminConsole() {
           fetch("/api/v1/admin/oauth-providers", { cache: "no-store" }),
           fetch("/api/v1/admin/oauth-connections", { cache: "no-store" }),
           fetch("/api/v1/admin/gateways", { cache: "no-store" }),
+          fetch("/api/v1/admin/gateways/upstreams", { cache: "no-store" }),
           fetch("/api/v1/admin/audit", { cache: "no-store" }),
         ]);
         if (cancelled) return;
@@ -310,7 +339,7 @@ export function EmbeddedAdminConsole() {
           return;
         }
         if (!ovRes.ok) throw new Error(`HTTP ${ovRes.status}`);
-        const [ovData, uData, pData, mData, oData, cData, gData, aData] = await Promise.all([
+        const [ovData, uData, pData, mData, oData, cData, gData, upData, aData] = await Promise.all([
           ovRes.json(),
           uRes.ok ? uRes.json() : [],
           pRes.ok ? pRes.json() : [],
@@ -318,6 +347,7 @@ export function EmbeddedAdminConsole() {
           oRes.ok ? oRes.json() : [],
           cRes.ok ? cRes.json() : [],
           gRes.ok ? gRes.json() : [],
+          upRes.ok ? upRes.json() : [],
           aRes.ok ? aRes.json() : [],
         ]);
         if (cancelled) return;
@@ -328,6 +358,10 @@ export function EmbeddedAdminConsole() {
         setOauthProviders(oData);
         setConnections(cData);
         setGateways(gData);
+        setGatewayUpstreams(upData);
+        if (Array.isArray(upData) && upData.some((r: AdminGatewayUpstreamRow) => r.circuit_state === "open")) {
+          setCircuitFilter("open");
+        }
         setAudit(aData);
       } catch (err) {
         if (!cancelled) {
@@ -622,37 +656,37 @@ export function EmbeddedAdminConsole() {
         </div>
       )}
 
-      <Tabs value={tab} onValueChange={(v) => setTab(v as AdminTab)} className="space-y-4">
-        <TabsList className="flex w-full flex-wrap justify-start gap-1 bg-muted/70 p-1 group-data-horizontal/tabs:h-auto">
-          <TabsTrigger value="overview" className="gap-1.5 text-xs sm:text-sm">
+      <Tabs value={tab} onValueChange={(v) => setTab(v as AdminTab)} className="min-w-0 space-y-4">
+        <TabsList className="flex w-full flex-nowrap justify-start gap-1 overflow-x-auto bg-muted/70 p-1 group-data-horizontal/tabs:h-auto lg:flex-wrap">
+          <TabsTrigger value="overview" className="min-h-10 shrink-0 gap-1.5 whitespace-nowrap px-3 text-xs sm:min-h-8 sm:text-sm">
             <Activity className="size-3.5" />
             {ar ? "نظرة عامة" : "Overview"}
           </TabsTrigger>
-          <TabsTrigger value="users" className="gap-1.5 text-xs sm:text-sm">
+          <TabsTrigger value="users" className="min-h-10 shrink-0 gap-1.5 whitespace-nowrap px-3 text-xs sm:min-h-8 sm:text-sm">
             <Users className="size-3.5" />
             {ar ? "المستخدمون" : "Users"}
           </TabsTrigger>
-          <TabsTrigger value="plans" className="gap-1.5 text-xs sm:text-sm">
+          <TabsTrigger value="plans" className="min-h-10 shrink-0 gap-1.5 whitespace-nowrap px-3 text-xs sm:min-h-8 sm:text-sm">
             <CreditCard className="size-3.5" />
             {ar ? "الباقات" : "Plans"}
           </TabsTrigger>
-          <TabsTrigger value="marketplace" className="gap-1.5 text-xs sm:text-sm">
+          <TabsTrigger value="marketplace" className="min-h-10 shrink-0 gap-1.5 whitespace-nowrap px-3 text-xs sm:min-h-8 sm:text-sm">
             <Store className="size-3.5" />
             {ar ? "المتجر" : "Marketplace"}
           </TabsTrigger>
-          <TabsTrigger value="oauth" className="gap-1.5 text-xs sm:text-sm">
+          <TabsTrigger value="oauth" className="min-h-10 shrink-0 gap-1.5 whitespace-nowrap px-3 text-xs sm:min-h-8 sm:text-sm">
             <KeyRound className="size-3.5" />
             {ar ? "مزودو OAuth" : "OAuth Providers"}
           </TabsTrigger>
-          <TabsTrigger value="connections" className="gap-1.5 text-xs sm:text-sm">
+          <TabsTrigger value="connections" className="min-h-10 shrink-0 gap-1.5 whitespace-nowrap px-3 text-xs sm:min-h-8 sm:text-sm">
             <Link2 className="size-3.5" />
             {ar ? "الحسابات المرتبطة" : "Connections"}
           </TabsTrigger>
-          <TabsTrigger value="gateways" className="gap-1.5 text-xs sm:text-sm">
+          <TabsTrigger value="gateways" className="min-h-10 shrink-0 gap-1.5 whitespace-nowrap px-3 text-xs sm:min-h-8 sm:text-sm">
             <Globe className="size-3.5" />
             {ar ? "البوابات" : "Gateways"}
           </TabsTrigger>
-          <TabsTrigger value="audit" className="gap-1.5 text-xs sm:text-sm">
+          <TabsTrigger value="audit" className="min-h-10 shrink-0 gap-1.5 whitespace-nowrap px-3 text-xs sm:min-h-8 sm:text-sm">
             <ShieldAlert className="size-3.5" />
             {ar ? "التدقيق" : "Audit"}
           </TabsTrigger>
@@ -688,11 +722,12 @@ export function EmbeddedAdminConsole() {
                 )}
               </div>
               {overview?.updated_at && (
-                <span className="font-mono text-[11px] text-muted-foreground tabular-nums" dir="ltr">
-                  {new Date(overview.updated_at).toLocaleTimeString(ar ? "ar" : "en", {
+                <span className="shrink-0 whitespace-nowrap font-mono text-[11px] text-muted-foreground tabular-nums" dir="ltr">
+                  {new Date(overview.updated_at).toLocaleTimeString("en-GB", {
                     hour: "2-digit",
                     minute: "2-digit",
                     second: "2-digit",
+                    hour12: false,
                   })}
                 </span>
               )}
@@ -764,11 +799,11 @@ export function EmbeddedAdminConsole() {
               { label: ar ? "استدعاءات البوابة (24س)" : "Gateway calls (24h)", value: overview?.gateway_calls_24h ?? 0 },
               { label: ar ? "حظر جدار الحماية (24س)" : "Firewall blocks (24h)", value: overview?.firewall_blocks_24h ?? 0 },
               { label: ar ? "تحتاج إعادة ربط" : "Needs re-auth", value: overview?.connections_needs_reauth ?? 0 },
-            ].map((stat) => (
+              ].map((stat) => (
               <Card key={stat.label} className="rounded-2xl border-border bg-card shadow-none">
-                <CardContent className="p-5">
+                <CardContent className="p-4">
                   <p className="text-xs text-muted-foreground">{stat.label}</p>
-                  <p className="mt-2 font-mono text-2xl font-semibold tabular-nums">{stat.value}</p>
+                  <p className="mt-1.5 font-mono text-xl font-semibold tabular-nums" dir="ltr">{stat.value}</p>
                 </CardContent>
               </Card>
             ))}
@@ -1494,7 +1529,191 @@ export function EmbeddedAdminConsole() {
         </TabsContent>
 
         {/* Gateways */}
-        <TabsContent value="gateways">
+        <TabsContent value="gateways" className="space-y-4">
+          <Card className="overflow-hidden rounded-2xl border-border bg-card shadow-none">
+            <CardHeader className="flex flex-col gap-3 border-b border-border pb-3.5 sm:flex-row sm:items-center sm:justify-between">
+              <div className="space-y-0.5">
+                <CardTitle className="text-sm font-semibold">
+                  {ar ? "قواطع دائرة الخوادم المتصلة" : "Upstream Circuit Breakers"}
+                </CardTitle>
+                <CardDescription className="text-xs tabular-nums">
+                  {(() => {
+                    const openCount = gatewayUpstreams.filter((u) => u.circuit_state === "open").length;
+                    return openCount > 0
+                      ? ar
+                        ? `${openCount} قاطع مفتوح يحتاج مراجعة`
+                        : `${openCount} open circuit(s) requiring triage`
+                      : ar
+                        ? "جميع قواطع الدائرة مغلقة وسليمة"
+                        : "All upstream circuits are closed and healthy";
+                  })()}
+                </CardDescription>
+              </div>
+              <div className="inline-flex shrink-0 rounded-lg border border-border bg-muted/40 p-0.5 self-start sm:self-auto">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={circuitFilter === "open" ? "default" : "ghost"}
+                  className="min-h-9 px-3 text-xs sm:min-h-7"
+                  onClick={() => setCircuitFilter("open")}
+                >
+                  {ar
+                    ? `مفتوحة (${gatewayUpstreams.filter((u) => u.circuit_state === "open").length})`
+                    : `Tripped (${gatewayUpstreams.filter((u) => u.circuit_state === "open").length})`}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={circuitFilter === "all" ? "default" : "ghost"}
+                  className="min-h-9 px-3 text-xs sm:min-h-7"
+                  onClick={() => setCircuitFilter("all")}
+                >
+                  {ar ? `الكل (${gatewayUpstreams.length})` : `All (${gatewayUpstreams.length})`}
+                </Button>
+              </div>
+            </CardHeader>
+            <CardContent className="p-0">
+              {(() => {
+                const rows = gatewayUpstreams.filter((u) =>
+                  circuitFilter === "open" ? u.circuit_state === "open" : true,
+                );
+                if (rows.length === 0) {
+                  return (
+                    <p className="px-4 py-8 text-center text-xs text-muted-foreground">
+                      {circuitFilter === "open"
+                        ? ar
+                          ? "لا توجد قواطع دائرة مفتوحة حالياً."
+                          : "No tripped circuit breakers right now."
+                        : ar
+                          ? "لا توجد خوادم متصلة بعد."
+                          : "No upstream servers yet."}
+                    </p>
+                  );
+                }
+                return (
+                  <>
+                    <div className="divide-y divide-border md:hidden">
+                      {rows.map((u) => {
+                        const isOpen = u.circuit_state === "open";
+                        const canReset = isOpen || u.consecutive_failures > 0;
+                        return (
+                          <div key={u.id} className="space-y-2 p-4">
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <p className="truncate font-medium text-foreground">{u.name}</p>
+                                <p className="truncate font-mono text-xs text-muted-foreground" dir="ltr">
+                                  {u.slug} · {u.owner_email}
+                                </p>
+                              </div>
+                              <span
+                                className={`inline-flex shrink-0 items-center gap-1.5 text-xs font-medium ${
+                                  isOpen
+                                    ? "text-destructive"
+                                    : u.consecutive_failures > 0
+                                      ? "text-amber-600 dark:text-amber-400"
+                                      : "text-[#10a37f]"
+                                }`}
+                              >
+                                <span
+                                  className={`size-2 rounded-full ${
+                                    isOpen ? "bg-destructive" : u.consecutive_failures > 0 ? "bg-amber-500" : "bg-[#10a37f]"
+                                  }`}
+                                />
+                                {isOpen ? (ar ? "مفتوح" : "Tripped") : u.consecutive_failures > 0 ? (ar ? "متدهور" : "Degraded") : ar ? "سليم" : "Healthy"}
+                              </span>
+                            </div>
+                            <p className="font-mono text-xs text-muted-foreground tabular-nums" dir="ltr">
+                              Failures: {u.consecutive_failures}/{u.circuit_breaker_threshold}
+                            </p>
+                            {canReset && (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="destructive"
+                                className="min-h-10 w-full text-xs"
+                                onClick={() => setPendingResetUpstream(u)}
+                              >
+                                <RotateCcw className="size-3.5" data-icon="inline-start" />
+                                {ar ? "إعادة ضبط القاطع" : "Reset circuit"}
+                              </Button>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                    <div className="hidden overflow-x-auto md:block">
+                      <table className="w-full text-start text-sm">
+                        <thead className="border-b border-border text-xs text-muted-foreground">
+                          <tr>
+                            <th className="px-4 py-3 text-start">{ar ? "الخادم" : "Upstream"}</th>
+                            <th className="px-4 py-3 text-start">{ar ? "المالك" : "Owner"}</th>
+                            <th className="px-4 py-3 text-start">{ar ? "الحالة" : "Circuit"}</th>
+                            <th className="px-4 py-3 text-end">{ar ? "الإخفاقات" : "Failures"}</th>
+                            <th className="px-4 py-3 text-end">{ar ? "إجراء" : "Action"}</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-border">
+                          {rows.map((u) => {
+                            const isOpen = u.circuit_state === "open";
+                            const canReset = isOpen || u.consecutive_failures > 0;
+                            return (
+                              <tr key={u.id}>
+                                <td className="px-4 py-3">
+                                  <div className="font-medium">{u.name}</div>
+                                  <div className="font-mono text-xs text-muted-foreground" dir="ltr">
+                                    {u.slug} · {u.transport}
+                                  </div>
+                                </td>
+                                <td className="px-4 py-3 text-xs" dir="ltr">{u.owner_email}</td>
+                                <td className="px-4 py-3">
+                                  <span
+                                    className={`inline-flex items-center gap-1.5 text-xs font-medium ${
+                                      isOpen
+                                        ? "text-destructive"
+                                        : u.consecutive_failures > 0
+                                          ? "text-amber-600 dark:text-amber-400"
+                                          : "text-[#10a37f]"
+                                    }`}
+                                  >
+                                    <span
+                                      className={`size-2 rounded-full ${
+                                        isOpen ? "bg-destructive" : u.consecutive_failures > 0 ? "bg-amber-500" : "bg-[#10a37f]"
+                                      }`}
+                                    />
+                                    {isOpen ? (ar ? "مفتوح" : "Tripped") : u.consecutive_failures > 0 ? (ar ? "متدهور" : "Degraded") : ar ? "سليم" : "Healthy"}
+                                  </span>
+                                </td>
+                                <td className="px-4 py-3 text-end font-mono text-xs tabular-nums" dir="ltr">
+                                  {u.consecutive_failures}/{u.circuit_breaker_threshold}
+                                </td>
+                                <td className="px-4 py-3 text-end">
+                                  {canReset ? (
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="destructive"
+                                      className="h-8 text-xs"
+                                      onClick={() => setPendingResetUpstream(u)}
+                                    >
+                                      <RotateCcw className="size-3.5" data-icon="inline-start" />
+                                      {ar ? "إعادة ضبط القاطع" : "Reset circuit"}
+                                    </Button>
+                                  ) : (
+                                    <span className="text-xs text-muted-foreground">—</span>
+                                  )}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </>
+                );
+              })()}
+            </CardContent>
+          </Card>
+
           <Card className="rounded-2xl border-border bg-card shadow-none">
             <CardContent className="p-0">
               <div className="divide-y divide-border md:hidden">
@@ -1803,6 +2022,57 @@ export function EmbeddedAdminConsole() {
           </div>
         </div>
       )}
+
+      <ConfirmActionDialog
+        open={pendingResetUpstream !== null}
+        onOpenChange={(open) => {
+          if (!open && !resettingCircuit) setPendingResetUpstream(null);
+        }}
+        title={ar ? "إعادة ضبط قاطع الدائرة؟" : "Reset circuit breaker state?"}
+        description={
+          pendingResetUpstream
+            ? ar
+              ? `سيتم مسح عداد الإخفاقات (${pendingResetUpstream.consecutive_failures}/${pendingResetUpstream.circuit_breaker_threshold}) وإعادة فتح حركة المرور فوراً نحو الخادم "${pendingResetUpstream.name}".`
+              : `This clears consecutive failure counts (${pendingResetUpstream.consecutive_failures}/${pendingResetUpstream.circuit_breaker_threshold}) and immediately resumes routing traffic to "${pendingResetUpstream.name}".`
+            : ""
+        }
+        cancelLabel={ar ? "إلغاء" : "Cancel"}
+        confirmLabel={
+          resettingCircuit
+            ? ar
+              ? "جارٍ إعادة الضبط…"
+              : "Resetting…"
+            : ar
+              ? "إعادة ضبط القاطع"
+              : "Reset circuit"
+        }
+        busy={resettingCircuit}
+        onConfirm={() => {
+          if (!pendingResetUpstream) return;
+          setResettingCircuit(true);
+          void (async () => {
+            try {
+              const res = await fetch(
+                `/api/v1/admin/gateways/upstreams/${pendingResetUpstream.id}/reset-circuit`,
+                { method: "POST" },
+              );
+              const data = (await res.json().catch(() => ({}))) as { message?: string };
+              if (!res.ok) throw new Error(data.message || `HTTP ${res.status}`);
+              toast.success(
+                ar
+                  ? `تمت إعادة ضبط قاطع الدائرة للخادم ${pendingResetUpstream.name}`
+                  : `Circuit breaker reset for ${pendingResetUpstream.name}`,
+              );
+              setPendingResetUpstream(null);
+              await loadAll();
+            } catch (err) {
+              toast.error(err instanceof Error ? err.message : "Reset failed");
+            } finally {
+              setResettingCircuit(false);
+            }
+          })();
+        }}
+      />
     </div>
   );
 }

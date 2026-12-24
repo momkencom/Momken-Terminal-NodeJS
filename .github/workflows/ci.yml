@@ -42,7 +42,14 @@ jobs:
         run: bun run lint
 
       - name: Run tests
-        run: bun run test
+        run: |
+          bun run test
+          npm run test --workspace=apps/web
+
+      - name: Validate Drizzle SQLite and PostgreSQL schemas
+        run: |
+          DB_DIALECT=sqlite npx --workspace=apps/api drizzle-kit export --config=drizzle.config.ts > /dev/null
+          DB_DIALECT=postgres NODE_ENV=production DATABASE_URL="postgres://ci_user:ci_pass@127.0.0.1:5432/momken_ci" npx --workspace=apps/api drizzle-kit export --config=drizzle.config.ts > /dev/null
 
       - name: Validate deployment scripts and Compose
         run: |
@@ -50,6 +57,84 @@ jobs:
           bash -n deploy/coolify/preflight.sh
           bash deploy/coolify/generate-env.sh "$RUNNER_TEMP/.env.coolify"
           docker compose --env-file "$RUNNER_TEMP/.env.coolify" -f deploy/coolify/compose.yaml config --quiet
+
+  postgres-verify:
+    name: Verify PostgreSQL migrations and Drizzle CRUD
+    needs: verify
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: momken_ci
+          POSTGRES_PASSWORD: ci_ephemeral_password
+          POSTGRES_DB: momken_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U momken_ci -d momken_ci"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build API
+        run: bun run --filter=./apps/api build
+
+      - name: Run PostgreSQL migration and Drizzle round-trip check
+        env:
+          NODE_ENV: production
+          DB_DIALECT: postgres
+          DATABASE_URL: postgres://momken_ci:ci_ephemeral_password@127.0.0.1:5432/momken_ci
+          PG_SSL: "false"
+        run: |
+          node --input-type=module -e '
+            import assert from "node:assert/strict";
+            import crypto from "node:crypto";
+            import { eq } from "drizzle-orm";
+            import { initializeActiveDatabase, getAsyncDb, pingActiveDatabase, closeDatabase } from "./apps/api/dist/db/index.js";
+
+            await initializeActiveDatabase();
+            const health = await pingActiveDatabase();
+            assert.equal(health.engine, "postgres");
+            assert.equal(health.orm, "drizzle");
+            assert.equal(health.status, "connected");
+            assert.equal(health.target.includes("ci_ephemeral_password"), false);
+
+            const { db, tables } = getAsyncDb();
+            const userId = crypto.randomUUID();
+            const now = new Date().toISOString();
+            await db.insert(tables.users).values({
+              id: userId,
+              email: "pg-ci@example.local",
+              name: "PG CI User",
+              passwordHash: "hash",
+              isActive: true,
+              role: "user",
+              createdAt: now,
+              updatedAt: now,
+            });
+            const found = await db.select({ email: tables.users.email }).from(tables.users).where(eq(tables.users.id, userId));
+            assert.equal(found[0]?.email, "pg-ci@example.local");
+            await db.delete(tables.users).where(eq(tables.users.id, userId));
+            await closeDatabase();
+            console.log("PASS: PostgreSQL migrations and Drizzle ORM round-trip verified.");
+          '
 
   docker-build:
     name: Validate production Docker images
@@ -86,7 +171,7 @@ jobs:
 
   publish:
     name: Build and publish Docker images
-    needs: [verify, docker-build]
+    needs: [verify, postgres-verify, docker-build]
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:

@@ -14,6 +14,8 @@ export interface SystemStatusPayload {
   started_at: string;
   database: {
     engine: "sqlite" | "postgres";
+    orm?: "drizzle";
+    target?: string;
     status: "connected" | "error";
     latency_ms: number | null;
   };

@@ -11,7 +11,11 @@
     "typecheck": "node -e \"require('child_process').execFileSync(process.execPath, [require.resolve('typescript/bin/tsc', { paths: ['.', '../web'] }), '--noEmit'], { stdio: 'inherit' })\"",
     "test": "npm run build && node --experimental-strip-types --test test/*.test.ts",
     "db:generate": "drizzle-kit generate",
-    "db:push": "drizzle-kit push"
+    "db:push": "drizzle-kit push",
+    "db:generate:sqlite": "DB_DIALECT=sqlite drizzle-kit generate",
+    "db:push:sqlite": "DB_DIALECT=sqlite drizzle-kit push",
+    "db:generate:pg": "DB_DIALECT=postgres drizzle-kit generate",
+    "db:push:pg": "DB_DIALECT=postgres drizzle-kit push"
   },
   "dependencies": {
     "@nestjs/common": "^12.7.2",
@@ -20,6 +24,7 @@
     "better-sqlite3": "^13.2.0",
     "drizzle-orm": "^0.45.4",
     "nodemailer": "^10.6.7",
+    "pg": "^8.13.0",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.2",
     "ssh2": "^1.17.0",
@@ -31,6 +36,7 @@
     "@types/express": "^5.0.6",
     "@types/node": "^20",
     "@types/nodemailer": "^8.0.2",
+    "@types/pg": "^8.11.10",
     "@types/ssh2": "^1.15.6",
     "drizzle-kit": "^0.31.11",
     "typescript": "^5"

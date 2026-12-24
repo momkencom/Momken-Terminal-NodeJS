@@ -6,6 +6,7 @@ import {
   Param,
   Post,
   Put,
+  Query,
   Req,
   Res,
   UseGuards,
@@ -288,6 +289,19 @@ export class AdminController {
   @Get("gateways")
   listGateways() {
     return this.adminService.listGateways();
+  }
+
+  @Get("gateways/upstreams")
+  listGatewayUpstreams(@Query("circuit_state") circuitState?: string) {
+    return this.adminService.listGatewayUpstreams(circuitState);
+  }
+
+  @Post("gateways/upstreams/:id/reset-circuit")
+  resetUpstreamCircuit(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param("id") id: string,
+  ) {
+    return this.adminService.resetUpstreamCircuit(user.id, id);
   }
 
   @Put("gateways/:id")

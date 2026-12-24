@@ -5,6 +5,7 @@ import Database from "better-sqlite3";
 import { drizzle, type BetterSQLite3Database } from "drizzle-orm/better-sqlite3";
 import * as schema from "./schema";
 import {
+  redactDatabaseConfig,
   resolveDatabaseConfig,
   type DatabaseDialect,
 } from "./config";
@@ -658,11 +659,14 @@ CREATE TABLE IF NOT EXISTS app_marketplace_items (
   slug TEXT NOT NULL,
   category TEXT NOT NULL DEFAULT 'developer_tools',
   app_type TEXT NOT NULL DEFAULT 'mcp',
+  source_type TEXT NOT NULL DEFAULT 'official',
+  auth_mode TEXT NOT NULL DEFAULT 'manual_token',
   description TEXT NOT NULL DEFAULT '',
   manifest_url TEXT NOT NULL DEFAULT '',
   endpoint_url TEXT NOT NULL DEFAULT '',
   auth_type TEXT NOT NULL DEFAULT 'api_key',
   auth_header_name TEXT NOT NULL DEFAULT '',
+  requested_scopes TEXT NOT NULL DEFAULT '[]',
   capabilities TEXT NOT NULL DEFAULT '["tools", "resources"]',
   discovered_tools TEXT NOT NULL DEFAULT '[]',
   openapi_spec_json TEXT NOT NULL DEFAULT '',
@@ -756,9 +760,8 @@ CREATE INDEX IF NOT EXISTS user_subscriptions_plan_idx ON user_subscriptions(pla
 `;
 
 export function defaultSqlitePath(): string {
-  const configured = process.env.SQLITE_DB_PATH?.trim();
-  if (configured) return configured;
-  return "/tmp/momken-terminal.sqlite";
+  const resolved = resolveDatabaseConfig({ ...process.env, DB_DIALECT: "sqlite" });
+  return resolved.dialect === "sqlite" ? resolved.path : "/tmp/momken-terminal.sqlite";
 }
 
 export interface DbInstance {
@@ -779,6 +782,7 @@ export function createSqliteDatabase(dbPath = defaultSqlitePath()): DbInstance {
   }
   const sqlite = new Database(dbPath);
   sqlite.pragma("foreign_keys = ON");
+  sqlite.pragma("busy_timeout = 5000");
   if (dbPath !== ":memory:") {
     sqlite.pragma("journal_mode = WAL");
   }
@@ -950,6 +954,8 @@ export async function initDatabase(): Promise<{ dialect: DatabaseDialect }> {
 
 export async function pingActiveDatabase(): Promise<{
   engine: DatabaseDialect;
+  orm: "drizzle";
+  target: string;
   status: "connected" | "error";
   latency_ms: number | null;
 }> {
@@ -957,21 +963,24 @@ export async function pingActiveDatabase(): Promise<{
   if (dialect === "postgres") {
     const pg = globalForDb.__momkenPostgresDb;
     if (!pg) {
-      return { engine: "postgres", status: "error", latency_ms: null };
+      return { engine: "postgres", orm: "drizzle", target: "postgres", status: "error", latency_ms: null };
     }
-    return measurePostgresHealth(pg.pool);
+    const redacted = redactDatabaseConfig(pg.config);
+    const health = await measurePostgresHealth(pg.pool);
+    return { ...health, orm: "drizzle", target: redacted.target };
   }
-  const { sqlite } = getDatabase();
+  const { sqlite, dbPath } = getDatabase();
+  const target = dbPath === ":memory:" ? ":memory:" : path.basename(dbPath);
   const start = performance.now();
   try {
     const row = sqlite.prepare("SELECT 1 AS ok").get() as { ok?: unknown } | undefined;
     const latencyMs = Math.round(Math.max(0, performance.now() - start) * 100) / 100;
     if (!row || Number(row.ok) !== 1) {
-      return { engine: "sqlite", status: "error", latency_ms: null };
+      return { engine: "sqlite", orm: "drizzle", target, status: "error", latency_ms: null };
     }
-    return { engine: "sqlite", status: "connected", latency_ms: latencyMs };
+    return { engine: "sqlite", orm: "drizzle", target, status: "connected", latency_ms: latencyMs };
   } catch {
-    return { engine: "sqlite", status: "error", latency_ms: null };
+    return { engine: "sqlite", orm: "drizzle", target, status: "error", latency_ms: null };
   }
 }
 

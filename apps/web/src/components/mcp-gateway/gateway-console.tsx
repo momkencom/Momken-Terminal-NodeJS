@@ -364,6 +364,9 @@ export function GatewayConsole() {
   const [confirmDeleteUpstream, setConfirmDeleteUpstream] = useState<string | null>(null);
   const [confirmDeletePolicy, setConfirmDeletePolicy] = useState<string | null>(null);
   const [confirmRevokeKey, setConfirmRevokeKey] = useState<string | null>(null);
+  const [confirmResetCircuitUpstream, setConfirmResetCircuitUpstream] =
+    useState<McpGatewayUpstreamDto | null>(null);
+  const [resettingCircuit, setResettingCircuit] = useState(false);
   const [syncingId, setSyncingId] = useState<string | null>(null);
 
   const loadOverview = useCallback(
@@ -547,15 +550,19 @@ export function GatewayConsole() {
   }
 
   async function resetCircuit(upstreamId: string) {
+    setResettingCircuit(true);
     try {
       const res = await fetch(`/api/v1/mcp/gateway/upstreams/${upstreamId}/reset-circuit`, {
         method: "POST",
       });
       if (!res.ok) throw new Error("Failed to reset circuit breaker");
       toast.success(ar ? "تمت إعادة ضبط قاطع الدائرة" : "Circuit breaker reset to closed");
+      setConfirmResetCircuitUpstream(null);
       await loadOverview(activeGw?.id);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Circuit reset failed");
+    } finally {
+      setResettingCircuit(false);
     }
   }
 
@@ -891,15 +898,17 @@ export function GatewayConsole() {
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-              <div className="flex min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground">
-                <Lock className="size-3 shrink-0" />
-                <span className="truncate">
-                  {ar ? "يدعم مفاتيح mgw_ ورموز OAuth2 PKCE" : "Accepts mgw_ keys & OAuth2 PKCE tokens"}
+              <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-muted-foreground">
+                <span className="inline-flex min-w-0 items-center gap-1.5">
+                  <Lock className="size-3 shrink-0" />
+                  <span className="truncate">
+                    {ar ? "يدعم مفاتيح mgw_ ورموز OAuth2 PKCE" : "Accepts mgw_ keys & OAuth2 PKCE tokens"}
+                  </span>
                 </span>
                 <button
                   type="button"
                   onClick={() => void copyText(oauthDiscoveryUrl, "oauthMeta")}
-                  className="font-mono underline decoration-dotted underline-offset-2 hover:text-foreground"
+                  className="inline-flex min-h-9 shrink-0 items-center whitespace-nowrap font-mono underline decoration-dotted underline-offset-2 hover:text-foreground sm:min-h-0"
                 >
                   {copiedId === "oauthMeta"
                     ? ar
@@ -914,6 +923,7 @@ export function GatewayConsole() {
               <Button
                 size="sm"
                 variant="secondary"
+                className="min-h-10 sm:min-h-8"
                 onClick={() => setKeyModalOpen(true)}
                 disabled={!activeGw}
               >
@@ -934,6 +944,7 @@ export function GatewayConsole() {
                     key={t}
                     type="button"
                     size="xs"
+                    className="min-h-9 whitespace-nowrap px-2.5 sm:min-h-7"
                     variant={clientTarget === t ? "default" : "ghost"}
                     onClick={() => setClientTarget(t)}
                   >
@@ -951,18 +962,18 @@ export function GatewayConsole() {
             <div className="relative min-w-0 overflow-hidden rounded-lg">
               <pre
                 dir="ltr"
-                className="max-h-56 w-full max-w-full overflow-auto rounded-lg border border-border bg-muted/60 p-3 pe-10 font-mono text-[11px] leading-relaxed text-foreground"
+                className="max-h-56 w-full max-w-full overflow-auto rounded-lg border border-border bg-muted/60 p-3 pe-12 font-mono text-[11px] leading-relaxed text-foreground"
               >
                 {clientConfigSnippet}
               </pre>
               <Button
                 size="icon-xs"
                 variant="outline"
-                className="absolute top-2 right-2 bg-background"
+                className="absolute top-2 right-2 size-9 bg-background sm:size-7"
                 onClick={() => void copyText(clientConfigSnippet, "snippet")}
                 aria-label={ar ? "نسخ الإعداد" : "Copy snippet"}
               >
-                {copiedId === "snippet" ? <Check className="size-3 text-[#10a37f]" /> : <Copy className="size-3" />}
+                {copiedId === "snippet" ? <Check className="size-3.5 text-[#10a37f]" /> : <Copy className="size-3.5" />}
               </Button>
             </div>
           </div>
@@ -1047,21 +1058,21 @@ export function GatewayConsole() {
       {/* Main Control Plane Tabs */}
       <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-4">
         <TabsList className="flex h-auto w-full flex-nowrap justify-start gap-1 overflow-x-auto bg-muted/70 p-1">
-          <TabsTrigger value="upstreams" className="shrink-0 gap-1.5 whitespace-nowrap px-2.5 py-1.5 text-xs">
+          <TabsTrigger value="upstreams" className="min-h-10 shrink-0 gap-1.5 whitespace-nowrap px-3 py-2 text-xs sm:min-h-8 sm:px-2.5 sm:py-1.5">
             <Server className="size-3.5" />
             {ar ? "الخوادم المتصلة" : "Upstreams"}
             <Badge variant="secondary" className="ms-1 h-4 px-1.5 text-[10px]">
               {overview?.upstreams.length ?? 0}
             </Badge>
           </TabsTrigger>
-          <TabsTrigger value="tools" className="shrink-0 gap-1.5 whitespace-nowrap px-2.5 py-1.5 text-xs">
+          <TabsTrigger value="tools" className="min-h-10 shrink-0 gap-1.5 whitespace-nowrap px-3 py-2 text-xs sm:min-h-8 sm:px-2.5 sm:py-1.5">
             <Wrench className="size-3.5" />
             {ar ? "الأدوات والموارد" : "Tools & Resources"}
             <Badge variant="secondary" className="ms-1 h-4 px-1.5 text-[10px]">
               {(overview?.aggregated_tools.length ?? 0) + (overview?.aggregated_resources.length ?? 0)}
             </Badge>
           </TabsTrigger>
-          <TabsTrigger value="policies" className="shrink-0 gap-1.5 whitespace-nowrap px-2.5 py-1.5 text-xs">
+          <TabsTrigger value="policies" className="min-h-10 shrink-0 gap-1.5 whitespace-nowrap px-3 py-2 text-xs sm:min-h-8 sm:px-2.5 sm:py-1.5">
             <Shield className="size-3.5" />
             {ar ? "السياسات والجدار" : "Policies"}
             {(overview?.stats.pending_approvals ?? 0) > 0 && (
@@ -1070,19 +1081,19 @@ export function GatewayConsole() {
               </Badge>
             )}
           </TabsTrigger>
-          <TabsTrigger value="keys" className="shrink-0 gap-1.5 whitespace-nowrap px-2.5 py-1.5 text-xs">
+          <TabsTrigger value="keys" className="min-h-10 shrink-0 gap-1.5 whitespace-nowrap px-3 py-2 text-xs sm:min-h-8 sm:px-2.5 sm:py-1.5">
             <KeyRound className="size-3.5" />
             {ar ? "المفاتيح وOAuth" : "Keys & OAuth"}
           </TabsTrigger>
-          <TabsTrigger value="audit" className="shrink-0 gap-1.5 whitespace-nowrap px-2.5 py-1.5 text-xs">
+          <TabsTrigger value="audit" className="min-h-10 shrink-0 gap-1.5 whitespace-nowrap px-3 py-2 text-xs sm:min-h-8 sm:px-2.5 sm:py-1.5">
             <Activity className="size-3.5" />
             {ar ? "التدقيق والتتبع" : "Audit & Traces"}
           </TabsTrigger>
-          <TabsTrigger value="tester" className="shrink-0 gap-1.5 whitespace-nowrap px-2.5 py-1.5 text-xs">
+          <TabsTrigger value="tester" className="min-h-10 shrink-0 gap-1.5 whitespace-nowrap px-3 py-2 text-xs sm:min-h-8 sm:px-2.5 sm:py-1.5">
             <Wrench className="size-3.5" />
             {ar ? "اختبار الأدوات" : "Tool Tester"}
           </TabsTrigger>
-          <TabsTrigger value="lab" className="shrink-0 gap-1.5 whitespace-nowrap px-2.5 py-1.5 text-xs">
+          <TabsTrigger value="lab" className="min-h-10 shrink-0 gap-1.5 whitespace-nowrap px-3 py-2 text-xs sm:min-h-8 sm:px-2.5 sm:py-1.5">
             <Play className="size-3.5" />
             {ar ? "مختبر التوجيه" : "Router Lab"}
           </TabsTrigger>
@@ -1225,8 +1236,8 @@ export function GatewayConsole() {
                         <Button
                           size="xs"
                           variant="destructive"
-                          className="h-6 text-[11px]"
-                          onClick={() => void resetCircuit(u.id)}
+                          className="min-h-9 px-2.5 text-[11px] sm:h-6 sm:min-h-0"
+                          onClick={() => setConfirmResetCircuitUpstream(u)}
                         >
                           <RotateCcw className="size-3 mr-1" />
                           {ar ? "إعادة ضبط" : "Reset"}
@@ -1254,7 +1265,8 @@ export function GatewayConsole() {
                           <Button
                             size="xs"
                             variant={isTripped ? "destructive" : "secondary"}
-                            onClick={() => void resetCircuit(u.id)}
+                            className="min-h-9 px-2.5 sm:min-h-7"
+                            onClick={() => setConfirmResetCircuitUpstream(u)}
                           >
                             <RotateCcw className="size-3" />
                             {ar ? "إعادة القاطع" : "Reset Circuit"}
@@ -1263,6 +1275,7 @@ export function GatewayConsole() {
                         <Button
                           size="icon-xs"
                           variant="ghost"
+                          className="size-9 sm:size-7"
                           aria-label={ar ? `تعديل ${u.name}` : `Edit ${u.name}`}
                           onClick={() => setEditingUpstream(u)}
                         >
@@ -1271,6 +1284,7 @@ export function GatewayConsole() {
                       <Button
                         size="xs"
                         variant="outline"
+                        className="min-h-9 px-2.5 sm:min-h-7"
                         disabled={syncingId === u.id}
                         onClick={() => void syncUpstream(u.id)}
                       >
@@ -1281,7 +1295,7 @@ export function GatewayConsole() {
                         <Button
                           size="icon-xs"
                           variant="ghost"
-                          className="text-destructive"
+                          className="size-9 text-destructive sm:size-7"
                           aria-label={ar ? `حذف ${u.name}` : `Delete ${u.name}`}
                           onClick={() => setConfirmDeleteUpstream(u.id)}
                         >
@@ -1304,6 +1318,7 @@ export function GatewayConsole() {
               <Button
                 type="button"
                 size="xs"
+                className="min-h-9 px-2.5 sm:min-h-7"
                 variant={catalogView === "tools" ? "default" : "ghost"}
                 onClick={() => setCatalogView("tools")}
               >
@@ -1313,6 +1328,7 @@ export function GatewayConsole() {
               <Button
                 type="button"
                 size="xs"
+                className="min-h-9 px-2.5 sm:min-h-7"
                 variant={catalogView === "resources" ? "default" : "ghost"}
                 onClick={() => setCatalogView("resources")}
               >
@@ -1769,13 +1785,18 @@ export function GatewayConsole() {
                       </pre>
                       {a.status === "pending" && (
                         <div className="flex gap-2 pt-1">
-                          <Button size="xs" onClick={() => void decideApproval(a.id, "approved")}>
+                          <Button
+                            size="xs"
+                            className="min-h-9 px-3 sm:min-h-7"
+                            onClick={() => void decideApproval(a.id, "approved")}
+                          >
                             <CheckCircle2 className="size-3.5" />
                             {ar ? "موافقة" : "Approve"}
                           </Button>
                           <Button
                             size="xs"
                             variant="destructive"
+                            className="min-h-9 px-3 sm:min-h-7"
                             onClick={() => void decideApproval(a.id, "rejected")}
                           >
                             <XCircle className="size-3.5" />
@@ -2524,6 +2545,39 @@ export function GatewayConsole() {
         cancelLabel={ar ? "إلغاء" : "Cancel"}
         confirmLabel={ar ? "تأكيد" : "Confirm"}
         onConfirm={() => void executeDeletion()}
+      />
+
+      <ConfirmActionDialog
+        open={confirmResetCircuitUpstream !== null}
+        onOpenChange={(open) => {
+          if (!open && !resettingCircuit) setConfirmResetCircuitUpstream(null);
+        }}
+        title={
+          ar
+            ? "إعادة ضبط قاطع الدائرة؟"
+            : "Reset circuit breaker state?"
+        }
+        description={
+          ar
+            ? `سيتم مسح عداد الإخفاقات المتتالية وإعادة فتح حركة المرور فوراً نحو الخادم "${confirmResetCircuitUpstream?.name ?? ""}".`
+            : `This clears consecutive failure counts (${confirmResetCircuitUpstream?.consecutive_failures ?? 0}/${confirmResetCircuitUpstream?.circuit_breaker_threshold ?? 5}) and immediately resumes routing traffic to "${confirmResetCircuitUpstream?.name ?? ""}".`
+        }
+        cancelLabel={ar ? "إلغاء" : "Cancel"}
+        confirmLabel={
+          resettingCircuit
+            ? ar
+              ? "جارٍ إعادة الضبط…"
+              : "Resetting…"
+            : ar
+              ? "إعادة ضبط القاطع"
+              : "Reset circuit"
+        }
+        busy={resettingCircuit}
+        onConfirm={() => {
+          if (confirmResetCircuitUpstream) {
+            void resetCircuit(confirmResetCircuitUpstream.id);
+          }
+        }}
       />
     </div>
   );

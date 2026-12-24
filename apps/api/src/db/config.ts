@@ -30,10 +30,10 @@ export interface RedactedDatabaseConfig {
   poolMax?: number;
 }
 
-function parseSslMode(raw: string | undefined, nodeEnv: string | undefined): PostgresSslMode {
+function parseSslMode(raw: string | undefined): PostgresSslMode {
   const val = (raw ?? "").trim().toLowerCase();
   if (!val) {
-    return nodeEnv === "production" ? false : false;
+    return false;
   }
   if (val === "false" || val === "0" || val === "disable" || val === "off") return false;
   if (val === "no-verify" || val === "allow-unauthorized" || val === "insecure") return "no-verify";
@@ -89,7 +89,7 @@ export function resolveDatabaseConfig(
   const pgDatabase = (env.PGDATABASE ?? env.SQL_DB_NAME ?? "").trim();
   const pgPortRaw = (env.PGPORT ?? env.SQL_PORT ?? "").trim();
   const pgPort = pgPortRaw ? parseBoundedInt(pgPortRaw, 5432, 1, 65535) : 5432;
-  const ssl = parseSslMode(env.PG_SSL, env.NODE_ENV);
+  const ssl = parseSslMode(env.PG_SSL);
   const poolMax = parseBoundedInt(env.PG_POOL_MAX, 10, 1, 50);
   const connectionTimeoutMs = parseBoundedInt(env.PG_CONNECT_TIMEOUT_MS, 5000, 500, 30000);
   const idleTimeoutMs = parseBoundedInt(env.PG_IDLE_TIMEOUT_MS, 30000, 1000, 300000);

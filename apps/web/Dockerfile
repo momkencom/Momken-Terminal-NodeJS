@@ -6,7 +6,7 @@ FROM base AS deps
 COPY package.json bun.lock pnpm-workspace.yaml ./
 COPY apps/api/package.json apps/api/package.json
 COPY apps/web/package.json apps/web/package.json
-COPY apps/admin-web/package.json apps/admin-web/package.json
+COPY apps/admin/package.json apps/admin/package.json
 COPY apps/mcp-server/package.json apps/mcp-server/package.json
 RUN bun install --frozen-lockfile
 

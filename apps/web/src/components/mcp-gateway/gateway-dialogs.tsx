@@ -8,6 +8,7 @@ import {
   Terminal,
 } from "lucide-react";
 import { toast } from "sonner";
+import { ConfirmActionDialog } from "@/components/confirm-action-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -652,6 +653,7 @@ function EditUpstreamForm({
   const [enabled, setEnabled] = useState(upstream.enabled);
   const [busy, setBusy] = useState(false);
   const [resettingCircuit, setResettingCircuit] = useState(false);
+  const [confirmResetCircuitOpen, setConfirmResetCircuitOpen] = useState(false);
 
   const authLabels: Record<UpstreamAuthType, string> = {
     none: ar ? "بدون مصادقة" : "No authentication",
@@ -668,6 +670,7 @@ function EditUpstreamForm({
       });
       if (!res.ok) throw new Error("Failed to reset circuit");
       toast.success(ar ? "تمت إعادة تعيين قاطع الدائرة" : "Circuit breaker reset to closed");
+      setConfirmResetCircuitOpen(false);
       onSaved();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Failed to reset circuit");
@@ -732,6 +735,7 @@ function EditUpstreamForm({
   }
 
   return (
+    <>
     <DialogContent className="max-h-[90dvh] overflow-y-auto rounded-2xl sm:max-w-xl" dir={ar ? "rtl" : "ltr"}>
       <DialogHeader>
         <DialogTitle>{ar ? "تعديل خادم MCP" : "Edit Upstream Server"}</DialogTitle>
@@ -789,8 +793,8 @@ function EditUpstreamForm({
           <Button
             size="sm"
             variant="destructive"
-            className="h-7 text-xs"
-            onClick={() => void handleResetCircuit()}
+            className="min-h-9 text-xs sm:h-7 sm:min-h-0"
+            onClick={() => setConfirmResetCircuitOpen(true)}
             disabled={resettingCircuit}
           >
             <RotateCcw className="mr-1.5 h-3 w-3" />
@@ -943,6 +947,31 @@ function EditUpstreamForm({
         </Button>
       </DialogFooter>
     </DialogContent>
+    <ConfirmActionDialog
+      open={confirmResetCircuitOpen}
+      onOpenChange={(open) => {
+        if (!resettingCircuit) setConfirmResetCircuitOpen(open);
+      }}
+      title={ar ? "إعادة ضبط قاطع الدائرة؟" : "Reset circuit breaker state?"}
+      description={
+        ar
+          ? `سيتم مسح عداد الإخفاقات المتتالية وإعادة فتح حركة المرور فوراً نحو الخادم "${upstream.name}".`
+          : `This clears consecutive failure counts (${upstream.consecutive_failures}/${upstream.circuit_breaker_threshold}) and immediately resumes routing traffic to "${upstream.name}".`
+      }
+      cancelLabel={ar ? "إلغاء" : "Cancel"}
+      confirmLabel={
+        resettingCircuit
+          ? ar
+            ? "جارٍ إعادة الضبط…"
+            : "Resetting…"
+          : ar
+            ? "إعادة ضبط القاطع"
+            : "Reset circuit"
+      }
+      busy={resettingCircuit}
+      onConfirm={() => void handleResetCircuit()}
+    />
+    </>
   );
 }
 

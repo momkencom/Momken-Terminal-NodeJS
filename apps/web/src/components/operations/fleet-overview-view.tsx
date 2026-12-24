@@ -23,9 +23,11 @@ import {
   Server,
   SlidersHorizontal,
   TerminalSquare,
+  Trash2,
   X,
 } from "lucide-react";
 import { toast } from "sonner";
+import { ConfirmActionDialog } from "@/components/confirm-action-dialog";
 import { useWorkspace } from "@/components/workspace-context";
 import { Button, buttonVariants } from "@/components/ui/button";
 import {
@@ -205,6 +207,8 @@ export function FleetOverviewView() {
   const [bulkTagsText, setBulkTagsText] = useState("");
   const [bulkTagsMode, setBulkTagsMode] = useState<"add" | "replace" | "remove">("add");
   const [savingOrg, setSavingOrg] = useState(false);
+  const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
+  const [deletingBatch, setDeletingBatch] = useState(false);
 
   const folderNameById = useMemo(
     () => new Map(hostFolders.map((folder) => [folder.id, folder.name])),
@@ -622,6 +626,40 @@ export function FleetOverviewView() {
     }
   }
 
+  async function submitBulkDelete() {
+    if (selectedIds.length === 0) return;
+    setDeletingBatch(true);
+    try {
+      const response = await fetch("/api/v1/hosts/delete/batch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ host_ids: selectedIds }),
+      });
+      const body = (await response.json().catch(() => ({}))) as {
+        error?: string;
+        message?: string;
+        deleted?: number;
+      };
+      if (!response.ok) {
+        throw new Error(body.error ?? body.message ?? "Could not remove selected devices");
+      }
+      const count = typeof body.deleted === "number" ? body.deleted : selectedIds.length;
+      toast.success(
+        ar
+          ? `تم حذف ${count} جهاز`
+          : `Removed ${count} device(s)`,
+      );
+      setDeleteDialogOpen(false);
+      setSelectedIds([]);
+      await loadOverview(true);
+      refreshWorkspace();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Bulk removal failed");
+    } finally {
+      setDeletingBatch(false);
+    }
+  }
+
   return (
     <div className="space-y-4">
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
@@ -1026,6 +1064,15 @@ export function FleetOverviewView() {
                   >
                     <Folder className="size-3.5" data-icon="inline-start" />
                     {ar ? "تعيين مجلد / وسوم" : "Assign folder / tags"}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="destructive"
+                    className="min-h-10 sm:min-h-9"
+                    onClick={() => setDeleteDialogOpen(true)}
+                  >
+                    <Trash2 className="size-3.5" data-icon="inline-start" />
+                    {ar ? "حذف المحددة" : "Remove selected"}
                   </Button>
                   <Button
                     size="sm"
@@ -1465,6 +1512,41 @@ export function FleetOverviewView() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <ConfirmActionDialog
+        open={deleteDialogOpen}
+        onOpenChange={(open) => {
+          if (!deletingBatch) setDeleteDialogOpen(open);
+        }}
+        title={
+          ar
+            ? `حذف ${selectedIds.length} جهاز؟`
+            : `Remove ${selectedIds.length} selected device(s)?`
+        }
+        description={(() => {
+          const names = (data?.devices ?? [])
+            .filter((device) => selectedSet.has(device.id))
+            .map((device) => device.name);
+          const preview = names.slice(0, 3).join(", ");
+          const extra = names.length > 3 ? (ar ? ` و${names.length - 3} أخرى` : ` and ${names.length - 3} more`) : "";
+          const label = preview ? ` (${preview}${extra})` : "";
+          return ar
+            ? `سيتم حذف الأجهزة المحددة${label} نهائياً وإزالة بيانات الاتصال واعتمادات Agent وسجل القياسات المرتبط بها.`
+            : `This permanently removes the selected device(s)${label}, including saved connection credentials, Agent enrollments, and telemetry history.`;
+        })()}
+        cancelLabel={ar ? "إلغاء" : "Cancel"}
+        confirmLabel={
+          deletingBatch
+            ? ar
+              ? "جارٍ الحذف…"
+              : "Removing…"
+            : ar
+              ? "حذف الأجهزة"
+              : "Remove devices"
+        }
+        busy={deletingBatch}
+        onConfirm={() => void submitBulkDelete()}
+      />
     </div>
   );
 }

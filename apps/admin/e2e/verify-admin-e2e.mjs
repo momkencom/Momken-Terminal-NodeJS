@@ -340,6 +340,61 @@ async function run() {
     })()`);
     assert.deepEqual(confirmFlow, { ok: true, stillPresentAfterDelete: false, dialogClosed: true });
 
+    // Verify /gateways upstream circuit triage panel & ConfirmDialog reset flow
+    const gwInitRes = await fetch(`${BASE}/api/v1/admin/gateways/upstreams`, {
+      headers: {
+        cookie: (await cdp.send("Network.getCookies", { urls: [BASE] })).cookies
+          .map((c) => `${c.name}=${c.value}`)
+          .join("; "),
+      },
+    });
+    assert.equal(gwInitRes.status, 200);
+    const { default: Database } = await import("better-sqlite3");
+    const e2eDb = new Database(DB_PATH);
+    const nowIso = new Date().toISOString();
+    const adminRow = e2eDb.prepare("SELECT id FROM users LIMIT 1").get();
+    e2eDb.prepare(
+      `INSERT INTO mcp_gateway_upstreams (
+        id, user_id, name, slug, description, transport, endpoint_url, auth_type, auth_header_name,
+        credentials_ciphertext, enabled, health_status, last_error, rate_limit_per_min,
+        circuit_breaker_threshold, consecutive_failures, circuit_state, circuit_opened_at,
+        discovered_tools, discovered_resources, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, '', 'streamable_http', 'https://example.invalid/mcp', 'none', '', '', 1, 'error', 'Simulated timeout', 60, 5, 5, 'open', ?, '[]', '[]', ?, ?)`,
+    ).run(crypto.randomUUID(), adminRow.id, "E2E Tripped Upstream", "e2e-tripped", nowIso, nowIso, nowIso);
+    e2eDb.close();
+
+    await cdp.navigate(`${BASE}/gateways`, 650);
+    const circuitResetFlow = await cdp.eval(`(async () => {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      if (!document.body.innerText.includes("E2E Tripped Upstream")) {
+        return { ok: false, step: "tripped_upstream_not_visible" };
+      }
+      const resetBtn = Array.from(document.querySelectorAll("button")).find((b) =>
+        (b.textContent || "").includes("Reset circuit"),
+      );
+      if (!resetBtn) return { ok: false, step: "reset_btn_missing" };
+      resetBtn.click();
+      await wait(250);
+      const dlg = document.querySelector('[role="alertdialog"]');
+      if (!dlg) return { ok: false, step: "confirm_dialog_missing" };
+      Array.from(dlg.querySelectorAll("button")).find((b) => b.textContent?.trim() === "Cancel")?.click();
+      await wait(250);
+      if (!document.body.innerText.includes("E2E Tripped Upstream")) {
+        return { ok: false, step: "cancel_lost_row" };
+      }
+      resetBtn.click();
+      await wait(250);
+      const dlg2 = document.querySelector('[role="alertdialog"]');
+      Array.from(dlg2.querySelectorAll("button")).find((b) => (b.textContent || "").includes("Reset circuit"))?.click();
+      await wait(700);
+      return {
+        ok: true,
+        dialogClosed: !document.querySelector('[role="alertdialog"]'),
+        healthyMsg: document.body.innerText.includes("All upstream circuits are closed and healthy"),
+      };
+    })()`);
+    assert.deepEqual(circuitResetFlow, { ok: true, dialogClosed: true, healthyMsg: true });
+
     // 4. Large screen (1920x1080)
     await cdp.setViewport(1920, 1080, false);
     await cdp.eval(`localStorage.setItem('momken-locale', 'ar'); localStorage.setItem('momken-theme', 'dark');`);

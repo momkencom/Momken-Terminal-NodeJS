@@ -435,22 +435,30 @@ export function SystemStatusWidget({
               </span>
             </div>
 
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-muted-foreground">
-                {ar
-                  ? `قاعدة البيانات (${formatDatabaseEngineLabel(status?.database.engine)})`
-                  : `Database (${formatDatabaseEngineLabel(status?.database.engine)})`}
-              </span>
-              <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
-                <span className={`size-1.5 rounded-full ${statusDotClass(dbTone)}`} aria-hidden="true" />
-                {status?.database.status === "connected" ? (
-                  <span className="font-mono tabular-nums" dir="ltr">
-                    {formatLatencyMs(status.database.latency_ms)}
-                  </span>
-                ) : (
-                  <span>{ar ? "غير متصل" : "Error"}</span>
-                )}
-              </span>
+            <div className="space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-muted-foreground">
+                  {ar
+                    ? `قاعدة البيانات (${formatDatabaseEngineLabel(status?.database.engine)})`
+                    : `Database (${formatDatabaseEngineLabel(status?.database.engine)})`}
+                </span>
+                <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
+                  <span className={`size-1.5 rounded-full ${statusDotClass(dbTone)}`} aria-hidden="true" />
+                  {status?.database.status === "connected" ? (
+                    <span className="font-mono tabular-nums" dir="ltr">
+                      {formatLatencyMs(status.database.latency_ms)}
+                    </span>
+                  ) : (
+                    <span>{ar ? "غير متصل" : "Error"}</span>
+                  )}
+                </span>
+              </div>
+              {status?.database.target && (
+                <p className="truncate font-mono text-[11px] text-muted-foreground" dir="ltr">
+                  {status.database.orm === "drizzle" ? "Drizzle ORM · " : ""}
+                  {status.database.target}
+                </p>
+              )}
             </div>
 
             <div className="space-y-1">
@@ -494,7 +502,7 @@ export function SystemStatusWidget({
         type="button"
         variant="ghost"
         size="icon"
-        className="size-7 shrink-0 rounded-lg text-muted-foreground hover:text-foreground"
+        className="size-9 shrink-0 rounded-lg text-muted-foreground hover:text-foreground sm:size-7"
         onClick={() => {
           if (sseClientRef.current && sseClientRef.current.getState().status !== "connected") {
             sseClientRef.current.reconnectNow();

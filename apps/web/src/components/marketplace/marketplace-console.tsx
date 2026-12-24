@@ -593,11 +593,11 @@ export function MarketplaceConsole() {
   }
 
   return (
-    <div className="space-y-6">
+    <div className="min-w-0 space-y-6">
       {/* Toolbar */}
-      <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-        <div className="flex flex-1 flex-wrap items-center gap-2">
-          <div className="relative min-w-[240px] flex-1 max-w-md">
+      <div className="flex min-w-0 flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+        <div className="flex min-w-0 flex-1 flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
+          <div className="relative w-full min-w-0 flex-1 sm:min-w-[220px] sm:max-w-md">
             <Search className="pointer-events-none absolute start-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
             <Input
               value={search}
@@ -608,7 +608,7 @@ export function MarketplaceConsole() {
             />
           </div>
 
-          <div className="flex items-center rounded-lg border border-border bg-card p-0.5 text-xs font-medium">
+          <div className="flex w-full max-w-full items-center gap-0.5 overflow-x-auto rounded-lg border border-border bg-card p-0.5 text-xs font-medium sm:w-auto">
             {([
               { id: "official", en: `Official (${officialApps.length})`, ar: `الرسمية (${officialApps.length})` },
               { id: "custom", en: `Custom Apps (${customApps.length})`, ar: `تطبيقات مخصصة (${customApps.length})` },
@@ -618,7 +618,7 @@ export function MarketplaceConsole() {
                 key={tab.id}
                 type="button"
                 onClick={() => setViewTab(tab.id)}
-                className={`rounded-md px-3 py-1.5 transition-colors ${
+                className={`min-h-10 shrink-0 whitespace-nowrap rounded-md px-3 py-1.5 transition-colors sm:min-h-8 ${
                   viewTab === tab.id
                     ? "bg-muted text-foreground"
                     : "text-muted-foreground hover:text-foreground"
@@ -722,11 +722,11 @@ export function MarketplaceConsole() {
             return (
               <div
                 key={app.id}
-                className="flex flex-col justify-between rounded-2xl border border-border bg-card p-5 transition-colors hover:border-foreground/20"
+                className="flex min-w-0 flex-col justify-between overflow-hidden rounded-2xl border border-border bg-card p-5 transition-colors hover:border-foreground/20"
               >
-                <div className="space-y-2.5">
-                  <div className="flex items-start justify-between gap-2">
-                    <h3 className="text-base font-semibold tracking-tight text-foreground">{app.name}</h3>
+                <div className="min-w-0 space-y-2.5">
+                  <div className="flex min-w-0 items-start justify-between gap-2">
+                    <h3 className="min-w-0 truncate text-base font-semibold tracking-tight text-foreground">{app.name}</h3>
                     {app.install_status === "connected" ? (
                       <span className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-[#10a37f]">
                         <Check className="h-3.5 w-3.5" />

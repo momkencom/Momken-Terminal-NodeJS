@@ -410,4 +410,64 @@ export class HostsController {
 
     return { updated: updatedHosts.length, hosts: updatedHosts };
   }
+
+  @Post("hosts/delete/batch")
+  @HttpCode(200)
+  async deleteHostsBatch(
+    @Body() body: Record<string, unknown>,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    const rawIds = Array.isArray(body?.host_ids) ? body.host_ids : [];
+    const hostIds = Array.from(
+      new Set(rawIds.map((item) => String(item ?? "").trim()).filter(Boolean)),
+    );
+    if (hostIds.length === 0) {
+      throw new BadRequestException("Select at least one device in host_ids");
+    }
+    if (hostIds.length > 50) {
+      throw new BadRequestException("At most 50 devices can be deleted at once");
+    }
+
+    const { db, tables } = getAsyncDb();
+    const deletedHosts = await db.transaction(async (tx) => {
+      const found: Array<{ id: string; name: string }> = [];
+      for (const hostId of hostIds) {
+        const existing = firstRow(
+          await tx
+            .select({ id: tables.hosts.id, name: tables.hosts.name })
+            .from(tables.hosts)
+            .where(and(eq(tables.hosts.id, hostId), eq(tables.hosts.userId, user.id)))
+            .limit(1),
+        );
+        if (!existing) {
+          throw new NotFoundException(`Device not found: ${hostId}`);
+        }
+        found.push(existing);
+      }
+
+      for (const host of found) {
+        await tx
+          .delete(tables.hosts)
+          .where(and(eq(tables.hosts.id, host.id), eq(tables.hosts.userId, user.id)));
+      }
+      return found;
+    });
+
+    await recordAuditEvent({
+      userId: user.id,
+      action: "host.batch_deleted",
+      resourceType: "host",
+      resourceId: deletedHosts[0].id,
+      metadata: {
+        count: deletedHosts.length,
+        host_ids: deletedHosts.map((host) => host.id),
+        names: deletedHosts.map((host) => host.name).slice(0, 20),
+      },
+    });
+
+    return {
+      deleted: deletedHosts.length,
+      host_ids: deletedHosts.map((host) => host.id),
+    };
+  }
 }

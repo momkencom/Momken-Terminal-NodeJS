@@ -45,7 +45,7 @@ case "$INSTANCE" in
   prod|production) INSTANCE="production" ;;
   "")
     case "$SERVER_HOST" in
-      dev.terminal.momken.com|localhost|127.0.0.1) INSTANCE="development" ;;
+      dev.terminal.momken.com|termi.dev.momken.com|localhost|127.0.0.1) INSTANCE="development" ;;
       terminal.momken.com|terminal.barakani.com) INSTANCE="production" ;;
       *) echo "Unknown server host; pass --instance development or production" >&2; exit 2 ;;
     esac
@@ -54,7 +54,7 @@ case "$INSTANCE" in
 esac
 
 case "$SERVER_HOST:$INSTANCE" in
-  dev.terminal.momken.com:production|terminal.momken.com:development|terminal.barakani.com:development)
+  dev.terminal.momken.com:production|termi.dev.momken.com:production|terminal.momken.com:development|terminal.barakani.com:development)
     echo "The selected instance does not match the Terminal server hostname" >&2
     exit 2
     ;;
@@ -65,7 +65,7 @@ if [[ "$INSTANCE" == "development" ]]; then
   BINARY="/usr/local/bin/momken-terminal-agent-dev"
   CONFIG_DIR="/etc/momken-terminal/development"
   CONFIG="$CONFIG_DIR/agent.json"
-  SERVICE="momken-terminal-agent-development.service"
+  SERVICE="momken-terminal-nodejs-development.service"
 else
   INSTANCE_LABEL="Production"
   # Preserve the original production paths so existing installations upgrade in place.
